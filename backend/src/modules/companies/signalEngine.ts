@@ -1,8 +1,15 @@
 import { env } from '../../config/env.js';
 import { createLlmClient, MODELS } from '../research/llmClient.js';
 import { prisma } from '../../db/prisma.js';
-import { SignalType } from '@prisma/client';
+import { SignalType, SignalVerification } from '@prisma/client';
 import logger from '../../shared/logger.js';
+import { EvidenceService } from '../evidence/evidenceService.js';
+import {
+  buildEvidencePrompt,
+  validateEvidencedSignals,
+  type EvidenceExcerpt,
+  type RejectedSignal,
+} from './signalEvidence.js';
 
 export interface DetectedSignal {
   type: SignalType;
@@ -11,7 +18,37 @@ export interface DetectedSignal {
   source: string;
   sourceUrl?: string;
   confidence: number;
+  verification: SignalVerification;
+  evidenceChunkId?: string;
+  evidenceQuote?: string;
+  evidenceDate?: Date | null;
 }
+
+/** How a detection run was grounded, recorded in the agent trace. */
+export interface SignalEvidenceSummary {
+  /** 'evidence': excerpts of stored pages; 'model_memory': nothing stored to check against. */
+  mode: 'evidence' | 'model_memory';
+  excerptsShown: number;
+  accepted: number;
+  rejected: RejectedSignal[];
+  /** Why the run fell back to model memory, when it did. */
+  noEvidenceReason?: string;
+}
+
+/** Topics searched in a company's evidence, one query per signal family. */
+const SIGNAL_QUERIES = [
+  'funding round raised investment series investors valuation',
+  'hiring careers jobs open roles join team growing',
+  'expansion new market office launch country region',
+  'appointed chief officer joins leadership executive president',
+  'launch introduces announces new product feature',
+  'partnership partner collaboration agreement together',
+  'acquisition acquires acquired merger',
+  'award recognized named leader',
+];
+/** Re-fetch a company's pages when the newest stored page is older than this. */
+const EVIDENCE_MAX_AGE_DAYS = 7;
+const MAX_EXCERPTS = 12;
 
 const SIGNAL_TYPE_MAP: Record<string, SignalType> = {
   HIRING_GROWTH: SignalType.HIRING_GROWTH,
@@ -43,6 +80,7 @@ export class SignalEngine {
     signals: DetectedSignal[];
     generatedBy: 'llm' | 'fallback';
     fallbackReason?: string;
+    evidence: SignalEvidenceSummary;
   }> {
     const company = await prisma.company.findUnique({
       where: { id: companyId },
@@ -52,30 +90,43 @@ export class SignalEngine {
       throw new Error(`Company not found with id: ${companyId}`);
     }
 
-    const detection = await this.fetchRealSignals(company.name, company.domain);
+    const gathered = await this.gatherEvidence(company.id);
+    const detection =
+      gathered.excerpts.length > 0
+        ? await this.detectFromEvidence(company.name, company.domain, gathered.excerpts)
+        : {
+            ...(await this.fetchRealSignals(company.name, company.domain)),
+            evidence: {
+              mode: 'model_memory' as const,
+              excerptsShown: 0,
+              accepted: 0,
+              rejected: [],
+              noEvidenceReason: gathered.reason,
+            },
+          };
     const detected = detection.signals;
 
-    // Persist new signals into company_signals (avoid duplicates by checking headline)
+    // Persist, de-duplicating by headline. An evidenced signal upgrades an
+    // earlier unverified one with the same headline.
     for (const sig of detected) {
       const existing = await prisma.companySignal.findFirst({
-        where: {
-          companyId: company.id,
-          headline: sig.headline,
-        },
+        where: { companyId: company.id, headline: sig.headline },
       });
-
+      const data = {
+        type: sig.type,
+        detail: sig.detail,
+        source: sig.source,
+        sourceUrl: sig.sourceUrl,
+        confidence: sig.confidence,
+        verification: sig.verification,
+        evidenceChunkId: sig.evidenceChunkId ?? null,
+        evidenceQuote: sig.evidenceQuote ?? null,
+        evidenceDate: sig.evidenceDate ?? null,
+      };
       if (!existing) {
-        await prisma.companySignal.create({
-          data: {
-            companyId: company.id,
-            type: sig.type,
-            headline: sig.headline,
-            detail: sig.detail,
-            source: sig.source,
-            sourceUrl: sig.sourceUrl,
-            confidence: sig.confidence,
-          },
-        });
+        await prisma.companySignal.create({ data: { companyId: company.id, headline: sig.headline, ...data } });
+      } else if (existing.verification === SignalVerification.UNVERIFIED && sig.verification === SignalVerification.EVIDENCED) {
+        await prisma.companySignal.update({ where: { id: existing.id }, data });
       }
     }
 
@@ -87,10 +138,14 @@ export class SignalEngine {
           leadId: lead.id,
           companyId: company.id,
           eventType: 'NEW_SIGNAL',
-          deltaDescription: `Model suggested ${detected.length} business signals (unverified; check sources before use).`,
+          deltaDescription:
+            detection.evidence.mode === 'evidence'
+              ? `Found ${detected.length} business signal(s), each quoting a stored page from the company's website.`
+              : `Model suggested ${detected.length} business signal(s) from memory (unverified; no stored pages to check against).`,
           metadata: {
             signalCount: detected.length,
             signals: detected.map((s) => s.headline),
+            evidence: JSON.parse(JSON.stringify(detection.evidence)),
             generatedBy: detection.generatedBy,
             ...(detection.fallbackReason ? { fallbackReason: detection.fallbackReason } : {}),
           },
@@ -100,6 +155,96 @@ export class SignalEngine {
 
     logger.info(`📡 Signal Engine detected ${detected.length} signals for ${company.name}`);
     return detection;
+  }
+
+  /**
+   * Make sure the company's pages are stored and fresh, then pick the excerpts
+   * most likely to contain signals: the best chunks for each signal topic,
+   * most relevant first, most recent breaking ties.
+   */
+  static async gatherEvidence(companyId: string): Promise<{ excerpts: EvidenceExcerpt[]; reason?: string }> {
+    const newest = await prisma.evidenceDocument.findFirst({ where: { companyId }, orderBy: { fetchedAt: 'desc' } });
+    const stale = !newest || Date.now() - newest.fetchedAt.getTime() > EVIDENCE_MAX_AGE_DAYS * 86400000;
+    let collectError: string | undefined;
+    if (stale) {
+      try {
+        const result = await EvidenceService.collectCompanyWebsite(companyId);
+        if (result.stored + result.unchanged === 0) {
+          collectError = `no usable pages at ${result.startUrl}` +
+            (result.skipped[0] ? ` (${result.skipped[0].reason})` : '');
+        }
+      } catch (err: any) {
+        collectError = err?.message || String(err);
+      }
+    }
+
+    const best = new Map<string, Awaited<ReturnType<typeof EvidenceService.search>>[number]>();
+    for (const query of SIGNAL_QUERIES) {
+      for (const hit of await EvidenceService.search(companyId, query, 3)) {
+        const seen = best.get(hit.chunkId);
+        if (!seen || hit.rank > seen.rank) best.set(hit.chunkId, hit);
+      }
+    }
+    const picked = [...best.values()]
+      .sort((a, b) => b.rank - a.rank || (b.publishedAt?.getTime() ?? 0) - (a.publishedAt?.getTime() ?? 0))
+      .slice(0, MAX_EXCERPTS);
+
+    if (picked.length === 0) {
+      return { excerpts: [], reason: collectError ?? 'stored pages contain nothing matching signal topics' };
+    }
+    return {
+      excerpts: picked.map((hit, i) => ({
+        ref: `E${i + 1}`,
+        chunkId: hit.chunkId,
+        url: hit.url,
+        title: hit.title,
+        publishedAt: hit.publishedAt,
+        text: hit.text,
+      })),
+    };
+  }
+
+  /** Signals from stored excerpts; every accepted one quotes its excerpt verbatim (checked in code). */
+  private static async detectFromEvidence(
+    companyName: string,
+    domain: string,
+    excerpts: EvidenceExcerpt[]
+  ): Promise<{ signals: DetectedSignal[]; generatedBy: 'llm' | 'fallback'; fallbackReason?: string; evidence: SignalEvidenceSummary }> {
+    const summary: SignalEvidenceSummary = { mode: 'evidence', excerptsShown: excerpts.length, accepted: 0, rejected: [] };
+    try {
+      const model = createLlmClient().getGenerativeModel({
+        model: MODELS.fast,
+        generationConfig: { responseMimeType: 'application/json', temperature: 0.1 },
+      });
+      const response = await model.generateContent(buildEvidencePrompt({ name: companyName, domain }, excerpts, new Date()));
+      const text = response.response.text().trim();
+      const parsed = JSON.parse(text.match(/\[[\s\S]*\]/)?.[0] ?? text);
+      const { accepted, rejected } = validateEvidencedSignals(parsed, excerpts);
+      summary.accepted = accepted.length;
+      summary.rejected = rejected;
+      if (rejected.length > 0) {
+        logger.warn(`Refused ${rejected.length} signal(s) for ${domain}: ${rejected.map((r) => r.reason).join('; ')}`);
+      }
+      return {
+        generatedBy: 'llm',
+        evidence: summary,
+        signals: accepted.map((sig) => ({
+          type: sig.type,
+          headline: sig.headline,
+          detail: sig.detail,
+          source: `${sig.excerpt.title?.replace(/\s+/g, ' ').slice(0, 80) || new URL(sig.excerpt.url).hostname} (company website)`,
+          sourceUrl: sig.excerpt.url,
+          confidence: sig.confidence,
+          verification: SignalVerification.EVIDENCED,
+          evidenceChunkId: sig.excerpt.chunkId,
+          evidenceQuote: sig.quote,
+          evidenceDate: sig.excerpt.publishedAt,
+        })),
+      };
+    } catch (err: any) {
+      logger.warn(`Evidence-based signal detection failed for ${domain}: ${err.message}. Returning no signals.`);
+      return { signals: [], generatedBy: 'fallback', fallbackReason: err.message || String(err), evidence: summary };
+    }
   }
 
   /**
@@ -177,6 +322,7 @@ Return ONLY a JSON array of up to 5 signals. Only include signals you have speci
           source: `${String(s.source || 'Unspecified')} (via ${MODELS.fast}, unverified)`,
           sourceUrl: s.sourceUrl ? String(s.sourceUrl) : undefined,
           confidence: typeof s.confidence === 'number' ? Math.min(1, Math.max(0, s.confidence)) : 0.75,
+          verification: SignalVerification.UNVERIFIED,
         })), generatedBy: 'llm' };
     } catch (err: any) {
       logger.warn(`Signal detection failed for ${domain}: ${err.message}. Returning no signals.`);

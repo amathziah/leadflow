@@ -45,7 +45,8 @@ export class PersonalizationService {
       include: {
         company: {
           include: {
-            signals: { orderBy: { detectedAt: 'desc' }, take: 5 },
+            // Evidenced first (enum order), then newest.
+            signals: { orderBy: [{ verification: 'asc' }, { detectedAt: 'desc' }], take: 10 },
             researchDossiers: { orderBy: { generatedAt: 'desc' }, take: 1 },
           },
         },
@@ -63,12 +64,17 @@ export class PersonalizationService {
     const contactName = lead.firstName || lead.fullName?.split(' ')[0] || 'there';
     const contactRole = lead.role || lead.contactRole || 'Finance Leader';
 
-    // Pick top high-impact signals
-    const topSignals = signals.slice(0, 3);
+    // When any signal is evidenced (quoted from a stored page), draft from
+    // evidenced signals only; unverified model-memory signals are used only
+    // when nothing better exists, and are labelled as such in the prompt.
+    const evidenced = signals.filter((s) => s.verification === 'EVIDENCED');
+    const topSignals = (evidenced.length > 0 ? evidenced : signals).slice(0, 3);
     const usedSignals = topSignals.map((s) => ({
       signalId: s.id,
       headline: s.headline,
-      evidence: s.detail || s.headline,
+      evidence: s.evidenceQuote || s.detail || s.headline,
+      verification: s.verification,
+      sourceUrl: s.sourceUrl,
       reasoning: `Referenced to tie the outreach to recent company activity.`,
     }));
 
@@ -95,9 +101,15 @@ Name: ${contactName}
 Role: ${contactRole}
 Company: ${company.name} (${company.industry || 'B2B SaaS'}, ${company.employeeCount || 'growing'} employees, ${company.country || 'US'})
 
-DETECTED BUSINESS SIGNALS (model-suggested; reference only what is listed):
+DETECTED BUSINESS SIGNALS (reference only what is listed; VERIFIED signals quote the company's own website, UNVERIFIED ones come from model memory and must be phrased cautiously, never as certain fact):
 ${topSignals.length > 0
-  ? topSignals.map((s, idx) => `${idx + 1}. [${s.type}] ${s.headline} - ${s.detail}`).join('\n')
+  ? topSignals
+      .map((s, idx) =>
+        s.verification === 'EVIDENCED'
+          ? `${idx + 1}. [${s.type}] [VERIFIED${s.evidenceDate ? `, ${s.evidenceDate.toISOString().slice(0, 10)}` : ''}] ${s.headline} - source quote: "${s.evidenceQuote}"`
+          : `${idx + 1}. [${s.type}] [UNVERIFIED] ${s.headline} - ${s.detail}`
+      )
+      .join('\n')
   : 'No specific signals detected — use general growth context'}
 
 RESEARCH DOSSIER SUMMARY:

@@ -193,6 +193,27 @@ export class EvidenceService {
       LIMIT ${Math.min(Math.max(limit, 1), 50)}`;
   }
 
+  /**
+   * Share of signals that quote a stored page (G2 target: >= 80%), overall
+   * and for signals detected in the last `days` days, plus store size.
+   */
+  static async coverage(days = 30) {
+    const since = new Date(Date.now() - days * 86400000);
+    const count = async (where: object) => {
+      const rows = await prisma.companySignal.groupBy({ by: ['verification'], where, _count: { id: true } });
+      const evidenced = rows.find((r) => r.verification === 'EVIDENCED')?._count.id ?? 0;
+      const total = rows.reduce((n, r) => n + r._count.id, 0);
+      return { total, evidenced, unverified: total - evidenced, evidencedShare: total === 0 ? null : Number((evidenced / total).toFixed(4)) };
+    };
+    const [allTime, recent, documents, companiesWithEvidence] = await Promise.all([
+      count({}),
+      count({ detectedAt: { gte: since } }),
+      prisma.evidenceDocument.count(),
+      prisma.evidenceDocument.groupBy({ by: ['companyId'] }).then((r) => r.length),
+    ]);
+    return { target: 0.8, windowDays: days, allTime, recent, documents, companiesWithEvidence };
+  }
+
   static async listDocuments(companyId: string) {
     return prisma.evidenceDocument.findMany({
       where: { companyId },

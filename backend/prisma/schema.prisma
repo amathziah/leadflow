@@ -267,11 +267,25 @@ model CompanySignal {
   confidence  Float      @default(0.9) // 0.00 to 1.00
   detectedAt  DateTime   @default(now())
 
-  company     Company    @relation(fields: [companyId], references: [id], onDelete: Cascade)
+  // Evidence (G2 piece 3). EVIDENCED means `evidenceQuote` was found, by
+  // code, verbatim in the cited chunk of a fetched page. UNVERIFIED means the
+  // signal came from model memory with nothing stored to check it against.
+  verification     SignalVerification @default(UNVERIFIED)
+  evidenceChunkId  String?
+  evidenceQuote    String?
+  evidenceDate     DateTime?          // publish date of the cited page, if stated
+
+  company     Company        @relation(fields: [companyId], references: [id], onDelete: Cascade)
+  evidenceChunk EvidenceChunk? @relation(fields: [evidenceChunkId], references: [id], onDelete: SetNull)
 
   @@index([companyId])
   @@index([type])
   @@map("company_signals")
+}
+
+enum SignalVerification {
+  EVIDENCED
+  UNVERIFIED
 }
 
 // -------------------------------------------------------------
@@ -680,6 +694,7 @@ model EvidenceChunk {
   charEnd    Int
 
   document   EvidenceDocument @relation(fields: [documentId], references: [id], onDelete: Cascade)
+  signals    CompanySignal[]
 
   @@index([companyId])
   @@index([documentId])

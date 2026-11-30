@@ -7,7 +7,7 @@ import { RejectionReason } from '@prisma/client';
  */
 
 /** Version of the drafting prompt in personalizationService.ts. Bump it when the prompt changes. */
-export const OUTREACH_PROMPT_VERSION = 'outreach-v1';
+export const OUTREACH_PROMPT_VERSION = 'outreach-v2'; // v2: signals marked VERIFIED (with source quote) or UNVERIFIED
 /** The deterministic template used when the model call fails. */
 export const FALLBACK_TEMPLATE_VERSION = 'fallback-template-v1';
 

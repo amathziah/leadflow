@@ -98,9 +98,10 @@ Return only verifiable facts. Use null for unknown fields.`;
    */
   static async get_signals(companyId: string) {
     logger.info(`🔍 [Agent Tool: get_signals] Fetching stored signals for company: ${companyId}`);
+    // Evidenced signals (quoted from a stored page) first, then newest.
     const signals = await prisma.companySignal.findMany({
       where: { companyId },
-      orderBy: { detectedAt: 'desc' },
+      orderBy: [{ verification: 'asc' }, { detectedAt: 'desc' }],
       take: 10,
     });
     return signals.map((s) => ({
@@ -108,6 +109,8 @@ Return only verifiable facts. Use null for unknown fields.`;
       headline: s.headline,
       detail: s.detail,
       source: s.source,
+      verification: s.verification,
+      evidenceQuote: s.evidenceQuote,
       sourceUrl: s.sourceUrl,
       confidence: s.confidence,
     }));

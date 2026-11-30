@@ -400,6 +400,15 @@ router.get('/companies/:id/evidence/search', async (req: Request, res: Response)
   }
 });
 
+router.get('/analytics/evidence', async (req: Request, res: Response) => {
+  try {
+    const days = Math.min(365, Math.max(1, Number(req.query.days) || 30));
+    res.json({ success: true, data: await EvidenceService.coverage(days) });
+  } catch (error: any) {
+    res.status(500).json({ success: false, error: error.message });
+  }
+});
+
 router.get('/analytics/review', async (req: Request, res: Response) => {
   try {
     const days = Math.min(365, Math.max(1, Number(req.query.days) || 30));

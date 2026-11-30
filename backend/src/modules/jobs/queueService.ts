@@ -288,6 +288,12 @@ export class QueueService {
             generatedBy: result.generatedBy,
             fallbackReason: result.fallbackReason,
             signalCount: result.signals.length,
+            // How the signals were grounded: stored page excerpts, or model memory.
+            evidenceMode: result.evidence.mode,
+            excerptsShown: result.evidence.excerptsShown,
+            evidencedSignals: result.signals.filter((s) => s.verification === 'EVIDENCED').length,
+            refusedSignals: result.evidence.rejected,
+            noEvidenceReason: result.evidence.noEvidenceReason,
           })
         );
 

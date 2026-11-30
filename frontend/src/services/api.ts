@@ -43,6 +43,10 @@ export interface CompanySignalItem {
   sourceUrl?: string | null;
   confidence: number;
   detectedAt: string;
+  /** EVIDENCED: quoted verbatim from a stored page; UNVERIFIED: model memory. */
+  verification?: 'EVIDENCED' | 'UNVERIFIED';
+  evidenceQuote?: string | null;
+  evidenceDate?: string | null;
 }
 
 export interface ResearchDossierItem {

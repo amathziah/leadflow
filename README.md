@@ -214,6 +214,7 @@ The API is mounted under `/api`. `backend/src/http/routes/index.ts` mounts the L
 | `POST` | `/api/companies/:id/evidence/collect` | Fetch the company's homepage and up to 7 linked about/news/press/careers pages into the evidence store |
 | `GET` | `/api/companies/:id/evidence` | Stored evidence pages with source type, publish date and chunk count |
 | `GET` | `/api/companies/:id/evidence/search?q=` | Full-text search over the company's evidence chunks, best match first |
+| `GET` | `/api/analytics/evidence` | Share of signals that quote a stored page (target 80%), overall and for the last 30 days |
 | `GET` | `/api/analytics/review` | Approval rate, unedited-approval rate, edit size, review time and rejection reasons per prompt and model version |
 | `POST` | `/api/outreach/:id/dispatch` | Send an approved email over SMTP |
 | `POST` | `/api/leads/:id/response` | Classify and persist an inbound response; update and rescore lead |

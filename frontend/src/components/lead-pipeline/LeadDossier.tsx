@@ -116,8 +116,24 @@ export default function LeadDossier({ data, processing, pipelineBusy, onRunPipel
           <div className="li-signal-list">
             {signals.map((signal) => (
               <article className="li-signal" key={signal.id}>
-                <div className="li-signal-top"><strong>{signal.headline}</strong><span>{Math.round(signal.confidence * 100)}% confidence</span></div>
+                <div className="li-signal-top">
+                  <strong>{signal.headline}</strong>
+                  <span
+                    className={`li-signal-verification ${signal.verification === 'EVIDENCED' ? 'is-evidenced' : 'is-unverified'}`}
+                    title={signal.verification === 'EVIDENCED'
+                      ? 'The quote below was found word for word on the linked page.'
+                      : 'Suggested by the model from memory; nothing stored to check it against.'}
+                  >
+                    {signal.verification === 'EVIDENCED' ? 'Verified source' : 'Unverified'}
+                  </span>
+                </div>
                 {signal.detail && <p>{signal.detail}</p>}
+                {signal.evidenceQuote && (
+                  <blockquote className="li-signal-quote">
+                    “{signal.evidenceQuote}”
+                    {signal.evidenceDate && <small> · published {new Date(signal.evidenceDate).toLocaleDateString()}</small>}
+                  </blockquote>
+                )}
                 <div className="li-signal-meta"><span>{signal.type.replace(/_/g, ' ')}</span><span>{signal.source}</span><time dateTime={signal.detectedAt}>{new Date(signal.detectedAt).toLocaleDateString()}</time>{signal.sourceUrl && safeSourceUrl(signal.sourceUrl) && <a href={safeSourceUrl(signal.sourceUrl)!} target="_blank" rel="noreferrer">Open source <ArrowUpRight size={12} /></a>}</div>
               </article>
             ))}

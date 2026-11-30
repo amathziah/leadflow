@@ -15,6 +15,8 @@ import OutreachReviewPage from './pages/OutreachReviewPage';
 import ReplyTriagePage from './pages/ReplyTriagePage';
 import IcpSettingsPage from './pages/IcpSettingsPage';
 import SalesAnalyticsPage from './pages/SalesAnalyticsPage';
+import { api } from './services/api';
+import type { ConfigStatus } from './services/api';
 
 type Tab = 'pipeline' | 'outreach' | 'responses' | 'icp' | 'analytics';
 
@@ -75,6 +77,8 @@ export default function App() {
   const [activeTab, setActiveTab] = useState<Tab>('pipeline');
   const [sidebarCollapsed, setSidebarCollapsed] = useState(false);
   const [serverOnline, setServerOnline] = useState<boolean | null>(null);
+  // Whether the model is actually working, not just whether a key is set.
+  const [gemini, setGemini] = useState<ConfigStatus['gemini'] | null>(null);
 
   useEffect(() => {
     const check = async () => {
@@ -83,6 +87,11 @@ export default function App() {
         setServerOnline(r.ok);
       } catch {
         setServerOnline(false);
+      }
+      try {
+        setGemini((await api.fetchConfigStatus()).gemini);
+      } catch {
+        setGemini(null);
       }
     };
     check();
@@ -164,9 +173,15 @@ export default function App() {
                   : 'API Offline'}
               </span>
               <span className="engine-sub">
-                {serverOnline
-                  ? 'Health endpoint reachable'
-                  : 'Start backend on :4000'}
+                {!serverOnline
+                  ? 'Start backend on :4000'
+                  : gemini?.alert?.active
+                  ? 'AI model alert'
+                  : !gemini?.configured
+                  ? 'AI off: templates only'
+                  : gemini.fallbackRate != null
+                  ? `AI working · ${Math.round(gemini.fallbackRate * 100)}% fallbacks`
+                  : 'AI configured'}
               </span>
             </div>
             {serverOnline !== null && (
@@ -192,6 +207,13 @@ export default function App() {
           </div>
 
           <div className="topbar-actions">
+            {/* Model alert: the startup call failed or too many AI stages fell back. */}
+            {serverOnline && gemini?.alert?.active && (
+              <div className="alert alert-error topbar-offline" role="alert" title={gemini.alert.reasons.join('\n')}>
+                <AlertCircle size={13} />
+                AI model alert — drafts are falling back to templates. {gemini.alert.reasons[0]?.slice(0, 140)}
+              </div>
+            )}
             {/* Offline banner */}
             {serverOnline === false && (
               <div className="alert alert-error topbar-offline">

@@ -16,6 +16,7 @@ import { emailService } from '../../modules/outreach/emailService.js';
 import { hasUsableGeminiKey } from '../../modules/research/llmClient.js';
 import { prisma } from '../../db/prisma.js';
 import { resolveStatusFilter } from '../../modules/leads/leadStatus.js';
+import { ModelHealthService } from '../../modules/health/modelHealthService.js';
 import logger from '../../shared/logger.js';
 
 const router = Router();
@@ -366,6 +367,29 @@ router.get('/analytics/queue', async (_req: Request, res: Response) => {
  * Reports which integrations are actually wired up, so the UI can tell the
  * user what works right now instead of letting them hit a failure later.
  */
+/** Key presence plus whether the model is actually working (see /health/model). */
+const geminiStatus = async () => {
+  try {
+    const health = await ModelHealthService.getHealth();
+    return {
+      configured: health.configured,
+      startupCheck: health.startupCheck.status,
+      fallbackRate: health.recent.fallbackRate,
+      alert: health.alert,
+    };
+  } catch {
+    return { configured: hasUsableGeminiKey() };
+  }
+};
+
+router.get('/health/model', async (_req: Request, res: Response) => {
+  try {
+    res.json({ success: true, data: await ModelHealthService.getHealth() });
+  } catch (error: any) {
+    res.status(500).json({ success: false, error: error.message });
+  }
+});
+
 router.get('/config/status', async (_req: Request, res: Response) => {
   let database = false;
   try {
@@ -380,7 +404,7 @@ router.get('/config/status', async (_req: Request, res: Response) => {
     data: {
       database,
       // Research, enrichment, signal detection and copywriting need this.
-      gemini: { configured: hasUsableGeminiKey() },
+      gemini: await geminiStatus(),
       // Without SMTP, approved drafts can still be copied or exported.
       smtp: emailService.describe(),
     },

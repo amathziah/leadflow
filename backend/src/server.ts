@@ -63,6 +63,11 @@ const bootstrap = async () => {
     const { QueueService } = await import('./modules/jobs/queueService.js');
     QueueService.startWorker();
 
+    // Watch for the model failing: one real call now, then the fallback rate
+    // every few minutes. See modelHealthService.ts.
+    const { ModelHealthService } = await import('./modules/health/modelHealthService.js');
+    ModelHealthService.start();
+
     const port = env.PORT;
     server = app.listen(port, () => {
       logger.info(`⚡ [Server] Running in ${env.NODE_ENV} mode on port ${port}`);
@@ -88,6 +93,8 @@ const gracefulShutdown = async (exitCode = 0) => {
   logger.info('🔌 Initiating graceful shutdown...');
   const { QueueService } = await import('./modules/jobs/queueService.js');
   await QueueService.stopWorker();
+  const { ModelHealthService } = await import('./modules/health/modelHealthService.js');
+  ModelHealthService.stop();
   if (server) server.close(() => logger.info('HTTP server closed.'));
   await disconnectDatabase();
   logger.info('Shutdown complete.');

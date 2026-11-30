@@ -43,6 +43,11 @@ const envSchema = z.object({
   // queue within one lease period.
   WORKER_CONCURRENCY: z.string().transform((val) => parseInt(val, 10)).default('1'),
   QUEUE_LEASE_MS: z.string().transform((val) => parseInt(val, 10)).default('60000'),
+
+  // Optional. When set, model-health alerts (startup call failed, or too many
+  // AI stages falling back to templates) are POSTed here as { "text": ... },
+  // which Slack and most chat webhooks accept.
+  ALERT_WEBHOOK_URL: z.string().url().optional().or(z.literal('').transform(() => undefined)),
 });
 
 const parseEnv = () => {

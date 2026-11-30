@@ -86,7 +86,14 @@ export interface AgentPipelineRunItem {
 
 export interface ConfigStatus {
   database: boolean;
-  gemini: { configured: boolean };
+  gemini: {
+    configured: boolean;
+    /** Result of the real model call made when the backend started. */
+    startupCheck?: 'pending' | 'ok' | 'failed' | 'not_configured';
+    /** Share of recent AI stage results that fell back to templates (0..1). */
+    fallbackRate?: number | null;
+    alert?: { active: boolean; reasons: string[]; threshold: number; minSample: number };
+  };
   smtp: { configured: boolean; host: string | null; port: number; from: string | null };
 }
 

@@ -336,9 +336,12 @@ erDiagram
 | Timeline | `GET /leads/:id/timeline` | Chronological events; score narrative taken from the recorded `SCORE_CHANGE` |
 | Manager dashboard | `GET /analytics/manager` | Funnel counts and drop-off, conversion rates (`null` when there is no denominator), draft states, reply classes, per-user counts |
 | Queue | `GET /analytics/queue` | Waiting / active / completed / DLQ counts, retries, average latency |
-| Config | `GET /config/status` | Database reachable, Gemini key present, SMTP configured |
+| Config | `GET /config/status` | Database reachable, Gemini key present and working, SMTP configured |
+| Model health | `GET /health/model` | Result of the real model call made at startup; fallback share of the last 50 AI stage results (24 h); alert state and reasons |
 
-Queue latency and retry counters are kept in memory and reset on restart; the status counts come from the database. Token usage and model cost are not tracked.
+Queue metrics are computed from the jobs table (last 24 hours), so every API instance reports the same numbers and a restart does not reset them. Token usage and model cost are not tracked.
+
+**Model-failure alerting.** At startup the backend makes one real model call, so a bad key or a retired model is caught before any lead is processed. Every 5 minutes it checks the share of recent AI stage results that fell back to templates; above 20% (with at least 5 results) it raises an alert. Alerts are logged, shown as a banner in the UI, and posted to `ALERT_WEBHOOK_URL` if set. Replaying the original outage (the retired `gemini-2.0-flash`) raised the alert within seconds of startup; the real outage went unnoticed for weeks ([12.1](#121-the-silent-model-outage)).
 
 ---
 

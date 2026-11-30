@@ -213,7 +213,8 @@ The API is mounted under `/api`. `backend/src/http/routes/index.ts` mounts the L
 | `POST` | `/api/outreach/:id/dispatch` | Send an approved email over SMTP |
 | `POST` | `/api/leads/:id/response` | Classify and persist an inbound response; update and rescore lead |
 | `GET` | `/api/analytics/manager` | Manager funnel and outreach analytics |
-| `GET` | `/api/analytics/queue` | Queue and worker metrics |
+| `GET` | `/api/analytics/queue` | Queue and worker metrics (from the database, last 24 h) |
+| `GET` | `/api/health/model` | Startup model-call result, recent fallback rate and alert state |
 | `GET` | `/api/config/status` | Database, Gemini and SMTP configuration status (no secrets) |
 | `POST` | `/api/config/smtp/verify` | Verify SMTP configuration |
 
@@ -269,6 +270,7 @@ Backend configuration is parsed in `backend/src/config/env.ts`; the documented t
 | `SUPABASE_URL`, `SUPABASE_ANON_KEY`, `SUPABASE_SERVICE_ROLE_KEY`, bucket settings | Optional screenshot/log storage |
 | `BROWSER_MODE`, `CHROME_CDP_PORT`, `BROWSER_HEADLESS` | Browser helper configuration (headless by default) |
 | `WORKER_CONCURRENCY` | Jobs each API instance runs at once (default `1`) |
+| `ALERT_WEBHOOK_URL` | Optional; model-health alerts are POSTed here as `{"text": ...}` (Slack-compatible). Alerts are always logged |
 | `QUEUE_LEASE_MS` | Lease on a running job (default `60000`); a crashed instance's jobs return to the queue within this time |
 
 To enable real email sending, configure all required SMTP values and verify with `POST /api/config/smtp/verify`. Without SMTP, manual copy/export remains available and dispatch fails closed. Check `GET /api/config/status` for non-secret integration status.

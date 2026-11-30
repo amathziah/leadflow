@@ -1,6 +1,7 @@
 import { env } from '../../config/env.js';
 import { createLlmClient, MODELS } from '../research/llmClient.js';
 import { prisma } from '../../db/prisma.js';
+import { statusAfterPipelineStage } from '../leads/leadStatus.js';
 import logger from '../../shared/logger.js';
 import { OutreachChannel, OutreachState } from '@prisma/client';
 
@@ -176,7 +177,7 @@ Would a brief 15-minute conversation next week be worthwhile?`;
     await prisma.lead.update({
       where: { id: lead.id },
       data: {
-        status: 'OUTREACH_PENDING_APPROVAL',
+        status: statusAfterPipelineStage(lead.status, 'OUTREACH_PENDING_APPROVAL'),
         outreachMessage: body,
       },
     });

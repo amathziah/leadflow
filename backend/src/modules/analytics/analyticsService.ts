@@ -1,6 +1,7 @@
 import { prisma } from '../../db/prisma.js';
 import { QueueService } from '../jobs/queueService.js';
 import { getOrCreateDefaultContext } from '../workspaces/seedService.js';
+import { LEAD_STATUS_FILTERS } from '../leads/leadStatus.js';
 
 export class AnalyticsService {
   /**
@@ -31,6 +32,8 @@ export class AnalyticsService {
       responseStats,
       users,
       queueMetrics,
+      contactedLeads,
+      repliedLeads,
     ] = await Promise.all([
       prisma.company.count({ where: scope }),
       prisma.lead.count({ where: scope }),
@@ -61,6 +64,18 @@ export class AnalyticsService {
         },
       }),
       QueueService.getQueueMetrics(),
+      // Outreach and replies are counted from their own records, not from lead
+      // status: a status can be wrong (it is one field, rewritten by several
+      // stages), a sent message cannot. A reply counts only if the lead was
+      // actually emailed, so the funnel is a true funnel.
+      prisma.outreachMessage.groupBy({
+        by: ['leadId'],
+        where: { state: 'SENT', ...(orgId ? { lead: { orgId } } : {}) },
+      }),
+      prisma.inboundResponse.groupBy({
+        by: ['leadId'],
+        where: { lead: { ...scope, outreachMessages: { some: { state: 'SENT' } } } },
+      }),
     ]);
 
     // Map lead status counts
@@ -69,13 +84,17 @@ export class AnalyticsService {
       statusMap[s.status] = s._count.id;
     });
 
-    const candidates = statusMap['CANDIDATE'] || 0;
-    const qualified = statusMap['QUALIFIED'] || 0;
-    const outreachReady = statusMap['OUTREACH_READY'] || 0;
-    const contacted = statusMap['OUTREACH_SENT'] || 0;
-    const responded = statusMap['RESPONDED'] || 0;
-    const converted = statusMap['CONVERTED'] || 0;
+    // Count by lifecycle group, not by single status: a lead is QUALIFIED only
+    // for seconds, so single-status counts read near zero (see leadStatus.ts).
+    const countOf = (statuses: readonly string[]) =>
+      statuses.reduce((sum, status) => sum + (statusMap[status] || 0), 0);
+
     const disqualified = statusMap['DISQUALIFIED'] || 0;
+    const converted = statusMap['CONVERTED'] || 0;
+    const qualifiedCount = countOf(LEAD_STATUS_FILTERS.PASSED_QUALIFICATION);
+    const outreachedCount = contactedLeads.length;
+    const respondedCount = repliedLeads.length;
+    const discoveredCount = totalLeads;
 
     // Conversion rates. `null` means "no denominator yet", which the UI renders
     // as an em dash. Earlier these fell back to invented constants (82.5 / 24.3
@@ -83,18 +102,16 @@ export class AnalyticsService {
     const rate = (numerator: number, denominator: number): number | null =>
       denominator > 0 ? Number(((numerator / denominator) * 100).toFixed(1)) : null;
 
-    const qualificationRate = rate(totalLeads - disqualified, totalLeads);
-    const responseRate = rate(responded, contacted);
+    // Share of *evaluated* leads that passed; leads not yet qualified are not
+    // counted as passing.
+    const qualificationRate = rate(qualifiedCount, qualifiedCount + disqualified);
+    const responseRate = rate(respondedCount, outreachedCount);
     const conversionRate = rate(converted, totalLeads);
 
     /** Share of the previous stage lost, computed from the real counts. */
     const dropoff = (previous: number, current: number): number | null =>
       previous > 0 ? Number((((previous - current) / previous) * 100).toFixed(1)) : null;
 
-    const discoveredCount = candidates + qualified + outreachReady + contacted + responded + converted;
-    const qualifiedCount = qualified + outreachReady + contacted + responded + converted;
-    const outreachedCount = contacted + responded + converted;
-    const respondedCount = responded + converted;
 
     // Outreach state map
     const outreachMap: Record<string, number> = {};

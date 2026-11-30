@@ -1,4 +1,5 @@
 import { prisma } from '../../db/prisma.js';
+import { statusAfterPipelineStage } from '../leads/leadStatus.js';
 import { OutreachState } from '@prisma/client';
 import { getOrCreateDefaultContext } from '../workspaces/seedService.js';
 import { emailService } from './emailService.js';
@@ -78,7 +79,7 @@ export class ReviewService {
     // Update lead state
     await prisma.lead.update({
       where: { id: msg.leadId },
-      data: { status: 'OUTREACH_READY' },
+      data: { status: statusAfterPipelineStage(msg.lead.status, 'OUTREACH_READY') },
     });
 
     logger.info(`✅ Human Approved outreach message ${messageId} for lead ${msg.lead.fullName}`);

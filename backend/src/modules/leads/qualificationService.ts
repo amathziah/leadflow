@@ -1,4 +1,5 @@
 import { prisma } from '../../db/prisma.js';
+import { statusAfterPipelineStage } from './leadStatus.js';
 import { IcpService } from '../icp/icpService.js';
 import logger from '../../shared/logger.js';
 
@@ -420,7 +421,7 @@ export class QualificationService {
     const updatedLead = await prisma.lead.update({
       where: { id: lead.id },
       data: {
-        status: newStatus,
+        status: statusAfterPipelineStage(lead.status, newStatus),
         disqualificationReason,
       },
     });

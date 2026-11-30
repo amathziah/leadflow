@@ -48,3 +48,15 @@ export const resolveStatusFilter = (value: unknown): readonly LeadStatus[] | nul
   const all = Object.values(LEAD_STATUS_GROUPS).flat() as LeadStatus[];
   return all.includes(value as LeadStatus) ? [value as LeadStatus] : undefined;
 };
+
+/**
+ * The status a pipeline stage may write, given the lead's current status.
+ *
+ * Contact cannot be undone: once a lead has been emailed (or has replied),
+ * re-running qualification or drafting must not move it back to `QUALIFIED`
+ * or `OUTREACH_PENDING_APPROVAL`. Doing so hid real replies and sends from
+ * every status-based count. Replies themselves move a contacted lead between
+ * contacted statuses and do not go through this guard.
+ */
+export const statusAfterPipelineStage = (current: LeadStatus, proposed: LeadStatus): LeadStatus =>
+  (LEAD_STATUS_GROUPS.CONTACTED as readonly LeadStatus[]).includes(current) ? current : proposed;

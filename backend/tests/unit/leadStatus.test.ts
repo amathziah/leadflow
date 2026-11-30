@@ -1,7 +1,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { LeadStatus } from '@prisma/client';
-import { LEAD_STATUS_GROUPS, LEAD_STATUS_FILTERS, resolveStatusFilter } from '../../src/modules/leads/leadStatus.js';
+import { LEAD_STATUS_GROUPS, LEAD_STATUS_FILTERS, resolveStatusFilter, statusAfterPipelineStage } from '../../src/modules/leads/leadStatus.js';
 
 const allStatuses = Object.values(LeadStatus);
 
@@ -35,4 +35,20 @@ test('status filters resolve names, single statuses and ALL; reject unknown valu
   assert.deepEqual(resolveStatusFilter('PASSED_QUALIFICATION'), LEAD_STATUS_FILTERS.PASSED_QUALIFICATION);
   assert.equal(resolveStatusFilter('qualified'), undefined);
   assert.equal(resolveStatusFilter(['QUALIFIED']), undefined);
+});
+
+test('re-running pipeline stages never moves a contacted lead backwards', () => {
+  for (const contacted of LEAD_STATUS_GROUPS.CONTACTED) {
+    for (const proposed of ['QUALIFIED', 'DISQUALIFIED', 'OUTREACH_PENDING_APPROVAL', 'OUTREACH_READY'] as const) {
+      assert.equal(statusAfterPipelineStage(contacted, proposed), contacted, `${contacted} -> ${proposed}`);
+    }
+  }
+});
+
+test('stages still move leads forward before contact', () => {
+  assert.equal(statusAfterPipelineStage('CANDIDATE', 'QUALIFIED'), 'QUALIFIED');
+  assert.equal(statusAfterPipelineStage('QUALIFIED', 'OUTREACH_PENDING_APPROVAL'), 'OUTREACH_PENDING_APPROVAL');
+  assert.equal(statusAfterPipelineStage('OUTREACH_PENDING_APPROVAL', 'OUTREACH_READY'), 'OUTREACH_READY');
+  // Re-qualifying under a changed ICP can still disqualify a lead not yet contacted.
+  assert.equal(statusAfterPipelineStage('OUTREACH_PENDING_APPROVAL', 'DISQUALIFIED'), 'DISQUALIFIED');
 });

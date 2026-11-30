@@ -11,7 +11,7 @@ src/server.ts
   → PostgreSQL (schema in prisma/schema.prisma)
 ```
 
-Some work is sent to the database-backed queue and handled by a polling worker in the same API process. Gemini and SMTP are optional integrations for AI work and email delivery.
+Some work is sent to the database-backed queue and handled by a worker in each API process; several processes can share the queue. Gemini and SMTP are optional integrations for AI work and email delivery.
 
 ## Folder map
 
@@ -90,7 +90,7 @@ The model assists with flexible text and research tasks. Qualification and scori
 ### Queue and pipeline
 
 - **`QueueService.enqueueJob(options)`** persists a job under an hourly idempotency key. A waiting, active or completed job with the same key is returned as-is; a failed or dead-lettered one is re-armed as a retry.
-- **`startWorker()` / `stopWorker()`** start or stop the in-process polling loop. The worker runs one job at a time, and on start re-queues any job left `ACTIVE` by a crash or restart.
+- **`startWorker()` / `stopWorker()`** start or stop this process's `QueueWorker` (`queueWorker.ts`). It claims jobs with `FOR UPDATE SKIP LOCKED`, runs up to `WORKER_CONCURRENCY` at once, and renews a lease on each running job. Jobs whose lease lapses (their worker crashed) are re-queued by any worker; `stopWorker()` hands running jobs back immediately. Outcomes are only written by the worker that still holds the lease. Stress test: `DATABASE_URL=…/leadflow_queue_test npm run test:queue`.
 - **`processNextJob()`** finds a due waiting job, claims it atomically (only if still `WAITING`), runs it, and records completion or schedules a retry; exhausted jobs move to `DLQ`.
 - **`executeJobLogic(job)`** dispatches a job to its service. For `PROCESS_LEAD_PIPELINE`, the order is qualification → enrichment → signals → scoring → research → outreach. A disqualified lead stops after qualification.
 - **`getQueueMetrics()`** returns queue and worker statistics.

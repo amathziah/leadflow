@@ -30,9 +30,10 @@ The full pipeline is asynchronous. A lead that fails deterministic ICP checks st
 
 ## Engineering highlights
 
-- **Dependency-free qualification evaluation:** Tier 1 is a deterministic CI evaluation harness that runs without a database, network, or model key. The checked-in report measured p99 latency at 0.2208 ms; results are repeatable regression checks against a small, hand-labelled dataset.
-- **More precise ICP matching:** Token-aware industry and role checks replaced substring matching that accepted adjacent verticals and support roles. The evaluation dataset has 20 labelled cases, including 5 adversarial cases; the first run's precision improved from 64% to 100%. This is a regression result for that dataset, not a production accuracy guarantee.
+- **Dependency-free qualification evaluation:** Tier 1 is a deterministic CI evaluation harness that runs without a database, network, or model key. On the original 20-case baseline it measured 0.22 ms p99 latency (0.2208 ms). The current matcher handles more title, country and label forms; its cold p99 on that baseline is about 0.25–0.45 ms, almost all of it the first call, and warm calls are under 0.05 ms ([REPORT.md](backend/evals/REPORT.md)).
+- **More precise ICP matching:** Token-aware industry and role checks replaced substring matching that accepted adjacent verticals and support roles. The baseline dataset has 20 labelled cases, including 5 adversarial cases; the first run's precision improved from 64% to 100%. An extended suite adds 69 cases (22 adversarial): real-world forms such as `Co-Founder`, `Vice President of Finance`, `U.S.A.` and `Computer Software`, and traps such as `Former CFO`, `Product Owner` and `VP Sales, International` (which contains "intern"). Against the matcher as it stood it scored 72.7% precision and 43.2% recall; after the fixes all 89 cases pass and CI fails on any regression. These are regression results for author-labelled datasets, not a production accuracy guarantee.
 - **Visible AI degradation:** Model-generated output carries provenance so deterministic fallback output is not mistaken for a successful model response. Model names use environment-overridable aliases with `latest` defaults; exact versions can still be pinned when reproducibility is required.
+- **Multi-worker job queue:** Workers claim jobs with `FOR UPDATE SKIP LOCKED`, hold a renewed lease while a job runs, and can record an outcome only while they still hold that lease. A stress test runs real worker processes against Postgres in CI: 200 jobs across 4 processes × 4 slots ran about 13× the single-worker throughput with zero duplicate runs, including a worker joining mid-run and one killed with `SIGKILL` whose jobs were recovered when its leases lapsed. The previous design re-ran 12 in-flight jobs in the same test.
 - **Send-before-state-update delivery:** Outreach can be dispatched only after approval. The backend sends through SMTP first and advances the message to `SENT` only after the mail transport accepts it, avoiding a false sent record when delivery setup or submission fails.
 
 ## Screenshots
@@ -68,7 +69,7 @@ flowchart TB
     Prisma --> Postgres[(PostgreSQL)]
     Services --> Gemini[Google Gemini API\noptional at runtime; failures surfaced]
     Services --> SMTP[Nodemailer / SMTP\noptional]
-    Express --> Worker[In-process queue worker\n1500 ms polling]
+    Express --> Worker[Queue worker per API instance\nSKIP LOCKED claims · leases]
     Worker --> Services
     Services --> Trace[Lead memory stage events]
     Trace --> Postgres
@@ -142,7 +143,7 @@ Routes validate and shape HTTP input, then delegate domain work to services. The
 
 ### Pipeline job and agent trace
 
-`QueueService` is an in-process polling worker backed by PostgreSQL, not a separate broker. It checks for due `WAITING` jobs every 1.5 seconds, claims one atomically, and runs one job at a time. On startup it re-queues jobs left `ACTIVE` by a crash. Idempotency keys prevent duplicate active/recently completed work; re-enqueueing a failed or dead-lettered job re-arms it. Failed jobs are retried with bounded exponential backoff and jitter; jobs that exhaust `maxAttempts` move to `DLQ` with the last error recorded.
+`QueueService` runs a `QueueWorker` in each API process, backed by PostgreSQL rather than a separate broker. Several instances can share one queue. A worker claims due `WAITING` jobs with `FOR UPDATE SKIP LOCKED`, runs up to `WORKER_CONCURRENCY` at once, and renews a lease (`lockedBy`, `lockedUntil`) while each runs. When a worker dies its leases lapse and any worker re-queues those jobs; a healthy worker's jobs are never taken. Outcomes are written only by the current lease holder. Delivery is at-least-once. Idempotency keys prevent duplicate active/recently completed work; re-enqueueing a failed or dead-lettered job re-arms it. Failed jobs are retried with bounded exponential backoff and jitter; jobs that exhaust `maxAttempts` move to `DLQ` with the last error recorded.
 
 For `PROCESS_LEAD_PIPELINE`, the worker records a `LeadMemoryItem` before and after each stage (or on failure):
 
@@ -225,7 +226,7 @@ The API is mounted under `/api`. `backend/src/http/routes/index.ts` mounts the L
 - **Email:** Nodemailer using any compatible SMTP service (Gmail app password, SES, SendGrid, Mailgun, Postmark, or another relay).
 - **Browser utilities:** Playwright-based helpers exist under `backend/src/integrations/browser`; they are not a continuously running browser automation platform.
 - **Optional storage:** Supabase configuration is for screenshot/log storage; without it screenshots can be stored locally.
-- **Queue:** PostgreSQL-backed in-process polling worker. No Redis or external queue broker is required.
+- **Queue:** PostgreSQL-backed, with a leased worker in each API instance; instances can be scaled out against one database. No Redis or external queue broker is required. `npm run test:queue` stress-tests it against a disposable database.
 
 ## Local development
 

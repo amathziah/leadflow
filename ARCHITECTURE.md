@@ -60,7 +60,7 @@ flowchart LR
     Services -->|optional| SMTP["SMTP server"]
 ```
 
-- **One process.** The HTTP server and the queue worker run in the same Node process. The queue lives in PostgreSQL, so jobs survive restarts.
+- **One process type.** Each Node process serves HTTP and runs a queue worker. The queue lives in PostgreSQL, so jobs survive restarts, and several processes can share it.
 - **Two optional integrations.** Without `GEMINI_API_KEY`, every model stage uses its fallback. Without SMTP, approved drafts can be copied out, and dispatch refuses to run instead of pretending to send.
 - **No authentication.** A default organisation, user and ICP are created at startup. See [section 11](#11-boundaries-and-known-limits).
 
@@ -267,18 +267,22 @@ The schema also has `REVIEW` and `FAILED` states; the current API does not move 
 
 ## 7. Queue and reliability
 
-The queue is a PostgreSQL table (`job_queue_items`) polled by an in-process worker every 1.5 s. There is no Redis or external broker.
+The queue is a PostgreSQL table (`job_queue_items`). Each API process runs a `QueueWorker` (`src/modules/jobs/queueWorker.ts`) that polls every 1.5 s and is also woken on enqueue. There is no Redis or external broker.
 
 | Mechanism | Behaviour |
 | :--- | :--- |
 | Idempotency | Key = `SHA-256(jobType : leadId-or-companyId : current hour)`. A waiting, active or completed job with the same key is returned instead of creating another. A failed or dead-lettered one is reset and re-queued. |
-| Atomic claim | A job is moved to `ACTIVE` only if it is still `WAITING`, so it cannot run twice. |
-| One at a time | The worker skips a tick while a job is running; pipeline runs take far longer than the poll interval. |
+| Claim | One `UPDATE … WHERE id = (SELECT … FOR UPDATE SKIP LOCKED)` moves the oldest due job to `ACTIVE` and sets `lockedBy` and `lockedUntil`. Concurrent workers take different jobs without waiting on each other. |
+| Concurrency | Up to `WORKER_CONCURRENCY` jobs per process (default 1); a freed slot claims the next job at once. |
+| Lease | While a job runs its worker renews `lockedUntil` every third of `QUEUE_LEASE_MS` (default 60 s). |
+| Fenced outcome | Completed, retry and dead-letter writes require `lockedBy` to still name this worker, so a worker that lost its lease cannot overwrite the result of the one that took over. |
 | Retries | Up to `maxAttempts` (default 3), delay `min(30 s, 1.5 s × 2^attempt + up to 0.5 s jitter)`. |
 | Dead-letter queue | After the last attempt the job moves to `DLQ` with the error. |
-| Crash recovery | On start, any job still `ACTIVE` is put back to `WAITING`. |
+| Crash recovery | Any worker re-queues `ACTIVE` jobs whose lease has lapsed; a job that lapses on its final attempt goes to `DLQ`, so a job that kills its worker cannot loop forever. Jobs on healthy workers are never touched. On shutdown a worker hands its running jobs back at once. |
 
-Because recovery assumes one worker, **run a single backend process per database**. Scaling out needs a broker or row-level locking.
+Delivery is **at-least-once**: a worker that finishes a job and dies before recording it will see that job run again, so pipeline stages are written to be re-runnable.
+
+`npm run test:queue` checks this in CI against a real Postgres, using separate worker processes: a single-worker baseline; 4 processes × 4 slots with one joining mid-run; and the same with injected failures and one worker killed with `SIGKILL`. It fails if any job runs twice (other than after a kill), runs in two places at once, or never completes. With 200 jobs the scaled phase runs about 13× the single-worker throughput. Run against the previous recovery rule (re-queue every `ACTIVE` job when a worker starts), the same test reported 12 jobs run twice.
 
 ---
 
@@ -340,8 +344,8 @@ Queue latency and retry counters are kept in memory and reset on restart; the st
 
 `npm run evals` runs in CI on every push (`.github/workflows/ci.yml`).
 
-- **Tier 1 — qualification.** 20 hand-labelled cases (5 adversarial) run against the pure `qualify` function; no database connection, network or API key. CI fails if F1 drops below 1.0.
-- **Tier 2 — outreach quality.** Needs a database with signal-bearing leads and a Gemini key, otherwise reports `skipped`. Measures fallback rate, lexical grounding against the signals used, filler phrases, placeholder leaks and length, on model output only. Drafts it creates are deleted afterwards.
+- **Tier 1 — qualification.** A frozen 20-case baseline (5 adversarial) and a 69-case extended suite (22 adversarial) run against the pure `qualify` function; no database connection, network or API key. Each suite and their combination are reported separately, and CI fails if any F1 drops below 1.0.
+- **Tier 2 — outreach quality.** Needs a database with signal-bearing leads and a Gemini key. Without them it does not re-measure: the report carries forward the last real measurement, labelled with its date. Measures fallback rate, lexical grounding against the signals used, filler phrases, placeholder leaks and length, on model output only. Drafts it creates are deleted afterwards.
 
 The Tier 1 cases are written by the project author and guard the rules against regressions; they are not a measure of real-world lead quality. Tier 2 grounding is lexical overlap, not fact-checking.
 
@@ -352,7 +356,7 @@ The Tier 1 cases are written by the project author and guard the rules against r
 | Area | Limit |
 | :--- | :--- |
 | Access | No authentication or authorisation; the organisation fields do not isolate tenants. Single-workspace use only. |
-| Deployment | Single process per database (in-process worker, startup recovery assumes one worker). |
+| Deployment | Several API processes can share one database. Each runs its own worker; there is no separate worker tier or autoscaling. |
 | Model knowledge | Enrichment, signals and `search_company` use model memory, not live web search. Treat them as leads to verify. |
 | Autonomy | The model never chooses actions, tools or recipients; the pipeline order is fixed in code. |
 | Reply classification | Keyword rules; sarcasm, mixed messages and other languages can be misread. Replies are submitted via API, not read from an inbox. |
@@ -378,6 +382,8 @@ Every model call failed with HTTP 404 for weeks after Google retired the hardcod
 
 The qualification suite was written from what a careful reviewer would decide, not from what the code returned. On its first run it failed 4 of 18 cases at **0.64 precision**: substring industry matching (`Agriculture Software` accepted as `Software`), substring role matching (`Executive Assistant to the CEO` accepted as `CEO`), and blank country and role fields passing automatically. After token-aware matching and explicit handling of unknown values, it passes all 20 cases, including 5 adversarial ones, and CI fails on any regression.
 
+That 20-case set is now frozen as the baseline. A 69-case extended suite (22 adversarial), labelled before it was run, found the next layer of defects: 27 cases wrong, at 72.7% precision and 43.2% recall. Punctuation broke matches (`Co-Founder`, `U.S.`); title and country synonyms were missing (`Vice President of Finance`, `AU`, `Scotland`); the support-role blocklist was a substring test, so `VP Sales, International` was rejected for containing "intern"; past and advisory titles passed (`Former CFO`, `Advisor to the CEO`, `Product Owner`); and the narrower-label rule accepted bare `Infrastructure` and `B2B`. All 89 cases now pass. The fixes first raised cold p99 from 0.22 ms to about 0.6 ms, because each phrase test compiled a regex; plain string matching brought it back to about 0.25–0.45 ms.
+
 ### 12.3 The November 2026 audit
 
 A full read of the backend found defects that no test covered, because each looked plausible in isolation:
@@ -390,6 +396,7 @@ A full read of the backend found defects that no test covered, because each look
 | Provenance said "Grounded Web Search (LinkedIn / Crunchbase)" | Model memory presented as looked-up fact | Labelled as model estimates, signals marked unverified |
 | Re-queuing a failed job hit the unique idempotency key | HTTP 500 instead of a retry | Failed and dead-lettered jobs are re-armed |
 | The worker claimed jobs non-atomically and started one every 1.5 s | Overlapping runs; crashed jobs stuck `ACTIVE` | Atomic claim, one job at a time, recovery on start |
+| Startup recovery re-queued every `ACTIVE` job | A second instance (or a rolling deploy) re-ran jobs still running elsewhere; the stress test measured 12 duplicate runs | `SKIP LOCKED` claims, renewed leases, recovery of lapsed leases only, fenced outcome writes |
 | Dispatch had no claim | Two clicks could send the same email twice | Conditional claim on `sentAt`, released on failure |
 | ICP update wrote the raw request body | Any column, including `orgId`, could be overwritten | Zod schema with an allow-list |
 
@@ -634,7 +641,7 @@ sequenceDiagram
 
 | Choice | Why |
 | :--- | :--- |
-| **Durable workflow orchestration** (Postgres jobs with `FOR UPDATE SKIP LOCKED`, or a workflow engine such as Temporal) | Agent runs take minutes and call external services; each step must survive restarts and be replayable from its recorded inputs. Row locking also removes today's single-worker limit. |
+| **Durable workflow orchestration** (per-stage checkpoints on the existing `SKIP LOCKED` queue, or a workflow engine such as Temporal) | Agent runs take minutes and call external services. The queue already survives worker crashes, but a retry restarts the whole pipeline; each step should be resumable and replayable from its recorded inputs. |
 | **Policy engine in front of every send** | Opt-outs must hold across all future runs, not just one lead; send-rate limits and "no unsupported claims" become rules the model cannot bypass. |
 | **Budgets per agent and per lead** | Caps cost and stops runaway loops; hitting a budget is recorded, not hidden. |
 | **Untrusted-content handling** | Fetched web pages are data, never instructions: agents receive page text inside clearly marked evidence blocks, and no tool can send email or change state. This limits prompt injection from a hostile page. |

@@ -390,6 +390,14 @@ router.get('/companies/:id/evidence', async (req: Request, res: Response) => {
   }
 });
 
+router.get('/companies/:id/evidence/targets', async (req: Request, res: Response) => {
+  try {
+    res.json({ success: true, data: await EvidenceService.listTargets(req.params.id) });
+  } catch (error: any) {
+    res.status(500).json({ success: false, error: error.message });
+  }
+});
+
 router.get('/companies/:id/evidence/search', async (req: Request, res: Response) => {
   try {
     const q = String(req.query.q ?? '');

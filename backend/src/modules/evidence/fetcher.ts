@@ -28,6 +28,7 @@ export class FetchRefusedError extends Error {
   }
 }
 
+const ACCEPT_HTML = 'text/html,application/xhtml+xml;q=0.9,text/plain;q=0.5';
 const robotsCache = new Map<string, { rules: RobotsRules; expires: number }>();
 const nextAllowedAt = new Map<string, number>();
 
@@ -41,13 +42,14 @@ const throttle = async (host: string, crawlDelaySeconds: number | null) => {
 };
 
 /** One request, no redirect following, body read up to MAX_BYTES. */
-const rawGet = async (url: URL) => {
+const rawGet = async (url: URL, accept = ACCEPT_HTML, limit: { maxBytes: number; truncate: boolean } = { maxBytes: MAX_BYTES, truncate: false }) => {
   const response = await fetch(url, {
     redirect: 'manual',
-    headers: { 'User-Agent': USER_AGENT, Accept: 'text/html,application/xhtml+xml;q=0.9,text/plain;q=0.5' },
+    headers: { 'User-Agent': USER_AGENT, Accept: accept },
     signal: AbortSignal.timeout(TIMEOUT_MS),
   });
   let body = '';
+  let truncated = false;
   if (response.body && !(response.status >= 300 && response.status < 400)) {
     const reader = response.body.getReader();
     const decoder = new TextDecoder();
@@ -56,15 +58,19 @@ const rawGet = async (url: URL) => {
       const { done, value } = await reader.read();
       if (done) break;
       bytes += value.byteLength;
-      if (bytes > MAX_BYTES) {
+      if (bytes > limit.maxBytes) {
         await reader.cancel();
-        throw new FetchRefusedError(`${url} is larger than ${MAX_BYTES / 1024 / 1024} MB`);
+        if (!limit.truncate) throw new FetchRefusedError(`${url} is larger than ${limit.maxBytes / 1024 / 1024} MB`);
+        // Keep what fits; the caller parses only complete entries.
+        body += decoder.decode(value.subarray(0, value.byteLength - (bytes - limit.maxBytes)), { stream: true });
+        truncated = true;
+        break;
       }
       body += decoder.decode(value, { stream: true });
     }
     body += decoder.decode();
   }
-  return { response, body };
+  return { response, body, truncated };
 };
 
 const robotsFor = async (origin: URL): Promise<RobotsRules> => {
@@ -93,10 +99,26 @@ export interface FetchedPage {
   status: number;
   contentType: string;
   html: string;
+  /** The body was longer than the limit and was cut (sitemaps and feeds only). */
+  truncated: boolean;
 }
 
-/** Fetch an HTML page politely and safely, following up to MAX_REDIRECTS checked redirects. */
-export const fetchPage = async (rawUrl: string): Promise<FetchedPage> => {
+/** The robots.txt rules for a URL's site (cached); includes the sitemaps it lists. */
+export const robotsForUrl = async (rawUrl: string): Promise<RobotsRules> => robotsFor(await assertPublicUrl(rawUrl));
+
+const ACCEPT = {
+  html: { header: 'text/html,application/xhtml+xml;q=0.9,text/plain;q=0.5', type: /text\/html|application\/xhtml\+xml/i, label: 'an HTML page', maxBytes: MAX_BYTES, truncate: false },
+  // Sitemaps and RSS/Atom feeds.
+  // Sitemaps may be up to 50 MB; the first 10 MB are read and the rest ignored.
+  xml: { header: 'application/xml,text/xml,application/rss+xml,application/atom+xml;q=0.9', type: /xml|rss|atom/i, label: 'an XML document', maxBytes: 10 * 1024 * 1024, truncate: true },
+};
+
+/**
+ * Fetch a page politely and safely, following up to MAX_REDIRECTS checked
+ * redirects. `accept: 'xml'` is for sitemaps and feeds.
+ */
+export const fetchPage = async (rawUrl: string, options: { accept?: keyof typeof ACCEPT } = {}): Promise<FetchedPage> => {
+  const accept = ACCEPT[options.accept ?? 'html'];
   let url = await assertPublicUrl(rawUrl);
   for (let hop = 0; hop <= MAX_REDIRECTS; hop++) {
     const robots = await robotsFor(url);
@@ -104,7 +126,7 @@ export const fetchPage = async (rawUrl: string): Promise<FetchedPage> => {
       throw new FetchRefusedError(`robots.txt disallows ${url}`);
     }
     await throttle(url.host, robots.crawlDelay);
-    const { response, body } = await rawGet(url);
+    const { response, body, truncated } = await rawGet(url, accept.header, accept);
 
     if (response.status >= 300 && response.status < 400) {
       const location = response.headers.get('location');
@@ -114,10 +136,10 @@ export const fetchPage = async (rawUrl: string): Promise<FetchedPage> => {
     }
 
     const contentType = response.headers.get('content-type') ?? '';
-    if (response.ok && !/text\/html|application\/xhtml\+xml/i.test(contentType)) {
-      throw new FetchRefusedError(`${url} is not an HTML page (${contentType || 'no content type'})`);
+    if (response.ok && !accept.type.test(contentType)) {
+      throw new FetchRefusedError(`${url} is not ${accept.label} (${contentType || 'no content type'})`);
     }
-    return { requestedUrl: rawUrl, finalUrl: url.toString(), status: response.status, contentType, html: body };
+    return { requestedUrl: rawUrl, finalUrl: url.toString(), status: response.status, contentType, html: body, truncated };
   }
   throw new FetchRefusedError(`${rawUrl} redirected more than ${MAX_REDIRECTS} times`);
 };

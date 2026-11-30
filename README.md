@@ -211,7 +211,8 @@ The API is mounted under `/api`. `backend/src/http/routes/index.ts` mounts the L
 | `POST` | `/api/outreach/:id/review-start` | Start the draft's review clock (first open only) |
 | `POST` | `/api/outreach/:id/approve` | Save edited draft and approve it; records edit distance against the generated original |
 | `POST` | `/api/outreach/:id/reject` | Reject draft with a `reasonCode` (fixed set) and optional `note` |
-| `POST` | `/api/companies/:id/evidence/collect` | Fetch the company's homepage and up to 7 linked about/news/press/careers pages into the evidence store |
+| `POST` | `/api/companies/:id/evidence/collect` | Crawl the company's site: find pages from its feeds, sitemaps and homepage links, then fetch the homepage and the best 7 pages that are due into the evidence store |
+| `GET` | `/api/companies/:id/evidence/targets` | Pages the crawler knows about for the company, best first, with how each was found, its last outcome and next crawl time |
 | `GET` | `/api/companies/:id/evidence` | Stored evidence pages with source type, publish date and chunk count |
 | `GET` | `/api/companies/:id/evidence/search?q=` | Full-text search over the company's evidence chunks, best match first |
 | `GET` | `/api/analytics/evidence` | Share of signals that quote a stored page (target 80%), overall and for the last 30 days |

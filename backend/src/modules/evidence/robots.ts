@@ -16,6 +16,8 @@ export interface RobotsRules {
   /** Seconds between requests, when the site asks for one. */
   crawlDelay: number | null;
   disallowAll?: boolean;
+  /** Sitemap URLs the file lists; these apply to every agent. */
+  sitemaps?: string[];
 }
 
 export const ALLOW_ALL: RobotsRules = { rules: [], crawlDelay: null };
@@ -27,6 +29,7 @@ export const parseRobots = (content: string, agent: string): RobotsRules => {
   const groups: Group[] = [];
   let current: Group | null = null;
   let lastWasAgent = false;
+  const sitemaps: string[] = [];
 
   for (const raw of content.split(/\r?\n/)) {
     const line = raw.replace(/#.*$/, '').trim();
@@ -34,6 +37,11 @@ export const parseRobots = (content: string, agent: string): RobotsRules => {
     if (!m) continue;
     const key = m[1].toLowerCase();
     const value = m[2].trim();
+    if (key === 'sitemap') {
+      // Not part of any group (RFC 9309 §2.3.5).
+      if (/^https?:\/\//i.test(value) && !sitemaps.includes(value)) sitemaps.push(value);
+      continue;
+    }
     if (key === 'user-agent') {
       if (!current || !lastWasAgent) {
         current = { agents: [], rules: [], crawlDelay: null };
@@ -59,6 +67,7 @@ export const parseRobots = (content: string, agent: string): RobotsRules => {
   return {
     rules: chosen.flatMap((g) => g.rules),
     crawlDelay: chosen.map((g) => g.crawlDelay).find((d) => d !== null) ?? null,
+    sitemaps,
   };
 };
 

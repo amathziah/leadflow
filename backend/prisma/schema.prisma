@@ -232,6 +232,7 @@ model Company {
   signals         CompanySignal[]
   researchDossiers ResearchDossier[]
   evidenceDocuments EvidenceDocument[]
+  crawlTargets    CrawlTarget[]
   leadScores      LeadScore[]
   memoryItems     LeadMemoryItem[]
 
@@ -700,6 +701,40 @@ model EvidenceDocument {
   @@unique([companyId, url])
   @@index([companyId])
   @@map("evidence_documents")
+}
+
+/// Every page the crawler knows about for a company: where it was found, what
+/// happened when it was last fetched, and when to fetch it again.
+model CrawlTarget {
+  id            String             @id @default(uuid())
+  companyId     String
+  url           String
+  discoveredVia String             // 'home' | 'feed' | 'sitemap' | 'link'
+  sourceType    EvidenceSourceType @default(COMPANY_WEBSITE)
+  lastmod       DateTime?          // when the sitemap or feed says the page changed
+  priority      Int                @default(1000) // rank in the latest discovery, 0 = best
+  status        CrawlStatus        @default(PENDING)
+  lastFetchedAt DateTime?
+  nextCrawlAt   DateTime?          // null with status PENDING = fetch when there is room
+  failures      Int                @default(0)    // consecutive; widens the retry interval
+  lastError     String?
+  discoveredAt  DateTime           @default(now())
+  updatedAt     DateTime           @updatedAt
+
+  company       Company            @relation(fields: [companyId], references: [id], onDelete: Cascade)
+
+  @@unique([companyId, url])
+  @@index([companyId, nextCrawlAt])
+  @@map("crawl_targets")
+}
+
+enum CrawlStatus {
+  PENDING    // discovered, never fetched
+  STORED     // fetched; text stored (new or changed)
+  UNCHANGED  // fetched; same text as stored
+  SKIPPED    // fetched; too little text (navigation only, or needs JavaScript)
+  FAILED     // error or refused; retried later with backoff
+  GONE       // 404 or 410; not fetched again
 }
 
 model EvidenceChunk {

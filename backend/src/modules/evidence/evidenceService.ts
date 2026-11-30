@@ -1,10 +1,11 @@
 import crypto from 'crypto';
-import { EvidenceSourceType } from '@prisma/client';
+import { CrawlStatus, EvidenceSourceType } from '@prisma/client';
 import { prisma } from '../../db/prisma.js';
 import logger from '../../shared/logger.js';
 import { chunkText } from './chunker.js';
-import { fetchPage } from './fetcher.js';
 import { extractPage } from './htmlText.js';
+import { dropUninformativeDates, feedLinksIn, PAGE_KEYWORDS, parseFeed, parseSitemap, rankCandidates, rankChildSitemaps, recrawlAfterMs, type Candidate } from './discovery.js';
+import { fetchPage, robotsForUrl } from './fetcher.js';
 
 /**
  * Evidence store (G2, piece 1): a company's own web pages, fetched, reduced to
@@ -14,62 +15,34 @@ import { extractPage } from './htmlText.js';
  * never treated as instructions, and nothing here acts on what a page says.
  */
 
-/** Pages most likely to hold evidence, best first. */
-const PAGE_KEYWORDS: Array<[RegExp, EvidenceSourceType]> = [
-  [/\b(press|newsroom|press-releases?)\b/i, EvidenceSourceType.PRESS_RELEASE],
-  [/\b(news|blog|updates|announcements?)\b/i, EvidenceSourceType.NEWS],
-  [/\b(about|company|who-we-are|leadership|team|investors?|customers?)\b/i, EvidenceSourceType.COMPANY_WEBSITE],
-  [/\b(careers?|jobs|join-us|hiring|work-with-us)\b/i, EvidenceSourceType.JOB_POSTING],
-];
 const NON_HTML = /\.(pdf|jpe?g|png|gif|svg|webp|zip|mp4|mp3|docx?|xlsx?|pptx?)$/i;
 /** Below this, a page is navigation only, or rendered by JavaScript we do not run. */
 const MIN_TEXT_CHARS = 200;
+/** Discovery budget per run: sitemap files (index and children) and feeds read. */
+const MAX_SITEMAP_FILES = 4;
+const MAX_FEEDS = 2;
+/** Pages kept as crawl targets per run; the best `maxPages - 1` that are due get fetched. */
+const MAX_TARGETS = 40;
+/** Sitemap entries considered; huge sitemaps are cut, not refused. */
+const MAX_SITEMAP_ENTRIES = 50000;
 
 export const sourceTypeFor = (url: string): EvidenceSourceType => {
   const path = new URL(url).pathname.replace(/[_/]+/g, ' ');
   return PAGE_KEYWORDS.find(([pattern]) => pattern.test(path))?.[1] ?? EvidenceSourceType.COMPANY_WEBSITE;
 };
 
-const sameSite = (a: URL, b: URL) => a.hostname.replace(/^www\./, '') === b.hostname.replace(/^www\./, '');
-
-/** Pick up to `limit` same-site links worth fetching, by keyword priority. */
-export const selectEvidenceLinks = (homeUrl: string, links: Array<{ url: string; text: string }>, limit: number) => {
-  const home = new URL(homeUrl);
-  const seen = new Set<string>([home.origin + home.pathname.replace(/\/$/, '')]);
-  const scored: Array<{ url: string; category: number; depth: number }> = [];
-  for (const link of links) {
-    let url: URL;
-    try {
-      url = new URL(link.url);
-    } catch {
-      continue;
-    }
-    if (!sameSite(url, home) || NON_HTML.test(url.pathname)) continue;
-    url.search = '';
-    const key = url.origin + url.pathname.replace(/\/$/, '');
-    if (seen.has(key)) continue;
-    const haystack = `${url.pathname.replace(/[_/-]+/g, ' ')} ${link.text}`;
-    const category = PAGE_KEYWORDS.findIndex(([pattern]) => pattern.test(haystack));
-    if (category === -1) continue;
-    seen.add(key);
-    // Shallow pages first within a category: /about beats /blog/2019/some-post.
-    scored.push({ url: url.toString(), category, depth: url.pathname.split('/').filter(Boolean).length });
-  }
-  // Take categories in turn (press, news, about, careers, then round again),
-  // so ten newsroom articles cannot crowd out the About and Careers pages.
-  const byCategory = PAGE_KEYWORDS.map((_, i) =>
-    scored.filter((s) => s.category === i).sort((a, b) => a.depth - b.depth)
-  );
-  const picked: string[] = [];
-  for (let round = 0; picked.length < limit && byCategory.some((list) => list.length > round); round++) {
-    for (const list of byCategory) if (list[round] && picked.length < limit) picked.push(list[round].url);
-  }
-  return picked;
-};
+/** Pick up to `limit` same-site links worth fetching, by keyword priority (homepage links only). */
+export const selectEvidenceLinks = (homeUrl: string, links: Array<{ url: string; text: string }>, limit: number) =>
+  rankCandidates(homeUrl, links.filter((l) => !NON_HTML.test(l.url)).map((l) => ({ ...l, lastmod: null, via: 'link' as const })), limit).map((c) => c.url);
 
 export interface CollectResult {
   companyId: string;
   startUrl: string;
+  /** Where candidate pages came from this run. */
+  discovered: { sitemap: number; feed: number; link: number; sitemapFiles: number; feeds: number; truncatedFiles: number };
+  /** Pages kept as crawl targets, and how many of them were due. */
+  targets: number;
+  due: number;
   fetched: number;
   stored: number;
   unchanged: number;
@@ -78,45 +51,89 @@ export interface CollectResult {
 }
 
 export class EvidenceService {
-  /** Fetch and store a company's homepage and its most relevant linked pages. */
+  /**
+   * Crawl a company's own site. The homepage is always fetched. Candidate
+   * pages come from its RSS/Atom feeds, its sitemaps (from robots.txt, else
+   * /sitemap.xml) and its links; the best are kept as crawl targets, and the
+   * ones that are due are fetched, best first, up to `maxPages` in all.
+   */
   static async collectCompanyWebsite(companyId: string, maxPages = 8): Promise<CollectResult> {
     const company = await prisma.company.findUnique({ where: { id: companyId } });
     if (!company) throw new Error(`Company not found: ${companyId}`);
     const startUrl = company.website || (company.domain ? `https://${company.domain}` : null);
     if (!startUrl) throw new Error(`Company ${company.name} has no website or domain to fetch`);
 
-    const result: CollectResult = { companyId, startUrl, fetched: 0, stored: 0, unchanged: 0, chunks: 0, skipped: [] };
-    const queue: string[] = [startUrl];
-    const done = new Set<string>();
+    const result: CollectResult = {
+      companyId, startUrl,
+      discovered: { sitemap: 0, feed: 0, link: 0, sitemapFiles: 0, feeds: 0, truncatedFiles: 0 },
+      targets: 0, due: 0, fetched: 0, stored: 0, unchanged: 0, chunks: 0, skipped: [],
+    };
 
-    while (queue.length > 0 && done.size < maxPages) {
-      const url = queue.shift()!;
-      if (done.has(url)) continue;
-      done.add(url);
-      try {
-        const page = await fetchPage(url);
-        result.fetched++;
-        if (page.status >= 400) {
-          result.skipped.push({ url, reason: `HTTP ${page.status}` });
-          continue;
-        }
+    // 1. The homepage: stored like any page, and the source of links and feeds.
+    let homeUrl = startUrl;
+    const candidates: Candidate[] = [];
+    try {
+      const page = await fetchPage(startUrl);
+      result.fetched++;
+      homeUrl = page.finalUrl;
+      if (page.status >= 400) {
+        result.skipped.push({ url: startUrl, reason: `HTTP ${page.status}` });
+      } else {
         const extracted = extractPage(page.html, page.finalUrl);
-        // Links come from the first page only: one level deep is enough for
-        // about/news/careers, and keeps the crawl small and predictable.
-        if (url === startUrl) queue.push(...selectEvidenceLinks(page.finalUrl, extracted.links, maxPages - 1));
-        if (extracted.text.length < MIN_TEXT_CHARS) {
-          result.skipped.push({ url: page.finalUrl, reason: `only ${extracted.text.length} characters of text (navigation only, or rendered by JavaScript)` });
+        candidates.push(...extracted.links.map((l) => ({ ...l, lastmod: null, via: 'link' as const })));
+        result.discovered.link = extracted.links.length;
+        for (const feed of feedLinksIn(page.html, page.finalUrl).slice(0, MAX_FEEDS)) {
+          candidates.push(...(await this.readFeed(feed, result)));
+        }
+        await this.storeFetched(companyId, page.finalUrl, page.status, extracted, result);
+        await this.recordTarget(companyId, page.finalUrl, 'home', EvidenceSourceType.COMPANY_WEBSITE, null,
+          extracted.text.length < MIN_TEXT_CHARS ? CrawlStatus.SKIPPED : CrawlStatus.STORED);
+      }
+    } catch (err: any) {
+      result.skipped.push({ url: startUrl, reason: String(err?.message || err).slice(0, 300) });
+    }
+
+    // 2. Sitemaps: from robots.txt, else the conventional location.
+    candidates.push(...(await this.readSitemaps(homeUrl, result)));
+
+    // 3. Rank everything found; keep the best as crawl targets.
+    const ranked = rankCandidates(homeUrl, candidates, MAX_TARGETS);
+    await prisma.crawlTarget.updateMany({ where: { companyId, discoveredVia: { not: 'home' } }, data: { priority: 1000 } });
+    for (const [priority, c] of ranked.entries()) {
+      await prisma.crawlTarget.upsert({
+        where: { companyId_url: { companyId, url: c.url } },
+        create: { companyId, url: c.url, discoveredVia: c.via, sourceType: c.sourceType, lastmod: c.lastmod, priority },
+        update: { discoveredVia: c.via, sourceType: c.sourceType, lastmod: c.lastmod, priority },
+      });
+    }
+    result.targets = ranked.length;
+
+    // 4. Fetch the targets that are due: never fetched, past their next
+    //    crawl time, or changed since (by the sitemap's or feed's date).
+    const now = new Date();
+    const due = (await prisma.crawlTarget.findMany({
+      where: { companyId, status: { not: CrawlStatus.GONE }, discoveredVia: { not: 'home' }, priority: { lt: 1000 } },
+      orderBy: { priority: 'asc' },
+    })).filter((t) => !t.nextCrawlAt || t.nextCrawlAt <= now || (t.lastmod && t.lastFetchedAt && t.lastmod > t.lastFetchedAt));
+    result.due = due.length;
+
+    for (const target of due.slice(0, Math.max(0, maxPages - 1))) {
+      try {
+        const page = await fetchPage(target.url);
+        result.fetched++;
+        if (page.status === 404 || page.status === 410) {
+          await this.finishTarget(target, CrawlStatus.GONE, `HTTP ${page.status}`);
+          result.skipped.push({ url: target.url, reason: `HTTP ${page.status}` });
           continue;
         }
-        const outcome = await this.storeDocument(companyId, page.finalUrl, page.status, extracted);
-        if (outcome.changed) {
-          result.stored++;
-          result.chunks += outcome.chunks;
-        } else {
-          result.unchanged++;
-        }
+        if (page.status >= 400) throw new Error(`HTTP ${page.status}`);
+        const extracted = extractPage(page.html, page.finalUrl);
+        const status = await this.storeFetched(companyId, page.finalUrl, page.status, extracted, result);
+        await this.finishTarget(target, status, null);
       } catch (err: any) {
-        result.skipped.push({ url, reason: String(err?.message || err).slice(0, 300) });
+        const reason = String(err?.message || err).slice(0, 300);
+        result.skipped.push({ url: target.url, reason });
+        await this.finishTarget(target, CrawlStatus.FAILED, reason);
       }
     }
 
@@ -127,8 +144,117 @@ export class EvidenceService {
       if (sourceType !== doc.sourceType) await prisma.evidenceDocument.update({ where: { id: doc.id }, data: { sourceType } });
     }
 
-    logger.info(`📚 Evidence for ${company.name}: ${result.stored} stored, ${result.unchanged} unchanged, ${result.skipped.length} skipped.`);
+    logger.info(
+      `📚 Evidence for ${company.name}: ${result.discovered.sitemap} from sitemaps, ${result.discovered.feed} from feeds, ` +
+        `${result.targets} targets (${result.due} due); ${result.stored} stored, ${result.unchanged} unchanged, ${result.skipped.length} skipped.`
+    );
     return result;
+  }
+
+  /** Store a fetched page if it has enough text; returns the target status. */
+  private static async storeFetched(
+    companyId: string, url: string, httpStatus: number,
+    extracted: ReturnType<typeof extractPage>, result: CollectResult
+  ): Promise<CrawlStatus> {
+    if (extracted.text.length < MIN_TEXT_CHARS) {
+      result.skipped.push({ url, reason: `only ${extracted.text.length} characters of text (navigation only, or rendered by JavaScript)` });
+      return CrawlStatus.SKIPPED;
+    }
+    const outcome = await this.storeDocument(companyId, url, httpStatus, extracted);
+    if (outcome.changed) {
+      result.stored++;
+      result.chunks += outcome.chunks;
+      return CrawlStatus.STORED;
+    }
+    result.unchanged++;
+    return CrawlStatus.UNCHANGED;
+  }
+
+  /** Record a fetch outcome and schedule the next one. */
+  private static async finishTarget(
+    target: { id: string; sourceType: EvidenceSourceType; lastmod: Date | null; failures: number },
+    status: CrawlStatus, error: string | null
+  ) {
+    const failures = status === CrawlStatus.FAILED ? target.failures + 1 : 0;
+    const now = new Date();
+    await prisma.crawlTarget.update({
+      where: { id: target.id },
+      data: {
+        status,
+        failures,
+        lastError: error,
+        lastFetchedAt: now,
+        nextCrawlAt: status === CrawlStatus.GONE ? null : new Date(now.getTime() + recrawlAfterMs(target.sourceType, target.lastmod, failures, now)),
+      },
+    });
+  }
+
+  private static async recordTarget(companyId: string, url: string, via: string, sourceType: EvidenceSourceType, lastmod: Date | null, status: CrawlStatus) {
+    const now = new Date();
+    const data = { discoveredVia: via, sourceType, lastmod, status, priority: 0, lastFetchedAt: now, failures: 0, lastError: null,
+      nextCrawlAt: new Date(now.getTime() + recrawlAfterMs(sourceType, lastmod, 0, now)) };
+    await prisma.crawlTarget.upsert({ where: { companyId_url: { companyId, url } }, create: { companyId, url, ...data }, update: data });
+  }
+
+  /** Items of one RSS/Atom feed; failures are recorded, never thrown. */
+  private static async readFeed(feedUrl: string, result: CollectResult): Promise<Candidate[]> {
+    try {
+      const feed = await fetchPage(feedUrl, { accept: 'xml' });
+      if (feed.status >= 400) throw new Error(`HTTP ${feed.status}`);
+      result.discovered.feeds++;
+      if (feed.truncated) result.discovered.truncatedFiles++;
+      const items = parseFeed(feed.html, feed.finalUrl);
+      result.discovered.feed += items.length;
+      return items;
+    } catch (err: any) {
+      result.skipped.push({ url: feedUrl, reason: `feed: ${String(err?.message || err).slice(0, 200)}` });
+      return [];
+    }
+  }
+
+  /**
+   * Pages listed in the site's sitemaps. A sitemap index is followed to its
+   * most relevant children, within MAX_SITEMAP_FILES files in all.
+   */
+  private static async readSitemaps(homeUrl: string, result: CollectResult): Promise<Candidate[]> {
+    let queue: string[];
+    try {
+      const robots = await robotsForUrl(homeUrl);
+      queue = robots.sitemaps?.length ? [...robots.sitemaps] : [new URL('/sitemap.xml', homeUrl).toString()];
+    } catch {
+      return [];
+    }
+    const found: Candidate[] = [];
+    const read = new Set<string>();
+    while (queue.length > 0 && read.size < MAX_SITEMAP_FILES && found.length < MAX_SITEMAP_ENTRIES) {
+      const url = queue.shift()!;
+      if (read.has(url)) continue;
+      read.add(url);
+      try {
+        if (/\.gz$/i.test(new URL(url).pathname)) throw new Error('compressed sitemaps are not read');
+        const doc = await fetchPage(url, { accept: 'xml' });
+        if (doc.status >= 400) throw new Error(`HTTP ${doc.status}`);
+        result.discovered.sitemapFiles++;
+        if (doc.truncated) result.discovered.truncatedFiles++;
+        const parsed = parseSitemap(doc.html);
+        if (parsed.kind === 'index') {
+          // Relevant children first, ahead of sitemaps robots.txt listed later.
+          queue = [...rankChildSitemaps(parsed.entries).map((e) => e.url), ...queue];
+        } else {
+          const entries = dropUninformativeDates(parsed.entries).slice(0, MAX_SITEMAP_ENTRIES - found.length);
+          found.push(...entries.map((e) => ({ url: e.url, text: '', lastmod: e.lastmod, via: 'sitemap' as const })));
+        }
+      } catch (err: any) {
+        result.skipped.push({ url, reason: `sitemap: ${String(err?.message || err).slice(0, 200)}` });
+      }
+    }
+    result.discovered.sitemap = found.length;
+    return found;
+  }
+
+  /** Crawl targets for a company, best first. */
+  static async listTargets(companyId: string) {
+    return prisma.crawlTarget.findMany({ where: { companyId }, orderBy: [{ priority: 'asc' }, { discoveredAt: 'asc' }] });
   }
 
   /** Insert or refresh one page; re-chunk only when its text changed. */

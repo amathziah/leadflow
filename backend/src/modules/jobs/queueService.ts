@@ -179,6 +179,53 @@ export class QueueService {
   }
 
   /**
+   * Queue the full pipeline for one lead, and say plainly what happened.
+   *
+   * - A run already waiting or active for this lead is returned, never
+   *   duplicated, so a double click cannot start two runs.
+   * - Without `rerun`, the hourly idempotency key applies: a lead processed in
+   *   the last hour returns that completed job with `reused: true`. Imports and
+   *   other automatic callers rely on this.
+   * - With `rerun`, the lead is processed again now; a person asked for it.
+   */
+  static async enqueueLeadPipeline(
+    leadId: string,
+    companyId: string,
+    options: { rerun?: boolean } = {}
+  ): Promise<{ job: { id: string; status: JobStatus }; reused: boolean; reason?: string }> {
+    const inFlight = await prisma.jobQueueItem.findFirst({
+      where: {
+        jobType: 'PROCESS_LEAD_PIPELINE',
+        status: { in: [JobStatus.WAITING, JobStatus.ACTIVE] },
+        payload: { path: ['leadId'], equals: leadId },
+      },
+      orderBy: { createdAt: 'desc' },
+    });
+    if (inFlight) {
+      return { job: inFlight, reused: true, reason: 'A pipeline run for this lead is already queued or running.' };
+    }
+
+    const idempotencyKey = options.rerun
+      ? `rerun:${leadId}:${crypto.randomUUID()}`
+      : this.generateIdempotencyKey('PROCESS_LEAD_PIPELINE', leadId);
+
+    const job = await this.enqueueJob({
+      jobType: 'PROCESS_LEAD_PIPELINE',
+      payload: { leadId, companyId },
+      idempotencyKey,
+    });
+
+    if (job.status === JobStatus.COMPLETED) {
+      return {
+        job,
+        reused: true,
+        reason: 'This lead was already processed in the last hour. Ask for a re-run to process it again.',
+      };
+    }
+    return { job, reused: false };
+  }
+
+  /**
    * Starts this process's queue worker. Safe to run in several API instances
    * at once: see `QueueWorker` for how claims, leases and recovery work.
    */

@@ -64,6 +64,9 @@ enum OutreachState {
   SENT
   REJECTED
   FAILED
+  // Replaced by a newer draft for the same lead before anyone approved it.
+  // Kept for the audit trail; never approvable or sendable.
+  SUPERSEDED
 }
 
 enum OutreachChannel {

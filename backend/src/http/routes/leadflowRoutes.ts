@@ -232,15 +232,13 @@ router.post('/leads/:id/pipeline', async (req: Request, res: Response) => {
     const lead = await prisma.lead.findUnique({ where: { id: req.params.id } });
     if (!lead || !lead.companyId) return res.status(404).json({ success: false, error: 'Lead company not found' });
 
-    const job = await QueueService.enqueueJob({
-      jobType: 'PROCESS_LEAD_PIPELINE',
-      payload: { leadId: lead.id, companyId: lead.companyId },
-    });
+    const rerun = req.body?.rerun === true;
+    const { job, reused, reason } = await QueueService.enqueueLeadPipeline(lead.id, lead.companyId, { rerun });
 
     res.json({
       success: true,
-      message: 'Lead intelligence pipeline queued for execution',
-      data: { jobId: job.id, status: job.status },
+      message: reused ? reason : rerun ? 'Pipeline re-run queued.' : 'Lead intelligence pipeline queued for execution.',
+      data: { jobId: job.id, status: job.status, reused, rerun },
     });
   } catch (error: any) {
     res.status(500).json({ success: false, error: error.message });

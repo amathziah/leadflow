@@ -150,18 +150,27 @@ Would a brief 15-minute conversation next week be worthwhile?`;
       }
     }
 
-    // Persist outreach message in DRAFT state — must be reviewed before sending
-    const message = await prisma.outreachMessage.create({
-      data: {
-        leadId: lead.id,
-        campaignId: campaignId || null,
-        channel,
-        subject,
-        body,
-        state: OutreachState.DRAFT,
-        usedSignals: usedSignals as any,
-      },
-    });
+    // Persist the new draft and retire this lead's earlier unreviewed drafts in
+    // one transaction, so a re-run replaces its draft instead of adding a
+    // second one to the review queue. Approved drafts are left alone: a person
+    // signed off on them.
+    const [superseded, message] = await prisma.$transaction([
+      prisma.outreachMessage.updateMany({
+        where: { leadId: lead.id, state: { in: [OutreachState.DRAFT, OutreachState.REVIEW] }, sentAt: null },
+        data: { state: OutreachState.SUPERSEDED },
+      }),
+      prisma.outreachMessage.create({
+        data: {
+          leadId: lead.id,
+          campaignId: campaignId || null,
+          channel,
+          subject,
+          body,
+          state: OutreachState.DRAFT,
+          usedSignals: usedSignals as any,
+        },
+      }),
+    ]);
 
     // Update Lead status to OUTREACH_PENDING_APPROVAL
     await prisma.lead.update({
@@ -181,6 +190,7 @@ Would a brief 15-minute conversation next week be worthwhile?`;
         deltaDescription: `Generated personalized ${channel} draft using ${usedSignals.length} detected signals.`,
         metadata: {
           messageId: message.id,
+          supersededDrafts: superseded.count,
           usedSignals,
           generatedBy,
           ...(fallbackReason ? { fallbackReason } : {}),

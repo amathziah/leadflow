@@ -150,7 +150,9 @@ export default function LeadPipelinePage({
         throw new Error(queued?.error || queued?.message || 'The pipeline could not be queued.');
       }
       const jobId = queued.data.jobId as string;
-      setNotice('Pipeline queued. Qualification, enrichment, scoring, research, and outreach will appear here as they complete.');
+      setNotice(queued.data.reused
+        ? `${queued.message} Following that run.`
+        : 'Pipeline queued. Qualification, enrichment, scoring, research, and outreach will appear here as they complete. A new draft replaces any earlier unreviewed draft.');
       let finished = false;
 
       // Keep refreshing the selected lead while this job is active so its trace

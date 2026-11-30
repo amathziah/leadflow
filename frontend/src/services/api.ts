@@ -95,7 +95,7 @@ export interface OutreachMessageItem {
   channel: 'EMAIL' | 'LINKEDIN';
   subject: string | null;
   body: string;
-  state: 'DRAFT' | 'REVIEW' | 'APPROVED' | 'SENT' | 'REJECTED';
+  state: 'DRAFT' | 'REVIEW' | 'APPROVED' | 'SENT' | 'REJECTED' | 'FAILED' | 'SUPERSEDED';
   usedSignals: any;
   createdAt?: string;
   approvedAt?: string | null;
@@ -316,8 +316,17 @@ export const api = {
     return res.json();
   },
 
-  async runPipeline(id: string) {
-    return request(`/leads/${id}/pipeline`, { method: 'POST' });
+  /**
+   * Queue the pipeline for a lead. A click in the UI is a deliberate request,
+   * so it re-runs by default; the server still refuses to start a second run
+   * while one is queued or running, and says so with `reused: true`.
+   */
+  async runPipeline(id: string, options: { rerun?: boolean } = { rerun: true }) {
+    return request(`/leads/${id}/pipeline`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ rerun: options.rerun ?? true }),
+    });
   },
 
   // Human Review & Outreach

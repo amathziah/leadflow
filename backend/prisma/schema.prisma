@@ -231,6 +231,7 @@ model Company {
   enrichments     EnrichmentRecord[]
   signals         CompanySignal[]
   researchDossiers ResearchDossier[]
+  evidenceDocuments EvidenceDocument[]
   leadScores      LeadScore[]
   memoryItems     LeadMemoryItem[]
 
@@ -633,4 +634,54 @@ model EvidenceSource {
 
   @@index([workflowId])
   @@map("evidence_sources")
+}
+
+// -------------------------------------------------------------
+// EVIDENCE (G2): pages fetched from the web, stored so every claim can
+// point at text a reviewer can open. Fetched content is untrusted data,
+// never instructions.
+// -------------------------------------------------------------
+
+enum EvidenceSourceType {
+  COMPANY_WEBSITE
+  NEWS
+  PRESS_RELEASE
+  JOB_POSTING
+  OTHER
+}
+
+model EvidenceDocument {
+  id          String             @id @default(uuid())
+  companyId   String
+  url         String             // final URL after redirects
+  title       String?
+  sourceType  EvidenceSourceType @default(COMPANY_WEBSITE)
+  text        String             // extracted readable text; chunk offsets point into it
+  contentHash String             // sha256 of text; unchanged pages are not re-chunked
+  publishedAt DateTime?          // from page metadata, when the page states it
+  fetchedAt   DateTime           @default(now())
+  httpStatus  Int
+
+  company     Company            @relation(fields: [companyId], references: [id], onDelete: Cascade)
+  chunks      EvidenceChunk[]
+
+  @@unique([companyId, url])
+  @@index([companyId])
+  @@map("evidence_documents")
+}
+
+model EvidenceChunk {
+  id         String           @id @default(uuid())
+  documentId String
+  companyId  String
+  ordinal    Int
+  text       String
+  charStart  Int              // offsets into EvidenceDocument.text
+  charEnd    Int
+
+  document   EvidenceDocument @relation(fields: [documentId], references: [id], onDelete: Cascade)
+
+  @@index([companyId])
+  @@index([documentId])
+  @@map("evidence_chunks")
 }

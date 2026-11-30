@@ -17,6 +17,7 @@ import { hasUsableGeminiKey } from '../../modules/research/llmClient.js';
 import { prisma } from '../../db/prisma.js';
 import { resolveStatusFilter } from '../../modules/leads/leadStatus.js';
 import { ModelHealthService } from '../../modules/health/modelHealthService.js';
+import { EvidenceService } from '../../modules/evidence/evidenceService.js';
 import { parseRejectionReason, REJECTION_REASONS } from '../../modules/outreach/reviewMetrics.js';
 import logger from '../../shared/logger.js';
 
@@ -363,6 +364,37 @@ router.get('/analytics/manager', async (_req: Request, res: Response) => {
   try {
     const data = await AnalyticsService.getManagerDashboard();
     res.json({ success: true, data });
+  } catch (error: any) {
+    res.status(500).json({ success: false, error: error.message });
+  }
+});
+
+// ============================================================================
+// EVIDENCE (G2): pages fetched from company websites, stored and searchable
+// ============================================================================
+
+router.post('/companies/:id/evidence/collect', async (req: Request, res: Response) => {
+  try {
+    const maxPages = Math.min(15, Math.max(1, Number(req.body?.maxPages) || 8));
+    res.json({ success: true, data: await EvidenceService.collectCompanyWebsite(req.params.id, maxPages) });
+  } catch (error: any) {
+    res.status(400).json({ success: false, error: error.message });
+  }
+});
+
+router.get('/companies/:id/evidence', async (req: Request, res: Response) => {
+  try {
+    res.json({ success: true, data: await EvidenceService.listDocuments(req.params.id) });
+  } catch (error: any) {
+    res.status(500).json({ success: false, error: error.message });
+  }
+});
+
+router.get('/companies/:id/evidence/search', async (req: Request, res: Response) => {
+  try {
+    const q = String(req.query.q ?? '');
+    const limit = Number(req.query.limit) || 8;
+    res.json({ success: true, data: await EvidenceService.search(req.params.id, q, limit) });
   } catch (error: any) {
     res.status(500).json({ success: false, error: error.message });
   }

@@ -211,6 +211,9 @@ The API is mounted under `/api`. `backend/src/http/routes/index.ts` mounts the L
 | `POST` | `/api/outreach/:id/review-start` | Start the draft's review clock (first open only) |
 | `POST` | `/api/outreach/:id/approve` | Save edited draft and approve it; records edit distance against the generated original |
 | `POST` | `/api/outreach/:id/reject` | Reject draft with a `reasonCode` (fixed set) and optional `note` |
+| `POST` | `/api/companies/:id/evidence/collect` | Fetch the company's homepage and up to 7 linked about/news/press/careers pages into the evidence store |
+| `GET` | `/api/companies/:id/evidence` | Stored evidence pages with source type, publish date and chunk count |
+| `GET` | `/api/companies/:id/evidence/search?q=` | Full-text search over the company's evidence chunks, best match first |
 | `GET` | `/api/analytics/review` | Approval rate, unedited-approval rate, edit size, review time and rejection reasons per prompt and model version |
 | `POST` | `/api/outreach/:id/dispatch` | Send an approved email over SMTP |
 | `POST` | `/api/leads/:id/response` | Classify and persist an inbound response; update and rescore lead |
@@ -272,6 +275,7 @@ Backend configuration is parsed in `backend/src/config/env.ts`; the documented t
 | `SUPABASE_URL`, `SUPABASE_ANON_KEY`, `SUPABASE_SERVICE_ROLE_KEY`, bucket settings | Optional screenshot/log storage |
 | `BROWSER_MODE`, `CHROME_CDP_PORT`, `BROWSER_HEADLESS` | Browser helper configuration (headless by default) |
 | `WORKER_CONCURRENCY` | Jobs each API instance runs at once (default `1`) |
+| `EVIDENCE_USER_AGENT` | User agent sent when fetching evidence pages (default `LeadFlowEvidenceBot/1.0`); add a contact URL or email |
 | `ALERT_WEBHOOK_URL` | Optional; model-health alerts are POSTed here as `{"text": ...}` (Slack-compatible). Alerts are always logged |
 | `QUEUE_LEASE_MS` | Lease on a running job (default `60000`); a crashed instance's jobs return to the queue within this time |
 

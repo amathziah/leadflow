@@ -47,6 +47,10 @@ const envSchema = z.object({
   // Optional. When set, model-health alerts (startup call failed, or too many
   // AI stages falling back to templates) are POSTed here as { "text": ... },
   // which Slack and most chat webhooks accept.
+  // Sent with every evidence fetch. Sites may want a way to reach you: e.g.
+  // "LeadFlowEvidenceBot/1.0 (+https://example.com/bot; ops@example.com)".
+  EVIDENCE_USER_AGENT: z.string().optional(),
+
   ALERT_WEBHOOK_URL: z.string().url().optional().or(z.literal('').transform(() => undefined)),
 });
 

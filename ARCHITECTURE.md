@@ -243,6 +243,14 @@ Every pipeline run leaves a record that answers: **what ran, in what order, how 
 
 Writing a trace event is best-effort: if it fails, the stage still runs. Model names are aliases (`GEMINI_FAST_MODEL`, default `gemini-flash-latest`; `GEMINI_DEEP_MODEL`, default `gemini-pro-latest`) so a retired model version cannot silently push every stage into fallback (see [docs/POSTMORTEM-silent-model-outage.md](docs/POSTMORTEM-silent-model-outage.md)).
 
+### Evidence store (G2, in progress)
+
+`POST /companies/:id/evidence/collect` fetches a company's homepage and up to seven linked pages, chosen by category in turn (press, news, about, careers) so one kind cannot crowd out the rest. Each page's readable text is stored with its URL, fetch time and, where the page states it, publish date, and split into chunks whose offsets point back into the stored text exactly. `GET /companies/:id/evidence/search` ranks chunks with Postgres full-text search.
+
+Fetching is deliberately conservative: it identifies itself (`EVIDENCE_USER_AGENT`), honours `robots.txt` and `Crawl-delay`, makes at most one request per host per second, caps time (10 s) and size (2 MB), accepts HTML only, and refuses any URL or redirect that resolves to a private, loopback, link-local or metadata address, since company domains come from untrusted imports. The HTML is parsed without running scripts; pages rendered entirely by JavaScript yield little text and are skipped with that reason. Page text is stored as data and never treated as instructions. Known gap: DNS could change between the address check and the connection.
+
+Not yet built: news discovery beyond the company's own site, signals and drafts citing these chunks, and vector search (`pgvector` is not installed in the local or CI database).
+
 ---
 
 ## 6. Human review and delivery
@@ -366,7 +374,7 @@ The Tier 1 cases are written by the project author and guard the rules against r
 | :--- | :--- |
 | Access | No authentication or authorisation; the organisation fields do not isolate tenants. Single-workspace use only. |
 | Deployment | Several API processes can share one database. Each runs its own worker; there is no separate worker tier or autoscaling. |
-| Model knowledge | Enrichment, signals and `search_company` use model memory, not live web search. Treat them as leads to verify. |
+| Model knowledge | Enrichment, signals and `search_company` use model memory, not live web search. Treat them as leads to verify. An evidence store (below) now fetches companies' own pages, but no stage reads it yet. |
 | Autonomy | The model never chooses actions, tools or recipients; the pipeline order is fixed in code. |
 | Reply classification | Keyword rules; sarcasm, mixed messages and other languages can be misread. Replies are submitted via API, not read from an inbox. |
 | Delivery | SMTP acceptance is a server handoff, not proof of inbox delivery. Email only. |

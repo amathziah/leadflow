@@ -408,6 +408,8 @@ A full read of the backend found defects that no test covered, because each look
 
 ## 13. Open questions and next steps
 
+> The [research report](docs/RESEARCH-REPORT.md) collects current results, every known open problem in the product and the architecture with its severity, and measurable goals for the next phase.
+
 Each item names the gap, the change, and how success would be measured. They are ordered by how much they would improve a reviewer's ability to trust and check the system's output.
 
 | # | Gap today | Change | How it would be measured |

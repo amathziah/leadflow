@@ -1,0 +1,7 @@
+{
+  // Type-checks everything, including tests and evals, which the build
+  // config leaves out (its rootDir is src). Used by `npm run typecheck`.
+  "extends": "./tsconfig.json",
+  "compilerOptions": { "rootDir": ".", "noEmit": true },
+  "include": ["src/**/*", "tests/**/*", "evals/**/*"]
+}

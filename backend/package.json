@@ -15,7 +15,7 @@
     "test": "tsx evals/run.ts",
     "test:unit": "node --import tsx --test tests/unit/*.test.ts",
     "test:queue": "tsx tests/queue/queueStress.ts",
-    "typecheck": "tsc --noEmit",
+    "typecheck": "tsc -p tsconfig.check.json",
     "smoke": "tsx scripts/testPipeline.ts"
   },
   "dependencies": {

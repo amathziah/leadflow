@@ -1,6 +1,6 @@
 # LeadFlow — Evaluation Report
 
-Generated: 2026-11-30T10:42:30.578Z
+Generated: 2026-11-30T17:17:05.856Z
 
 Every number below is computed at run time by `npm run evals`. Metrics that
 could not be measured are reported as `n/a` or `skipped`, never estimated.
@@ -24,9 +24,9 @@ Pure function, no database, no network, no API key. Runs in CI on every push.
 | F1 | 1.000 | 1.000 | 1.000 |
 | True / false positives | 9 / 0 | 37 / 0 | 46 / 0 |
 | True / false negatives | 11 / 0 | 32 / 0 | 43 / 0 |
-| Latency p50 | 0.0260ms | 0.0135ms | 0.0090ms |
-| Latency p90 | 0.1037ms | 0.0220ms | 0.0159ms |
-| Latency p99 | 0.2807ms | 0.0437ms | 0.4835ms |
+| Latency p50 | 0.0262ms | 0.0134ms | 0.0096ms |
+| Latency p90 | 0.0779ms | 0.0209ms | 0.0155ms |
+| Latency p99 | 0.2541ms | 0.0350ms | 0.0274ms |
 
 Latency is one cold, single-threaded pass per case, so p99 is close to the
 slowest call and varies by machine and by run.
@@ -37,7 +37,7 @@ _No failing cases._
 
 Requires a database with signal-bearing leads and a real `GEMINI_API_KEY`.
 
-_Measured: 2026-11-30T10:42:30.578Z_
+_Measured: 2026-11-30T17:17:05.856Z_
 
 | Metric | Value |
 | :--- | :--- |
@@ -54,7 +54,8 @@ than the system generating anything.
 | Signal grounding rate | 100.0% |
 | Fluff rate | 0.0% |
 | Placeholder leak rate | 0.0% |
-| Mean word count | 96.8 |
+| Mean word count | 69.4 |
+| Claims citing a fact (sentence level) | 100.0% |
 
 
 ## Methodology and limitations

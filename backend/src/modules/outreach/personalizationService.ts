@@ -2,12 +2,14 @@ import { env } from '../../config/env.js';
 import { createLlmClient, MODELS } from '../research/llmClient.js';
 import { prisma } from '../../db/prisma.js';
 import { FALLBACK_TEMPLATE_VERSION, OUTREACH_PROMPT_VERSION } from './reviewMetrics.js';
+import { assembleDraft, buildDraftPrompt, buildFacts, citationCoverage, fallbackDraft, type AssembledDraft, type DraftSentence } from './draftClaims.js';
 import { statusAfterPipelineStage } from '../leads/leadStatus.js';
 import logger from '../../shared/logger.js';
 import { OutreachChannel, OutreachState } from '@prisma/client';
 
 export interface GeneratedOutreach {
-  messageId: string;
+  /** null for a dry run: nothing was stored. */
+  messageId: string | null;
   channel: OutreachChannel;
   subject: string;
   body: string;
@@ -27,6 +29,10 @@ export interface GeneratedOutreach {
   generatedBy: 'llm' | 'fallback';
   /** Why the model call failed, when `generatedBy` is 'fallback'. */
   fallbackReason?: string;
+  /** The email as sentences, each with its kind and cited fact ids. */
+  claims: DraftSentence[];
+  /** Cited claim sentences / claim sentences; null if the draft makes no claims. */
+  citationCoverage: number | null;
 }
 
 export class PersonalizationService {
@@ -38,7 +44,12 @@ export class PersonalizationService {
   static async generateOutreach(
     leadId: string,
     channel: OutreachChannel = OutreachChannel.EMAIL,
-    campaignId?: string
+    campaignId?: string,
+    /**
+     * dryRun: generate and return the draft but write nothing. Used by the
+     * evaluation suite, which must not retire real drafts or change leads.
+     */
+    options: { dryRun?: boolean } = {}
   ): Promise<GeneratedOutreach> {
     const lead = await prisma.lead.findUnique({
       where: { id: leadId },
@@ -78,92 +89,47 @@ export class PersonalizationService {
       reasoning: `Referenced to tie the outreach to recent company activity.`,
     }));
 
-    let subject = `Re: ${company.name}'s ${company.fundingStage || 'growth'} momentum`;
-    let body = '';
+    const facts = buildFacts({
+      company: { name: company.name, industry: company.industry, employeeCount: company.employeeCount, country: company.country },
+      contactRole: lead.role || lead.contactRole,
+      signals: topSignals,
+      dossier,
+    });
+    const writerArgs = { contactName, contactRole, companyName: company.name, facts };
+
+    let draft: AssembledDraft;
     let generatedBy: 'llm' | 'fallback' = 'llm';
     let fallbackReason: string | undefined;
 
     try {
       const model = createLlmClient().getGenerativeModel({
         model: MODELS.fast,
-        generationConfig: {
-          temperature: 0.3,
-        },
+        generationConfig: { temperature: 0.3, responseMimeType: 'application/json' },
       });
-
       // Any change to this prompt must bump OUTREACH_PROMPT_VERSION (reviewMetrics.ts),
       // so review results stay comparable per prompt version.
-      const prompt = `You are an elite enterprise B2B sales copywriter for LeadFlow AI.
-Generate a high-conviction, personalized outreach message for a prospect.
-
-PROSPECT:
-Name: ${contactName}
-Role: ${contactRole}
-Company: ${company.name} (${company.industry || 'B2B SaaS'}, ${company.employeeCount || 'growing'} employees, ${company.country || 'US'})
-
-DETECTED BUSINESS SIGNALS (reference only what is listed; VERIFIED signals quote the company's own website, UNVERIFIED ones come from model memory and must be phrased cautiously, never as certain fact):
-${topSignals.length > 0
-  ? topSignals
-      .map((s, idx) =>
-        s.verification === 'EVIDENCED'
-          ? `${idx + 1}. [${s.type}] [VERIFIED${s.evidenceDate ? `, ${s.evidenceDate.toISOString().slice(0, 10)}` : ''}] ${s.headline} - source quote: "${s.evidenceQuote}"`
-          : `${idx + 1}. [${s.type}] [UNVERIFIED] ${s.headline} - ${s.detail}`
-      )
-      .join('\n')
-  : 'No specific signals detected — use general growth context'}
-
-RESEARCH DOSSIER SUMMARY:
-${dossier?.summary || `${company.name} is a growing ${company.industry || 'SaaS'} company scaling their operations.`}
-
-PAIN POINTS:
-${JSON.stringify(dossier?.painPoints || [])}
-
-RULES:
-1. NEVER use generic fluff like "Your company is growing" or "I hope you are well".
-2. MUST explicitly reference specific signals if available (e.g., European expansion, Series B round, finance leadership hiring).
-3. Connect their exact role (${contactRole}) to the operational challenge created by this growth.
-4. Keep length concise: under 120 words.
-5. Provide a clear low-friction call to action (e.g., quick 15-minute briefing).
-6. Return format:
-Subject: <subject line>
-Body: <email body without placeholders>`;
-
-      const response = await model.generateContent(prompt);
-      const text = response.response.text();
-
-      const subjectMatch = text.match(/Subject:\s*(.*)/i);
-      if (subjectMatch) {
-        subject = subjectMatch[1].trim();
-        body = text.replace(/Subject:\s*.*\n*/i, '').replace(/^Body:\s*/i, '').trim();
-      } else {
-        body = text.trim();
-      }
+      const response = await model.generateContent(buildDraftPrompt(writerArgs));
+      const text = response.response.text().trim();
+      draft = assembleDraft(JSON.parse(text.match(/\{[\s\S]*\}/)?.[0] ?? text), facts);
+      if (draft.problems.length > 0) logger.warn(`Draft for ${company.name} repaired: ${draft.problems.join('; ')}`);
     } catch (err: any) {
       generatedBy = 'fallback';
       fallbackReason = err.message;
-      logger.warn(`AI personalization failed (${err.message}). Using signal-grounded fallback template.`);
+      logger.warn(`AI personalization failed (${err.message}). Using the cited fallback template.`);
+      // Deterministic, and it cites the facts it uses, like the model's draft.
+      draft = fallbackDraft(writerArgs);
+    }
+    const { subject, body } = draft;
+    const coverage = citationCoverage(draft.sentences);
+    const explanation = usedSignals.length > 0
+      ? `Outreach based on ${usedSignals.length} detected signals (check before sending): ${topSignals.map((s) => s.headline).join('; ')}`
+      : `Outreach generated from company profile for ${company.name}`;
 
-      // Deterministic fallback — uses only stored signals, never invented data
-      const primarySignal = topSignals[0]?.headline;
-      const secondarySignal = topSignals[1]?.headline;
-
-      if (primarySignal) {
-        subject = `${company.name}: ${primarySignal.slice(0, 60)}`;
-        body = `Hi ${contactName},
-
-Noticed ${company.name} ${primarySignal.toLowerCase()}${secondarySignal ? ` and ${secondarySignal.toLowerCase()}` : ''}.
-
-As ${contactRole}, managing the operational complexity that comes with this scale is typically a top priority.
-
-We help teams like yours move faster with less overhead. Would a quick 15-minute call next week make sense?`;
-      } else {
-        subject = `${company.name} — quick question`;
-        body = `Hi ${contactName},
-
-I came across ${company.name} and wanted to reach out regarding how you're scaling your ${contactRole.toLowerCase().includes('finance') ? 'financial operations' : 'go-to-market'} as the company grows.
-
-Would a brief 15-minute conversation next week be worthwhile?`;
-      }
+    if (options.dryRun) {
+      return {
+        messageId: null, channel, subject, body, state: OutreachState.DRAFT, usedSignals, explanation,
+        generatedBy, fallbackReason, claims: draft.sentences, citationCoverage: coverage,
+      };
     }
 
     // Persist the new draft and retire this lead's earlier unreviewed drafts in
@@ -187,6 +153,9 @@ Would a brief 15-minute conversation next week be worthwhile?`;
           // Kept unchanged through review, so edits can be measured (G1).
           originalSubject: subject,
           originalBody: body,
+          facts: facts as any,
+          claims: draft.sentences as any,
+          citationCoverage: coverage,
           generatedBy,
           model: generatedBy === 'llm' ? MODELS.fast : null,
           promptVersion: generatedBy === 'llm' ? OUTREACH_PROMPT_VERSION : FALLBACK_TEMPLATE_VERSION,
@@ -230,11 +199,11 @@ Would a brief 15-minute conversation next week be worthwhile?`;
       body,
       state: message.state,
       usedSignals,
-      explanation: usedSignals.length > 0
-        ? `Outreach based on ${usedSignals.length} detected signals (check before sending): ${topSignals.map((s) => s.headline).join('; ')}`
-        : `Outreach generated from company profile for ${company.name}`,
+      explanation,
       generatedBy,
       fallbackReason,
+      claims: draft.sentences,
+      citationCoverage: coverage,
     };
   }
 }

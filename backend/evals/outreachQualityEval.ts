@@ -26,6 +26,8 @@ export interface OutreachQualityResult {
   fluffRate: number | null;
   placeholderRate: number | null;
   meanWordCount: number | null;
+  /** Mean share of claim sentences that cite a fact (model output only). */
+  citationCoverage: number | null;
   generationFailureRate: number | null;
   fallbackReasons: string[];
   findings: Array<{
@@ -48,6 +50,7 @@ const skip = (reason: string): OutreachQualityResult => ({
   fluffRate: null,
   placeholderRate: null,
   meanWordCount: null,
+  citationCoverage: null,
   generationFailureRate: null,
   fallbackReasons: [],
   findings: [],
@@ -82,16 +85,15 @@ export const runOutreachQualityEval = async (limit = 10): Promise<OutreachQualit
   const fallbackReasons = new Set<string>();
   let failures = 0;
 
-  // Generating a draft persists it. Without cleanup, every eval run would dump
-  // real messages into the human review queue — measurement must not mutate the
-  // operator's workload.
-  const createdMessageIds: string[] = [];
+  // Drafts are generated as a dry run: nothing is stored, so the review queue,
+  // the leads' current drafts and their statuses are left exactly as found.
+  // (A stored draft would also retire the lead's real draft as SUPERSEDED.)
+  const citation: number[] = [];
 
   for (const lead of leads) {
     const signals = lead.company?.signals ?? [];
     try {
-      const generated = await PersonalizationService.generateOutreach(lead.id);
-      createdMessageIds.push(generated.messageId);
+      const generated = await PersonalizationService.generateOutreach(lead.id, undefined, undefined, { dryRun: true });
       const inspection = inspectOutreach(
         { subject: generated.subject, body: generated.body },
         signals
@@ -109,6 +111,7 @@ export const runOutreachQualityEval = async (limit = 10): Promise<OutreachQualit
         fluffy.push(inspection.fluffHits.length > 0 ? 1 : 0);
         placeheld.push(inspection.placeholderHits.length > 0 ? 1 : 0);
         wordCounts.push(inspection.wordCount);
+        if (generated.citationCoverage !== null) citation.push(generated.citationCoverage);
       }
 
       findings.push({
@@ -125,14 +128,6 @@ export const runOutreachQualityEval = async (limit = 10): Promise<OutreachQualit
     }
   }
 
-  // Remove the drafts this run created, so the review queue is left as found.
-  if (createdMessageIds.length > 0) {
-    await prisma.outreachMessage
-      .deleteMany({ where: { id: { in: createdMessageIds } } })
-      .catch(() => {
-        /* leaving a draft behind is noisy but not worth failing the eval over */
-      });
-  }
 
   const attempted = leads.length;
   return {
@@ -144,6 +139,7 @@ export const runOutreachQualityEval = async (limit = 10): Promise<OutreachQualit
     fluffRate: mean(fluffy),
     placeholderRate: mean(placeheld),
     meanWordCount: mean(wordCounts),
+    citationCoverage: mean(citation),
     generationFailureRate: attempted === 0 ? null : failures / attempted,
     fallbackReasons: Array.from(fallbackReasons),
     findings,

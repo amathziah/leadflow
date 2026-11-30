@@ -138,6 +138,24 @@ export interface ConfigStatus {
   smtp: { configured: boolean; host: string | null; port: number; from: string | null };
 }
 
+export interface DraftFact {
+  id: string;
+  kind: 'evidence' | 'unverified_signal' | 'record' | 'inference';
+  text: string;
+  sourceUrl?: string | null;
+  quote?: string | null;
+  date?: string | null;
+}
+
+export interface DraftSentence {
+  text: string;
+  kind: 'greeting' | 'claim' | 'offer' | 'cta' | 'closing';
+  factIds: string[];
+  start: number;
+  end: number;
+  uncited: boolean;
+}
+
 export interface OutreachMessageItem {
   id: string;
   channel: 'EMAIL' | 'LINKEDIN';
@@ -145,6 +163,11 @@ export interface OutreachMessageItem {
   body: string;
   state: 'DRAFT' | 'REVIEW' | 'APPROVED' | 'SENT' | 'REJECTED' | 'FAILED' | 'SUPERSEDED';
   usedSignals: any;
+  /** Facts the writer was given (F1..), with kind and source. */
+  facts?: DraftFact[] | null;
+  /** The generated email as sentences with cited fact ids. */
+  claims?: DraftSentence[] | null;
+  citationCoverage?: number | null;
   createdAt?: string;
   approvedAt?: string | null;
   sentAt?: string | null;

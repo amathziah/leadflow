@@ -442,6 +442,15 @@ model OutreachMessage {
   edited          Boolean?
   rejectionReason RejectionReason?
 
+  // --- Citations (G3 groundwork) ------------------------------------------
+  // `facts`: the numbered facts the writer was given (F1..), with kind and
+  // source. `claims`: the generated email as sentences, each with its kind,
+  // cited fact ids and offsets into originalBody. Both describe the generated
+  // draft, not later human edits.
+  facts            Json?
+  claims           Json?
+  citationCoverage Float?          // cited claim sentences / claim sentences
+
   createdAt       DateTime        @default(now())
   updatedAt       DateTime        @updatedAt
 

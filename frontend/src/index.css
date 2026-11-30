@@ -2854,3 +2854,15 @@ input, textarea, select, .form-input, .form-textarea, .form-select { font-size: 
   font-size: 12px;
   font-style: italic;
 }
+
+/* Claims and sources in the review screen (sentence-level citations). */
+.or-claim-list { list-style: none; margin: 8px 0 0; padding: 0; display: grid; gap: 8px; }
+.or-claim-list li { padding: 8px 10px; border-radius: 8px; border: 1px solid var(--border, rgba(255,255,255,0.08)); }
+.or-claim-list li.is-uncited { border-color: var(--danger); }
+.or-claim-list li p { margin: 0 0 6px; font-size: 13px; }
+.or-claim-sources { display: flex; flex-wrap: wrap; gap: 6px; }
+.or-fact-chip { font-size: 11px; padding: 2px 8px; border-radius: 999px; text-decoration: none; white-space: nowrap;
+  color: var(--text-secondary); background: color-mix(in srgb, var(--text-secondary) 14%, transparent); }
+.or-fact-chip.is-evidence { color: var(--success); background: color-mix(in srgb, var(--success) 16%, transparent); }
+.or-fact-chip.is-inference, .or-fact-chip.is-unverified_signal { font-style: italic; }
+.or-fact-chip.is-missing { color: var(--danger); background: color-mix(in srgb, var(--danger) 14%, transparent); }

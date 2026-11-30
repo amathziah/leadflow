@@ -8,6 +8,7 @@ import {
   Send,
   XCircle,
   FileEdit,
+  ShieldCheck,
   Sparkles,
   RefreshCw,
   Building2,
@@ -329,6 +330,45 @@ export default function OutreachReviewPage() {
                     <p className="or-no-evidence">No market signals were attached to this draft. Review any timing or company-specific claims carefully.</p>
                   )}
                 </section>
+
+                {Array.isArray(selectedMessage.claims) && selectedMessage.claims.some((c) => c.kind === 'claim') && (
+                  <section className="or-evidence or-claims" aria-labelledby="or-claims-title">
+                    <div className="or-evidence-heading">
+                      <span className="or-evidence-icon"><ShieldCheck size={15} /></span>
+                      <div>
+                        <h3 id="or-claims-title">Claims and sources</h3>
+                        <p>
+                          Each statement the draft makes about the prospect, and the facts it cites
+                          {selectedMessage.citationCoverage != null && ` · ${Math.round(selectedMessage.citationCoverage * 100)}% of claims cite a source`}.
+                          {' '}This describes the generated draft, before your edits.
+                        </p>
+                      </div>
+                    </div>
+                    <ul className="or-claim-list">
+                      {selectedMessage.claims.filter((c) => c.kind === 'claim').map((claim, index) => (
+                        <li key={`${claim.start}-${index}`} className={claim.uncited ? 'is-uncited' : ''}>
+                          <p>{claim.text}</p>
+                          <div className="or-claim-sources">
+                            {claim.uncited && <span className="or-fact-chip is-missing">No source cited: check before approving</span>}
+                            {claim.factIds.map((id) => {
+                              const fact = selectedMessage.facts?.find((f) => f.id === id);
+                              if (!fact) return null;
+                              const label = { evidence: 'Verified source', unverified_signal: 'Unverified', record: 'Lead record', inference: 'Hypothesis' }[fact.kind];
+                              const title = fact.quote ? `${fact.text}\n\nQuote: "${fact.quote}"` : fact.text;
+                              return fact.sourceUrl && /^https?:\/\//i.test(fact.sourceUrl) ? (
+                                <a key={id} className={`or-fact-chip is-${fact.kind}`} href={fact.sourceUrl} target="_blank" rel="noreferrer" title={title}>
+                                  {id} · {label}{fact.date ? ` · ${fact.date}` : ''} ↗
+                                </a>
+                              ) : (
+                                <span key={id} className={`or-fact-chip is-${fact.kind}`} title={title}>{id} · {label}</span>
+                              );
+                            })}
+                          </div>
+                        </li>
+                      ))}
+                    </ul>
+                  </section>
+                )}
 
                 <div className="or-form-grid">
                   <div className="or-field">

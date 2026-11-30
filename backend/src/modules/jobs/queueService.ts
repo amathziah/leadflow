@@ -317,6 +317,8 @@ export class QueueService {
             generatedBy: result.generatedBy,
             fallbackReason: result.fallbackReason,
             usedSignals: result.usedSignals,
+            citationCoverage: result.citationCoverage,
+            uncitedClaims: result.claims.filter((c) => c.uncited).map((c) => c.text),
           })
         );
 

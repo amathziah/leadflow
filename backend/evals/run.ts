@@ -103,6 +103,7 @@ const main = async () => {
     console.log(`  placeholder leak   : ${pct(outreach.placeholderRate)}`);
     console.log(`  hard failures      : ${pct(outreach.generationFailureRate)}`);
     console.log(`  mean word count    : ${num(outreach.meanWordCount, 1)}`);
+    console.log(`  claims citing a fact: ${pct(outreach.citationCoverage)}`);
   }
 
   writeReport(results, outreach);
@@ -185,6 +186,7 @@ const tier2Section = (outreach: Awaited<ReturnType<typeof runOutreachQualityEval
     `| Fluff rate | ${pct(outreach.fluffRate)} |`,
     `| Placeholder leak rate | ${pct(outreach.placeholderRate)} |`,
     `| Mean word count | ${num(outreach.meanWordCount, 1)} |`,
+    `| Claims citing a fact (sentence level) | ${pct(outreach.citationCoverage)} |`,
     outreach.fallbackReasons.length > 0
       ? `\n**Fallback causes observed:**\n${outreach.fallbackReasons.map((r) => `- ${r}`).join('\n')}`
       : '',

@@ -7,9 +7,11 @@ import { RejectionReason } from '@prisma/client';
  */
 
 /** Version of the drafting prompt in personalizationService.ts. Bump it when the prompt changes. */
-export const OUTREACH_PROMPT_VERSION = 'outreach-v2'; // v2: signals marked VERIFIED (with source quote) or UNVERIFIED
+// v2: signals marked VERIFIED (with source quote) or UNVERIFIED.
+// v3: numbered facts; the email is returned as JSON sentences that cite them.
+export const OUTREACH_PROMPT_VERSION = 'outreach-v3';
 /** The deterministic template used when the model call fails. */
-export const FALLBACK_TEMPLATE_VERSION = 'fallback-template-v1';
+export const FALLBACK_TEMPLATE_VERSION = 'fallback-template-v2'; // v2: cites the facts it uses
 
 /** Edits to whitespace or line endings are not edits a reviewer made on purpose. */
 const normalizeText = (value: string | null | undefined) =>

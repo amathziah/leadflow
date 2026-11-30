@@ -1,6 +1,7 @@
 import { useEffect, useRef, useState } from 'react';
 import type { FormEvent, ReactNode } from 'react';
 import type { LucideIcon } from 'lucide-react';
+import { AWAITING_SEND, CONTACTED, PASSED_QUALIFICATION } from '../lib/leadStatus';
 import { api } from '../services/api';
 import type { LeadItem, Lead360Data } from '../services/api';
 import PageHeader from '../components/ui/PageHeader';
@@ -22,9 +23,10 @@ import {
 const STATUS_FILTERS = [
   ['ALL', 'All leads'],
   ['CANDIDATE', 'Candidate'],
-  ['QUALIFIED', 'Qualified'],
+  // Group filters span several statuses; see src/lib/leadStatus.ts.
+  ['PASSED_QUALIFICATION', 'Qualified'],
   ['OUTREACH_READY', 'Outreach ready'],
-  ['OUTREACH_SENT', 'Outreach sent'],
+  ['CONTACTED', 'Outreach sent'],
   ['RESPONDED', 'Responded'],
   ['DISQUALIFIED', 'Disqualified'],
 ] as const;
@@ -180,9 +182,9 @@ export default function LeadPipelinePage({
     }
   };
 
-  const qualifiedCount = leads.filter((lead) => lead.status === 'QUALIFIED').length;
-  const reviewCount = leads.filter((lead) => ['OUTREACH_READY', 'OUTREACH_PENDING_APPROVAL'].includes(lead.status)).length;
-  const sentCount = leads.filter((lead) => ['OUTREACH_SENT', 'RESPONDED'].includes(lead.status)).length;
+  const qualifiedCount = leads.filter((lead) => PASSED_QUALIFICATION.includes(lead.status)).length;
+  const reviewCount = leads.filter((lead) => AWAITING_SEND.includes(lead.status)).length;
+  const sentCount = leads.filter((lead) => CONTACTED.includes(lead.status)).length;
 
   return (
     <div className="lead-intelligence-page">

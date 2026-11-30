@@ -27,6 +27,11 @@ jobs:
       - run: npm run typecheck
         working-directory: backend
 
+      - run: npm run test:unit
+        working-directory: backend
+        env:
+          DATABASE_URL: postgresql://unused:unused@localhost:5432/unused
+
       # Tier 1 of the suite is a pure function: no database, no API key.
       # Tier 2 reports itself as skipped here rather than inventing numbers.
       - run: npm run evals

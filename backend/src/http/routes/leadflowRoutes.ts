@@ -15,6 +15,7 @@ import { QueueService } from '../../modules/jobs/queueService.js';
 import { emailService } from '../../modules/outreach/emailService.js';
 import { hasUsableGeminiKey } from '../../modules/research/llmClient.js';
 import { prisma } from '../../db/prisma.js';
+import { resolveStatusFilter } from '../../modules/leads/leadStatus.js';
 import logger from '../../shared/logger.js';
 
 const router = Router();
@@ -118,8 +119,12 @@ router.get('/leads', async (req: Request, res: Response) => {
     const { status, search, minScore } = req.query;
 
     const where: any = {};
-    if (status && status !== 'ALL') {
-      where.status = status;
+    const statuses = resolveStatusFilter(status);
+    if (statuses === undefined) {
+      return res.status(400).json({ success: false, error: `Unknown status filter '${String(status)}'` });
+    }
+    if (statuses) {
+      where.status = { in: [...statuses] };
     }
     if (minScore) {
       where.leadScore = { gte: Number(minScore) };

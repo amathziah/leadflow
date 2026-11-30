@@ -12,7 +12,83 @@ export interface ResponseClassificationResult {
   reScoredTotal: number;
 }
 
+/**
+ * Rules are checked from most to least restrictive. Order matters: negative
+ * phrases contain positive words ("not interested" contains "interested",
+ * "don't call me" contains "call"), so declines must be ruled out before any
+ * interest keyword is considered.
+ */
+const UNSUBSCRIBE_PATTERNS = [
+  /\bunsubscribe\b/,
+  /\bremove me\b/,
+  /\bstop (emailing|contacting|messaging)\b/,
+  /\bopt(-| )?out\b/,
+  /\b(do not|don'?t) (contact|email|message) me\b/,
+  /\btake me off\b/,
+];
+
+const DECLINE_PATTERNS = [
+  /\bnot (really |at all )?interested\b/,
+  /\b(no|not) (thanks|thank you)\b/,
+  /\bno need\b/,
+  /\bnot (right )?now\b/,
+  /\bnot a (good )?fit\b/,
+  /\bpass on this\b/,
+  /\b(do not|don'?t) (call|need|want)\b/,
+  /\bno interest\b/,
+  /\bnot looking\b/,
+  /\balready (have|use|using)\b/,
+];
+
+const INTEREST_PATTERNS = [
+  /\binterested\b/,
+  /\bdemo\b/,
+  /\b(a|quick|brief|short|intro) call\b/,
+  /\b(hop|jump|get) on a call\b/,
+  /\bcall (me|next|on|this|tomorrow)\b/,
+  /\bsend (it |them |this |that )?over\b/,
+  /\b(are|i'?m|we'?re|i am|we are) (you )?(free|available)\b/,
+  /\bschedule\b/,
+  /\bbook (a|some) time\b/,
+  /\bsounds good\b/,
+  /\blet'?s (chat|talk|connect|meet)\b/,
+  /\b(monday|tuesday|wednesday|thursday|friday) (at|morning|afternoon)\b/,
+];
+
 export class ResponseAnalysisService {
+  /** Pure keyword classifier, exposed for testing. */
+  static classify(rawContent: string): { classification: ResponseIntent; confidence: number; reasoning: string } {
+    const text = rawContent.trim().toLowerCase().replace(/[’‘]/g, "'");
+    const matches = (patterns: RegExp[]) => patterns.some((p) => p.test(text));
+
+    if (matches(UNSUBSCRIBE_PATTERNS)) {
+      return {
+        classification: ResponseIntent.UNSUBSCRIBE,
+        confidence: 0.9,
+        reasoning: 'Prospect explicitly requested unsubscription or opt-out.',
+      };
+    }
+    if (matches(DECLINE_PATTERNS)) {
+      return {
+        classification: ResponseIntent.NOT_INTERESTED,
+        confidence: 0.8,
+        reasoning: 'Prospect declined or said the timing or fit is wrong.',
+      };
+    }
+    if (matches(INTEREST_PATTERNS)) {
+      return {
+        classification: ResponseIntent.INTERESTED,
+        confidence: 0.75,
+        reasoning: 'Prospect expressed interest or asked about a call, demo or times.',
+      };
+    }
+    return {
+      classification: ResponseIntent.FOLLOW_UP,
+      confidence: 0.5,
+      reasoning: 'No clear interest, decline or opt-out phrase found; needs a human read.',
+    };
+  }
+
   /**
    * Classifies an inbound prospect response and triggers dynamic status updates and lead re-scoring.
    */
@@ -31,50 +107,8 @@ export class ResponseAnalysisService {
       throw new Error(`Lead not found: ${leadId}`);
     }
 
-    const text = rawContent.trim().toLowerCase();
-
-    // 1. Classification (Deterministic rule evaluation + intent heuristics)
-    let classification: ResponseIntent = ResponseIntent.FOLLOW_UP;
-    let confidence = 0.95;
-    let reasoning = '';
-
-    if (
-      text.includes('unsubscribe') ||
-      text.includes('remove me') ||
-      text.includes('stop emailing') ||
-      text.includes('opt out') ||
-      text.includes('do not contact')
-    ) {
-      classification = ResponseIntent.UNSUBSCRIBE;
-      reasoning = 'Prospect explicitly requested unsubscription or opt-out.';
-    } else if (
-      text.includes('interested') ||
-      text.includes('tuesday') ||
-      text.includes('thursday') ||
-      text.includes('demo') ||
-      text.includes('call') ||
-      text.includes('send over') ||
-      text.includes('available') ||
-      text.includes('schedule') ||
-      text.includes('sounds good') ||
-      text.includes('lets chat') ||
-      text.includes("let's chat")
-    ) {
-      classification = ResponseIntent.INTERESTED;
-      reasoning = 'Prospect confirmed interest or requested calendar availability/demo.';
-    } else if (
-      text.includes('not interested') ||
-      text.includes('no thank') ||
-      text.includes('no need') ||
-      text.includes('not right now') ||
-      text.includes('pass on this')
-    ) {
-      classification = ResponseIntent.NOT_INTERESTED;
-      reasoning = 'Prospect politely declined current interest.';
-    } else {
-      classification = ResponseIntent.FOLLOW_UP;
-      reasoning = 'Prospect provided conditional objection or requested future follow-up.';
-    }
+    // 1. Classification (deterministic keyword rules)
+    const { classification, confidence, reasoning } = this.classify(rawContent);
 
     // 2. Persist response in inbound_responses
     const responseRecord = await prisma.inboundResponse.create({

@@ -37,8 +37,8 @@ export async function getOrCreateDefaultContext(): Promise<DefaultContext> {
         name: orgName,
         domain: orgDomain,
         plan: 'ENTERPRISE',
+        // Model choice comes from GEMINI_FAST_MODEL / GEMINI_DEEP_MODEL, not here.
         settings: {
-          defaultModel: 'gemini-2.0-flash',
           scoringThreshold: 70,
           currency: 'USD',
         },

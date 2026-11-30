@@ -31,6 +31,7 @@ export interface PipelineProgressEvent {
 export class QueueService {
   private static isWorkerRunning = false;
   private static workerInterval: NodeJS.Timeout | null = null;
+  private static isProcessing = false;
 
   // Real-time telemetry counters
   public static metrics = {
@@ -125,20 +126,48 @@ export class QueueService {
         logger.info(`🛡️ Idempotent skip: Job recently completed with key: ${idempotencyKey}`);
         return existing;
       }
+
+      // FAILED or DLQ: the key is unique, so a fresh insert would violate the
+      // constraint. Re-arm the existing row instead — this is an explicit retry.
+      const rearmed = await prisma.jobQueueItem.update({
+        where: { id: existing.id },
+        data: {
+          status: JobStatus.WAITING,
+          attempts: 0,
+          payload: options.payload,
+          maxAttempts: options.maxAttempts || existing.maxAttempts,
+          scheduledAt: new Date(),
+          processedAt: null,
+          lastError: existing.lastError ? `Re-queued after: ${existing.lastError}` : null,
+        },
+      });
+      logger.info(`🔁 Re-queued ${existing.status} job ${existing.id} (key ${idempotencyKey.slice(0, 10)}...)`);
+      this.startWorker();
+      return rearmed;
     }
 
     // 2. Persist new job
-    const job = await prisma.jobQueueItem.create({
-      data: {
-        orgId: effectiveOrgId,
-        queueName: options.queueName || 'lead-pipeline',
-        jobType: options.jobType,
-        payload: options.payload,
-        status: JobStatus.WAITING,
-        maxAttempts: options.maxAttempts || 3,
-        idempotencyKey,
-      },
-    });
+    let job;
+    try {
+      job = await prisma.jobQueueItem.create({
+        data: {
+          orgId: effectiveOrgId,
+          queueName: options.queueName || 'lead-pipeline',
+          jobType: options.jobType,
+          payload: options.payload,
+          status: JobStatus.WAITING,
+          maxAttempts: options.maxAttempts || 3,
+          idempotencyKey,
+        },
+      });
+    } catch (error: any) {
+      // Two concurrent enqueues with the same key: the loser returns the winner's job.
+      if (error?.code === 'P2002') {
+        const winner = await prisma.jobQueueItem.findUnique({ where: { idempotencyKey } });
+        if (winner) return winner;
+      }
+      throw error;
+    }
 
     logger.info(`📥 Enqueued job ${job.id} [${job.jobType}] (Idempotency: ${idempotencyKey.slice(0, 10)}...)`);
 
@@ -156,11 +185,40 @@ export class QueueService {
     this.isWorkerRunning = true;
 
     logger.info('⚙️ Queue Worker started (polling queue every 1500ms with DLQ and backoff)...');
+    this.recoverOrphanedJobs().catch((err) => {
+      logger.error('Could not recover orphaned jobs:', err);
+    });
+
     this.workerInterval = setInterval(() => {
-      this.processNextJob().catch((err) => {
-        logger.error('Error during queue processing loop:', err);
-      });
+      // A pipeline run takes far longer than the poll interval. Without this
+      // guard every tick would start another job alongside the running one.
+      if (this.isProcessing) return;
+      this.isProcessing = true;
+      this.processNextJob()
+        .catch((err) => {
+          logger.error('Error during queue processing loop:', err);
+        })
+        .finally(() => {
+          this.isProcessing = false;
+        });
     }, 1500);
+  }
+
+  /**
+   * The worker runs in the API process and handles one job at a time, so any
+   * job still ACTIVE when the worker starts was abandoned by a crash or restart.
+   * Put it back in the queue; its attempt counter already records the try.
+   */
+  private static async recoverOrphanedJobs() {
+    const { count } = await prisma.jobQueueItem.updateMany({
+      where: { status: JobStatus.ACTIVE },
+      data: {
+        status: JobStatus.WAITING,
+        scheduledAt: new Date(),
+        lastError: 'Worker restarted while this job was running; re-queued.',
+      },
+    });
+    if (count > 0) logger.warn(`♻️ Re-queued ${count} job(s) left ACTIVE by a previous worker.`);
   }
 
   static stopWorker() {
@@ -186,14 +244,16 @@ export class QueueService {
 
     if (!job) return;
 
-    // Mark ACTIVE
-    await prisma.jobQueueItem.update({
-      where: { id: job.id },
+    // Claim atomically: only succeeds if the job is still WAITING, so a job
+    // can never be picked up twice.
+    const claim = await prisma.jobQueueItem.updateMany({
+      where: { id: job.id, status: JobStatus.WAITING },
       data: {
         status: JobStatus.ACTIVE,
         attempts: { increment: 1 },
       },
     });
+    if (claim.count === 0) return;
 
     const startTime = Date.now();
 

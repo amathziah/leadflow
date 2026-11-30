@@ -2,6 +2,8 @@
 
 LeadFlow turns a company list into researched, ICP-qualified prospects and evidence-grounded outreach drafts. A person reviews each draft before delivery. Qualification and scoring use deterministic code; AI is used for research synthesis, enrichment, signal detection, and copy generation, with provenance and fallbacks exposed in the product.
 
+For the full design — pipeline stages, agent contracts, provenance, queue and limits — see [ARCHITECTURE.md](ARCHITECTURE.md) ([PDF](docs/LeadFlow-Architecture.pdf)).
+
 ## Product workflow
 
 ```mermaid
@@ -140,7 +142,7 @@ Routes validate and shape HTTP input, then delegate domain work to services. The
 
 ### Pipeline job and agent trace
 
-`QueueService` is an in-process polling worker backed by PostgreSQL, not a separate broker. It checks for due `WAITING` jobs every 1.5 seconds, marks one active, and executes the job. Idempotency keys prevent duplicate active/recently completed work. Failed jobs are retried with bounded exponential backoff and jitter; jobs that exhaust `maxAttempts` move to `DLQ` with the last error recorded.
+`QueueService` is an in-process polling worker backed by PostgreSQL, not a separate broker. It checks for due `WAITING` jobs every 1.5 seconds, claims one atomically, and runs one job at a time. On startup it re-queues jobs left `ACTIVE` by a crash. Idempotency keys prevent duplicate active/recently completed work; re-enqueueing a failed or dead-lettered job re-arms it. Failed jobs are retried with bounded exponential backoff and jitter; jobs that exhaust `maxAttempts` move to `DLQ` with the last error recorded.
 
 For `PROCESS_LEAD_PIPELINE`, the worker records a `LeadMemoryItem` before and after each stage (or on failure):
 
@@ -262,10 +264,9 @@ Backend configuration is parsed in `backend/src/config/env.ts`; the documented t
 | `PORT`, `NODE_ENV` | HTTP port and runtime mode |
 | `GEMINI_API_KEY` | Enables Gemini-backed enrichment, signals, research and outreach |
 | `GEMINI_FAST_MODEL`, `GEMINI_DEEP_MODEL` | Override model aliases |
-| `LLM_PROVIDER` | Template advertises provider selection; current `llmClient` uses Gemini when a usable key is present and service-level fallbacks on errors |
 | `SMTP_HOST`, `SMTP_PORT`, `SMTP_SECURE`, `SMTP_USER`, `SMTP_PASSWORD`, `SMTP_FROM` | Optional email delivery configuration |
 | `SUPABASE_URL`, `SUPABASE_ANON_KEY`, `SUPABASE_SERVICE_ROLE_KEY`, bucket settings | Optional screenshot/log storage |
-| `BROWSER_MODE`, `CHROME_CDP_PORT` | Browser helper configuration |
+| `BROWSER_MODE`, `CHROME_CDP_PORT`, `BROWSER_HEADLESS` | Browser helper configuration (headless by default) |
 
 To enable real email sending, configure all required SMTP values and verify with `POST /api/config/smtp/verify`. Without SMTP, manual copy/export remains available and dispatch fails closed. Check `GET /api/config/status` for non-secret integration status.
 

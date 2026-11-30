@@ -42,19 +42,19 @@ Some work is sent to the database-backed queue and handled by a polling worker i
 - **`server.ts` — `bootstrap()`** connects to PostgreSQL, creates or finds the default organization/user/ICP context, starts the queue worker, then listens on `PORT`. **`gracefulShutdown()`** stops the worker and disconnects Prisma when the process exits.
 - **`config/env.ts` — `parseEnv()`** loads `.env`, validates settings with Zod, and exits at startup when required configuration such as `DATABASE_URL` is invalid. The parsed values are exported as `env`.
 - **`db/prisma.ts` — `prisma`, `connectDatabase()`, `disconnectDatabase()`** expose and manage the shared Prisma client.
-- **`middleware/requestLogger.ts` — `requestLogger()`** logs HTTP requests. **`middleware/errorHandler.ts` — `errorHandler()`** maps thrown errors to HTTP responses.
-- **`utils/errors.ts` — `AppError` and subclasses** provide errors with HTTP status codes, such as bad request, not found, and conflict.
-- **`utils/logger.ts` — `logger`** configures Winston logging, including console and file transports.
-- **`services/seedService.ts` — `getOrCreateDefaultContext()`** ensures a default organization, user, and active ICP exist. It does not implement login or API authentication.
+- **`http/middleware/requestLogger.ts` — `requestLogger()`** logs HTTP requests. **`http/middleware/errorHandler.ts` — `errorHandler()`** maps thrown errors to HTTP responses.
+- **`shared/errors.ts` — `AppError` and subclasses** provide errors with HTTP status codes, such as bad request, not found, and conflict.
+- **`shared/logger.ts` — `logger`** configures Winston logging, including console and file transports.
+- **`modules/workspaces/seedService.ts` — `getOrCreateDefaultContext()`** ensures a default organization, user, and active ICP exist. It does not implement login or API authentication.
 
 ## Routes
 
-`routes/index.ts` mounts the main router under both `/api` and `/api/leadflow` for compatibility. The important endpoints are:
+`http/routes/index.ts` mounts the main router under both `/api` and `/api/leadflow` for compatibility. The important endpoints are:
 
 | Endpoint family | Main operation |
 | --- | --- |
 | `/import/csv`, `/import/json` | Parse and store candidate companies and contacts; optionally enqueue processing. |
-| `/icp` | Get the active profile and list profiles; create or update an Ideal Customer Profile. |
+| `/icp` | Get the active profile and list profiles; create or update an Ideal Customer Profile. Input is validated; unknown fields are dropped. |
 | `/leads`, `/leads/:id/360` | Search/list leads and load a detailed lead view. |
 | `/leads/:id/qualify`, `/enrich`, `/score`, `/research`, `/outreach` | Run one pipeline stage directly. |
 | `/leads/:id/pipeline` | Enqueue the full pipeline asynchronously. |
@@ -72,15 +72,16 @@ Most responses use a JSON envelope such as `{ success: true, data: ... }`. Route
 - **`DiscoveryService.parseCsv(csvContent)`** converts CSV text to normalized input records.
 - **`DiscoveryService.cleanDomain(raw)`** normalizes a company domain.
 - **`DiscoveryService.ingestCompanies(items, source)`** upserts company/contact records and reports newly created IDs.
-- **`IcpService.getActiveIcp()` / `listIcps()` / `createIcp()` / `updateIcp()`** manage targeting profiles.
+- **`IcpService.getActiveIcp()` / `listIcps()` / `createIcp()` / `updateIcp()`** manage targeting profiles. Create and update validate input with Zod and accept only the profile fields.
 - **`QualificationService.qualify(company, lead, icp)`** is the pure, deterministic pass/fail function. It checks industry, company size, country, and role and returns per-check reasons.
 - **`QualificationService.evaluateLead(leadId)`** loads database records, calls the pure qualifier, and persists the result/status.
 
 ### Intelligence and scoring
 
-- **`EnrichmentService.enrichCompany(companyId)`** fills missing company data where possible and records source/confidence/provenance.
-- **`SignalEngine.detectSignalsWithProvenance(companyId)`** detects buying signals and reports model/fallback provenance. **`getSignalsForCompany()`** retrieves stored signals.
-- **`ScoringService.scoreLead(leadId)`** calculates and persists the versioned, factor-level score and records score changes in lead memory.
+- **`EnrichmentService.enrichCompany(companyId)`** fills missing company fields with model estimates and records source/confidence. The model has no web search tool, so these are labelled as model estimates, not looked-up facts.
+- **`SignalEngine.detectSignalsWithProvenance(companyId)`** asks the model for buying signals and reports model/fallback provenance. Signals come from model knowledge and are marked unverified; ones with an unknown type are dropped. **`getSignalsForCompany()`** retrieves stored signals.
+- **`ScoringService.computeScore(input)`** is the pure scoring function (formula `v2.0.0`). Industry, size, role and technology are measured against the active ICP (reusing the qualification matcher); growth points cite the signal that earned them; engagement comes from the recorded conversation stage. Unknown data earns 0 rather than provisional credit.
+- **`ScoringService.scoreLead(leadId)`** runs `computeScore`, persists the score, and records a score change in lead memory naming the factors that moved.
 - **`ResearchAgentService.runResearch(companyId)`** gathers stored company context and signals, requests a bounded structured synthesis, validates the output with Zod, and records model/fallback provenance.
 - **`PersonalizationService.generateOutreach(leadId)`** generates a signal-grounded draft and stores its generation details. Generated claims still need human verification.
 
@@ -88,9 +89,9 @@ The model assists with flexible text and research tasks. Qualification and scori
 
 ### Queue and pipeline
 
-- **`QueueService.enqueueJob(options)`** persists a job and applies an idempotency key to reduce duplicate work.
-- **`startWorker()` / `stopWorker()`** start or stop the in-process polling loop.
-- **`processNextJob()`** finds a due waiting job, marks it active, runs it, and records completion or schedules a retry; exhausted jobs move to `DLQ`.
+- **`QueueService.enqueueJob(options)`** persists a job under an hourly idempotency key. A waiting, active or completed job with the same key is returned as-is; a failed or dead-lettered one is re-armed as a retry.
+- **`startWorker()` / `stopWorker()`** start or stop the in-process polling loop. The worker runs one job at a time, and on start re-queues any job left `ACTIVE` by a crash or restart.
+- **`processNextJob()`** finds a due waiting job, claims it atomically (only if still `WAITING`), runs it, and records completion or schedules a retry; exhausted jobs move to `DLQ`.
 - **`executeJobLogic(job)`** dispatches a job to its service. For `PROCESS_LEAD_PIPELINE`, the order is qualification → enrichment → signals → scoring → research → outreach. A disqualified lead stops after qualification.
 - **`getQueueMetrics()`** returns queue and worker statistics.
 
@@ -98,10 +99,11 @@ Each pipeline stage writes best-effort trace events to lead memory. The queue is
 
 ### Review, email, and replies
 
-- **`ReviewService.submitForReview()` / `approveMessage()` / `rejectMessage()`** manage the draft review states.
-- **`ReviewService.dispatchMessage(messageId)`** rejects non-approved drafts, sends email first, then sets the message to `SENT` after SMTP acceptance. SMTP acceptance is not proof of inbox delivery, and the SMTP operation plus database update is not one atomic transaction.
+- **`ReviewService.submitForReview()` / `approveMessage()` / `rejectMessage()`** manage the draft review states. Only `DRAFT`, `REVIEW` or `APPROVED` messages can be approved; sent messages cannot be rejected.
+- **`ReviewService.dispatchMessage(messageId)`** rejects non-approved drafts, claims the send (so concurrent requests cannot double-send), sends email first, then sets the message to `SENT` after SMTP acceptance. SMTP acceptance is not proof of inbox delivery, and the SMTP operation plus database update is not one atomic transaction.
 - **`emailService.verify()` / `send()`** check SMTP readiness and send through Nodemailer. Without SMTP configuration, send fails rather than recording a message as sent.
-- **`ResponseAnalysisService.processInboundResponse()`** classifies reply text with keyword heuristics, stores the response, updates the lead/conversation status, records memory, and rescales the lead. It is deterministic but can misread context.
+- **`ResponseAnalysisService.classify()`** is the pure keyword classifier; it checks opt-outs, then declines, then interest, so phrases like "not interested" or "don't call" are never read as interest.
+- **`ResponseAnalysisService.processInboundResponse()`** classifies reply text with those rules, stores the response, updates the lead/conversation status, records memory, and rescores the lead. It is deterministic but can misread context.
 - **`LeadMemoryService.getLeadTimeline(leadId)`** assembles timeline events for the UI.
 
 ### Analytics and optional integrations

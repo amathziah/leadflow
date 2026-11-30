@@ -47,10 +47,11 @@ class BrowserService {
       }
     }
 
-    // Fallback: Launch a local Chromium browser (headless: false to show human interaction)
+    // Launch a local Chromium. Headless by default so it works on servers
+    // without a display; set BROWSER_HEADLESS=false to watch it.
     try {
       this.browser = await chromium.launch({
-        headless: false,
+        headless: env.BROWSER_HEADLESS,
         args: [
           '--no-sandbox',
           '--disable-setuid-sandbox',
@@ -60,7 +61,7 @@ class BrowserService {
         ]
       });
       this.isCDP = false;
-      logger.info('✅ Local Chromium browser launched successfully (ClubBot-style)');
+      logger.info(`✅ Local Chromium browser launched (headless: ${env.BROWSER_HEADLESS})`);
     } catch (launchError: any) {
       logger.error(`❌ Failed to launch local Chromium: ${launchError.message}`);
       throw new Error(`Failed to initialize browser engine. CDP failed and local launch failed: ${launchError.message}`);
@@ -179,37 +180,11 @@ class BrowserService {
   }
 
   /**
-   * Resilient multi-engine web search.
-   *
-   * Tries Google first, then transparently falls back through Bing and Mojeek.
-   * Each engine runs in its own fresh browser context and returns [] on a block /
-   * zero results, so a single provider being CAPTCHA'd or empty never aborts the
-   * workflow. Only if EVERY engine yields nothing do we throw — which is what
-   * previously surfaced as "returned zero results or was blocked".
-   *
-   * (Public name kept as `searchGoogle` for caller compatibility.)
-   */
-  /**
-   * Serper API Google search lookup
-   */
-  /**
    * Generates a random delay between min and max milliseconds to simulate human behavior.
    */
   private async humanDelay(min = 800, max = 2000): Promise<void> {
     const delay = Math.floor(Math.random() * (max - min + 1) + min);
     await new Promise((resolve) => setTimeout(resolve, delay));
-  }
-
-  /**
-   * Simulates natural human-like mouse movement using intermediate steps.
-   */
-  private async humanMove(page: Page, x: number, y: number): Promise<void> {
-    try {
-      const steps = Math.floor(Math.random() * 8) + 8; // 8 to 15 steps
-      await page.mouse.move(x, y, { steps });
-    } catch (err) {
-      logger.debug(`humanMove error: ${err}`);
-    }
   }
 
   /**
@@ -258,6 +233,12 @@ class BrowserService {
     }
   }
 
+  /**
+   * Multi-engine web search: Google, then DuckDuckGo, Bing and Mojeek.
+   * Each engine runs in a fresh context; an engine that is blocked or returns
+   * nothing falls through to the next. Throws only if every engine fails.
+   * (Public name kept as `searchGoogle` for caller compatibility.)
+   */
   public async searchGoogle(
     query: string,
     workflowId: string,
@@ -677,93 +658,40 @@ class BrowserService {
   }
 
   /**
-   * Detects and attempts to solve Cloudflare / Turnstile bot verification challenges
+   * Detects a Cloudflare / Turnstile bot check. It waits a few seconds in
+   * case the check clears by itself, and otherwise throws so the caller
+   * moves on (search falls back to the next engine, scraping returns an
+   * error). It never tries to click through or solve a challenge: a site
+   * that asks for proof of a human is declining automated access.
    */
   private async handleCloudflareChallenge(
     page: Page,
     onLogUpdate?: (message: string, meta?: any) => Promise<void>
-  ): Promise<boolean> {
-    try {
+  ): Promise<void> {
+    const isChallenged = async () => {
       const title = await page.title().catch(() => '');
       const content = await page.content().catch(() => '');
-      const isChallenge = 
-        title.includes('Just a moment...') || 
+      return (
+        title.includes('Just a moment...') ||
         title.includes('Attention Required') ||
         content.includes('cloudflare-challenge') ||
-        content.includes('checking to see if you\'re a bot') ||
-        content.includes('Verify you are human');
+        content.includes("checking to see if you're a bot") ||
+        content.includes('Verify you are human')
+      );
+    };
 
-      if (!isChallenge) return false;
+    if (!(await isChallenged())) return;
 
-      logger.info('🛡️ Cloudflare verification wall detected. Starting bypass routine...');
-      if (onLogUpdate) {
-        await onLogUpdate('Cloudflare verification challenge detected. Starting natural bypass routine...');
-      }
-
-      // 1. Wait a bit. Passive checks often clear on their own within a few seconds.
-      for (let i = 0; i < 3; i++) {
-        await this.humanDelay(1500, 2500);
-        const currentTitle = await page.title().catch(() => '');
-        if (!currentTitle.includes('Just a moment...') && !currentTitle.includes('Attention Required')) {
-          logger.info('✅ Cloudflare passive check passed automatically!');
-          if (onLogUpdate) {
-            await onLogUpdate('Cloudflare check cleared without intervention.');
-          }
-          return true;
-        }
-      }
-
-      // 2. Look for the challenge iframe (Turnstile)
-      const frames = page.frames();
-      let challengeFrame = null;
-      for (const frame of frames) {
-        const url = frame.url();
-        if (url.includes('challenges.cloudflare.com') || url.includes('turnstile')) {
-          challengeFrame = frame;
-          break;
-        }
-      }
-
-      if (challengeFrame) {
-        logger.info('Found Cloudflare Turnstile challenge iframe. Attempting to click checkbox...');
-        if (onLogUpdate) {
-          await onLogUpdate('Locating verification checkbox inside challenge frame...');
-        }
-
-        const checkboxSelector = 'input[type="checkbox"], #challenge-stage, .ctp-checkbox-label';
-        const checkbox = challengeFrame.locator(checkboxSelector).first();
-        
-        if (await checkbox.isVisible().catch(() => false)) {
-          const iframeElement = await page.locator('iframe[src*="challenges.cloudflare.com"], iframe[src*="turnstile"]').first();
-          const iframeBox = await iframeElement.boundingBox();
-          
-          if (iframeBox) {
-            const clickX = iframeBox.x + iframeBox.width / 2;
-            const clickY = iframeBox.y + iframeBox.height / 2;
-            
-            await this.humanMove(page, clickX, clickY);
-            await this.humanDelay(300, 700);
-            await page.mouse.click(clickX, clickY);
-            logger.info('Clicked Turnstile verification target.');
-            if (onLogUpdate) {
-              await onLogUpdate('Clicked Turnstile verification checkbox.');
-            }
-            
-            await this.humanDelay(3000, 5000);
-            return true;
-          }
-        }
-      }
-
-      // 3. Fallback: simulate minor mouse movements and scroll to trigger human presence detection
-      await this.humanScroll(page, 150);
-      await this.humanDelay(1000, 2000);
-      
-      return false;
-    } catch (err: any) {
-      logger.debug(`Error in Cloudflare solver: ${err.message}`);
-      return false;
+    logger.info('🛡️ Bot check detected; waiting briefly in case it clears without interaction...');
+    for (let i = 0; i < 3; i++) {
+      await page.waitForTimeout(2000);
+      if (!(await isChallenged())) return;
     }
+
+    if (onLogUpdate) {
+      await onLogUpdate('Site requires human verification; skipping it.');
+    }
+    throw new Error('Blocked by a bot check (human verification required)');
   }
 
   /**

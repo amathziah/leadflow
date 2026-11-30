@@ -31,7 +31,7 @@ export class PersonalizationService {
 
   /**
    * Generates signal-grounded, role-tailored outreach for a lead.
-   * All copy is grounded in verified signals — no generic templates.
+   * Copy references the company's stored signals; a human checks them at review.
    */
   static async generateOutreach(
     leadId: string,
@@ -67,7 +67,7 @@ export class PersonalizationService {
       signalId: s.id,
       headline: s.headline,
       evidence: s.detail || s.headline,
-      reasoning: `Used to ground the outreach in verified organizational timing and strategic priorities.`,
+      reasoning: `Referenced to tie the outreach to recent company activity.`,
     }));
 
     let subject = `Re: ${company.name}'s ${company.fundingStage || 'growth'} momentum`;
@@ -91,7 +91,7 @@ Name: ${contactName}
 Role: ${contactRole}
 Company: ${company.name} (${company.industry || 'B2B SaaS'}, ${company.employeeCount || 'growing'} employees, ${company.country || 'US'})
 
-VERIFIED BUSINESS SIGNALS:
+DETECTED BUSINESS SIGNALS (model-suggested; reference only what is listed):
 ${topSignals.length > 0
   ? topSignals.map((s, idx) => `${idx + 1}. [${s.type}] ${s.headline} - ${s.detail}`).join('\n')
   : 'No specific signals detected — use general growth context'}
@@ -127,7 +127,7 @@ Body: <email body without placeholders>`;
       fallbackReason = err.message;
       logger.warn(`AI personalization failed (${err.message}). Using signal-grounded fallback template.`);
 
-      // Deterministic fallback — still grounded in real signals, never fake data
+      // Deterministic fallback — uses only stored signals, never invented data
       const primarySignal = topSignals[0]?.headline;
       const secondarySignal = topSignals[1]?.headline;
 
@@ -178,7 +178,7 @@ Would a brief 15-minute conversation next week be worthwhile?`;
         leadId: lead.id,
         companyId: company.id,
         eventType: 'OUTREACH_DRAFTED',
-        deltaDescription: `Generated personalized ${channel} draft grounded in ${usedSignals.length} verified signals.`,
+        deltaDescription: `Generated personalized ${channel} draft using ${usedSignals.length} detected signals.`,
         metadata: {
           messageId: message.id,
           usedSignals,
@@ -199,7 +199,7 @@ Would a brief 15-minute conversation next week be worthwhile?`;
       state: message.state,
       usedSignals,
       explanation: usedSignals.length > 0
-        ? `Outreach grounded in ${usedSignals.length} verified events: ${topSignals.map((s) => s.headline).join('; ')}`
+        ? `Outreach based on ${usedSignals.length} detected signals (check before sending): ${topSignals.map((s) => s.headline).join('; ')}`
         : `Outreach generated from company profile for ${company.name}`,
       generatedBy,
       fallbackReason,

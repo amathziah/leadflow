@@ -88,14 +88,18 @@ export class LeadMemoryService {
     const previousScore = scoreHistory[1]?.totalScore ?? null;
     const scoreDelta = previousScore !== null && currentScore !== null ? currentScore - previousScore : 0;
 
-    let scoreEvolutionNarrative = 'Initial score baseline computed.';
+    // The drivers come from the recorded SCORE_CHANGE event, which lists the
+    // factors that actually moved; nothing here is inferred or invented.
+    const latestChange = lead.memoryItems.find((m) => m.eventType === 'SCORE_CHANGE');
+    let scoreEvolutionNarrative =
+      currentScore === null ? 'Not scored yet.' : `Initial score: ${currentScore}/100.`;
     if (previousScore !== null && currentScore !== null) {
-      if (scoreDelta > 0) {
-        scoreEvolutionNarrative = `Score increased from ${previousScore} to ${currentScore} (+${scoreDelta} pts). Drivers: New verified funding round and executive finance hiring.`;
-      } else if (scoreDelta < 0) {
-        scoreEvolutionNarrative = `Score adjusted from ${previousScore} to ${currentScore} (${scoreDelta} pts).`;
+      if (scoreDelta !== 0 && latestChange && latestChange.newScore === currentScore) {
+        scoreEvolutionNarrative = latestChange.deltaDescription;
+      } else if (scoreDelta !== 0) {
+        scoreEvolutionNarrative = `Score changed from ${previousScore} to ${currentScore} (${scoreDelta > 0 ? '+' : ''}${scoreDelta} pts).`;
       } else {
-        scoreEvolutionNarrative = `Score holds steady at ${currentScore}/100.`;
+        scoreEvolutionNarrative = `Score unchanged at ${currentScore}/100.`;
       }
     }
 

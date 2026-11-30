@@ -18,15 +18,13 @@ const envSchema = z.object({
   SUPABASE_SERVICE_ROLE_KEY: z.string().optional(),
   SUPABASE_SCREENSHOTS_BUCKET: z.string().default('leadflow-screenshots'),
   SUPABASE_LOGS_BUCKET: z.string().default('leadflow-logs'),
-  // Optional: when absent (or left as the .env.example placeholder) the app
-  // falls back to the deterministic offline LLM provider, so the whole
-  // pipeline still runs end-to-end with zero credentials.
+  // Optional. Without it the deterministic stages (qualification, scoring,
+  // review) still run; each AI stage uses its template fallback and records
+  // `generatedBy: 'fallback'` with the reason. There is no offline model.
   GEMINI_API_KEY: z.string().optional(),
-  // 'auto'   -> use Gemini when a usable key is present, otherwise offline
-  // 'gemini' -> require Gemini (fail fast if the key is missing)
-  // 'offline'-> always use the deterministic provider
-  LLM_PROVIDER: z.enum(['auto', 'gemini', 'offline']).default('auto'),
   BROWSER_MODE: z.enum(['local', 'cdp']).default('local'),
+  // Only applies to BROWSER_MODE=local. Set to false to watch the browser.
+  BROWSER_HEADLESS: z.string().transform((v) => v !== 'false').default('true'),
   CHROME_CDP_PORT: z.string().transform((val) => parseInt(val, 10)).default('9222'),
 
   // Outbound email (SMTP). Optional: without it, approved messages can still be

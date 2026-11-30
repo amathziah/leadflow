@@ -1,19 +1,54 @@
+import { z } from 'zod';
 import { prisma } from '../../db/prisma.js';
 import { getOrCreateDefaultContext } from '../workspaces/seedService.js';
+import { BadRequestError } from '../../shared/errors.js';
 import logger from '../../shared/logger.js';
 
-export interface CreateIcpInput {
-  name: string;
-  description?: string;
-  targetIndustries: string[];
-  minEmployees: number;
-  maxEmployees: number;
-  targetCountries: string[];
-  targetRoles: string[];
-  requiredTechnologies?: string[];
-  targetSignals?: string[];
-  minScoreThreshold?: number;
-}
+const stringList = z.array(z.string().trim().min(1).max(120)).max(100);
+const headcount = z.number().int().min(0);
+
+/**
+ * Only these fields can be set through the API. Anything else in the request
+ * body (id, orgId, timestamps) is dropped rather than written to the row.
+ */
+const icpFields = {
+  name: z.string().trim().min(1).max(200),
+  description: z.string().max(2000).nullable().optional(),
+  targetIndustries: stringList,
+  minEmployees: headcount,
+  maxEmployees: headcount,
+  targetCountries: stringList,
+  targetRoles: stringList,
+  requiredTechnologies: stringList.optional(),
+  targetSignals: stringList.optional(),
+  minScoreThreshold: z.number().int().min(0).max(100).optional(),
+};
+
+const createIcpSchema = z
+  .object(icpFields)
+  .strip()
+  .refine((v) => v.minEmployees <= v.maxEmployees, {
+    message: 'minEmployees must not exceed maxEmployees',
+    path: ['maxEmployees'],
+  });
+
+const updateIcpSchema = z
+  .object(icpFields)
+  .partial()
+  .extend({ isActive: z.boolean().optional() })
+  .strip();
+
+export type CreateIcpInput = z.infer<typeof createIcpSchema>;
+export type UpdateIcpInput = z.infer<typeof updateIcpSchema>;
+
+const parseOrThrow = <T>(schema: z.ZodType<T>, input: unknown): T => {
+  const result = schema.safeParse(input);
+  if (!result.success) {
+    const detail = result.error.issues.map((i) => `${i.path.join('.') || 'body'}: ${i.message}`).join('; ');
+    throw new BadRequestError(`Invalid ICP profile: ${detail}`);
+  }
+  return result.data;
+};
 
 export class IcpService {
   static async getActiveIcp(orgId?: string) {
@@ -44,7 +79,8 @@ export class IcpService {
     });
   }
 
-  static async createIcp(input: CreateIcpInput, orgId?: string) {
+  static async createIcp(rawInput: unknown, orgId?: string) {
+    const input = parseOrThrow(createIcpSchema, rawInput);
     const context = await getOrCreateDefaultContext();
     const effectiveOrgId = orgId || context.organizationId;
 
@@ -69,13 +105,19 @@ export class IcpService {
     return icp;
   }
 
-  static async updateIcp(id: string, input: Partial<CreateIcpInput> & { isActive?: boolean }) {
+  static async updateIcp(id: string, rawInput: unknown) {
+    const input: UpdateIcpInput = parseOrThrow(updateIcpSchema, rawInput);
+
+    const existing = await prisma.icpProfile.findUnique({ where: { id } });
+    if (!existing) throw new BadRequestError(`ICP profile not found: ${id}`);
+
+    const min = input.minEmployees ?? existing.minEmployees;
+    const max = input.maxEmployees ?? existing.maxEmployees;
+    if (min > max) throw new BadRequestError('Invalid ICP profile: minEmployees must not exceed maxEmployees');
+
     const icp = await prisma.icpProfile.update({
       where: { id },
-      data: {
-        ...input,
-        updatedAt: new Date(),
-      },
+      data: input,
     });
 
     logger.info(`🔄 Updated ICP profile: ${icp.name}`);

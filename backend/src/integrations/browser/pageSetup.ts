@@ -4,10 +4,10 @@ import logger from '../../shared/logger.js';
 /**
  * Applies baseline page configuration before any script on the target page runs.
  *
- * This deliberately contains no fingerprint spoofing or bot-detection evasion.
- * We identify the crawler honestly via the User-Agent (set on the browser
- * context) and only normalise locale/timezone so that extracted content is
- * stable and reproducible across machines and CI runs.
+ * This contains no fingerprint spoofing. It only normalises the language
+ * list so extracted content is stable across machines and CI runs. Note that
+ * the browser context (browserService.createPage) uses an ordinary desktop
+ * Chrome User-Agent, and pages that present a bot check are skipped, not solved.
  */
 export const configurePage = async (page: Page): Promise<void> => {
   try {

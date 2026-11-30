@@ -255,7 +255,7 @@ export class AnalyticsService {
       },
       score: {
         totalScore: latestScore?.totalScore ?? lead.leadScore ?? null,
-        formulaVersion: latestScore?.formulaVersion || 'v1.0.0',
+        formulaVersion: latestScore?.formulaVersion ?? null,
         scoredAt: latestScore?.scoredAt,
         explanation: latestScore?.explanation || [],
       },
@@ -303,7 +303,8 @@ export class AnalyticsService {
           value: item.value,
           source: item.source,
           confidence: item.confidence,
-          createdAt: item.createdAt,
+          // EnrichmentRecord stores this as `fetchedAt`; the UI reads `createdAt`.
+          createdAt: item.fetchedAt,
         })),
       },
     };

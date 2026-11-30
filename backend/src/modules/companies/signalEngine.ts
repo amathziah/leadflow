@@ -19,6 +19,7 @@ const SIGNAL_TYPE_MAP: Record<string, SignalType> = {
   GEO_EXPANSION: SignalType.GEO_EXPANSION,
   LEADERSHIP_CHANGE: SignalType.LEADERSHIP_CHANGE,
   TECH_ADOPTION: SignalType.TECH_ADOPTION,
+  MARKET_MOVE: SignalType.MARKET_MOVE,
   PRODUCT_LAUNCH: SignalType.PRODUCT_LAUNCH,
   PARTNERSHIP: SignalType.PARTNERSHIP,
   AWARD: SignalType.AWARD,
@@ -27,8 +28,11 @@ const SIGNAL_TYPE_MAP: Record<string, SignalType> = {
 export class SignalEngine {
 
   /**
-   * Scans company public signals using Gemini grounded web research.
-   * Returns verified business signals grounded in publicly available evidence.
+   * Asks Gemini for business signals about the company.
+   *
+   * The model is called without a search tool, so these come from the model's
+   * training data, not a live web lookup. They are leads for a human to check,
+   * not verified facts, and are labelled that way.
    */
   static async detectSignals(companyId: string): Promise<DetectedSignal[]> {
     const result = await this.detectSignalsWithProvenance(companyId);
@@ -83,7 +87,7 @@ export class SignalEngine {
           leadId: lead.id,
           companyId: company.id,
           eventType: 'NEW_SIGNAL',
-          deltaDescription: `Detected ${detected.length} business signals via web intelligence scan.`,
+          deltaDescription: `Model suggested ${detected.length} business signals (unverified; check sources before use).`,
           metadata: {
             signalCount: detected.length,
             signals: detected.map((s) => s.headline),
@@ -99,7 +103,7 @@ export class SignalEngine {
   }
 
   /**
-   * Retrieves all verified signals for a given company
+   * Retrieves all stored signals for a given company
    */
   static async getSignalsForCompany(companyId: string) {
     return prisma.companySignal.findMany({
@@ -109,7 +113,7 @@ export class SignalEngine {
   }
 
   /**
-   * Calls Gemini to detect real business signals for a company from public sources.
+   * Calls Gemini for candidate business signals (model knowledge, not live search).
    */
   private static async fetchRealSignals(companyName: string, domain: string): Promise<{
     signals: DetectedSignal[];
@@ -132,11 +136,11 @@ Domain: ${domain}
 
 Search for recent news, job postings, press releases, funding announcements, executive changes, product launches, and expansion announcements.
 
-Return ONLY a JSON array of up to 5 verified signals. Only include signals you can ground in real evidence. Return an empty array [] if no signals are found.
+Return ONLY a JSON array of up to 5 signals. Only include signals you have specific knowledge of; do not guess. Return an empty array [] if you know of none.
 
 [
   {
-    "type": "one of: HIRING_GROWTH | FUNDING_ROUND | GEO_EXPANSION | LEADERSHIP_CHANGE | TECH_ADOPTION | PRODUCT_LAUNCH | PARTNERSHIP | AWARD",
+    "type": "one of: HIRING_GROWTH | FUNDING_ROUND | GEO_EXPANSION | LEADERSHIP_CHANGE | TECH_ADOPTION | MARKET_MOVE | PRODUCT_LAUNCH | PARTNERSHIP | AWARD",
     "headline": "Concise factual headline (max 100 chars)",
     "detail": "2-3 sentences with specific details grounded in evidence",
     "source": "Publication or source name (e.g. TechCrunch, LinkedIn, Company Blog)",
@@ -158,13 +162,19 @@ Return ONLY a JSON array of up to 5 verified signals. Only include signals you c
 
       if (!Array.isArray(parsed)) return { signals: [], generatedBy: 'fallback', fallbackReason: 'Model response was not a signal array.' };
 
-      return { signals: parsed
-        .filter((s) => s.headline && s.detail && s.type)
+      // Drop signals with a type we don't recognise. Defaulting them to
+      // HIRING_GROWTH used to award growth points with no matching evidence.
+      const known = parsed.filter((s) => s.headline && s.detail && s.type && SIGNAL_TYPE_MAP[String(s.type).toUpperCase()]);
+      if (known.length < parsed.length) {
+        logger.warn(`Dropped ${parsed.length - known.length} signal(s) with missing fields or unknown type for ${domain}.`);
+      }
+
+      return { signals: known
         .map((s) => ({
-          type: SIGNAL_TYPE_MAP[s.type] ?? SignalType.HIRING_GROWTH,
+          type: SIGNAL_TYPE_MAP[String(s.type).toUpperCase()],
           headline: String(s.headline).slice(0, 200),
           detail: String(s.detail).slice(0, 500),
-          source: String(s.source || 'Web Intelligence'),
+          source: `${String(s.source || 'Unspecified')} (via ${MODELS.fast}, unverified)`,
           sourceUrl: s.sourceUrl ? String(s.sourceUrl) : undefined,
           confidence: typeof s.confidence === 'number' ? Math.min(1, Math.max(0, s.confidence)) : 0.75,
         })), generatedBy: 'llm' };

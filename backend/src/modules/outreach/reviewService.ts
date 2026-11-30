@@ -44,8 +44,11 @@ export class ReviewService {
     });
 
     if (!msg) throw new Error(`Message not found: ${messageId}`);
-    if (msg.state === OutreachState.SENT) {
-      throw new Error('Cannot approve an already sent message');
+    // APPROVED is allowed so a reviewer can re-edit before sending. Rejected
+    // or failed drafts must be regenerated, not approved.
+    const approvable: OutreachState[] = [OutreachState.DRAFT, OutreachState.REVIEW, OutreachState.APPROVED];
+    if (!approvable.includes(msg.state) || msg.sentAt) {
+      throw new Error(`Cannot approve a message in '${msg.state}' state.`);
     }
 
     const updated = await prisma.outreachMessage.update({
@@ -88,6 +91,12 @@ export class ReviewService {
   static async rejectMessage(messageId: string, reason: string, reviewerUserId?: string) {
     const context = await getOrCreateDefaultContext();
     const effectiveUserId = reviewerUserId || context.userId;
+
+    const msg = await prisma.outreachMessage.findUnique({ where: { id: messageId } });
+    if (!msg) throw new Error(`Message not found: ${messageId}`);
+    if (msg.state === OutreachState.SENT || msg.sentAt) {
+      throw new Error('Cannot reject a message that has already been sent.');
+    }
 
     const updated = await prisma.outreachMessage.update({
       where: { id: messageId },
@@ -139,15 +148,31 @@ export class ReviewService {
       );
     }
 
-    // Send first — state only advances on a confirmed handoff to the provider.
-    const delivery = await emailService.send({
-      to: recipient,
-      subject: msg.subject || `Quick question, ${msg.lead.fullName}`,
-      body: msg.body,
+    // Claim the send before talking to SMTP. Stamping sentAt only while it is
+    // still null means two concurrent dispatch requests cannot both send.
+    const claim = await prisma.outreachMessage.updateMany({
+      where: { id: messageId, state: OutreachState.APPROVED, sentAt: null },
+      data: { sentAt: new Date() },
     });
+    if (claim.count === 0) {
+      throw new Error(`Message ${messageId} is already being sent or was sent.`);
+    }
 
-    if (delivery.rejected.length > 0) {
-      throw new Error(`The mail server rejected ${delivery.rejected.join(', ')}.`);
+    // Send first — state only advances on a confirmed handoff to the provider.
+    let delivery;
+    try {
+      delivery = await emailService.send({
+        to: recipient,
+        subject: msg.subject || `Quick question, ${msg.lead.fullName}`,
+        body: msg.body,
+      });
+      if (delivery.rejected.length > 0) {
+        throw new Error(`The mail server rejected ${delivery.rejected.join(', ')}.`);
+      }
+    } catch (error) {
+      // Release the claim so the message can be retried once the cause is fixed.
+      await prisma.outreachMessage.update({ where: { id: messageId }, data: { sentAt: null } });
+      throw error;
     }
 
     const sent = await prisma.outreachMessage.update({

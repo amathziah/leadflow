@@ -28,8 +28,11 @@ async function run() {
     await page.waitForTimeout(5000);
     
     const html = await page.content();
-    fs.writeFileSync('/Users/amathziah/lead-flow/backend/scratch_nojs_google.html', html);
-    console.log('HTML saved to /Users/amathziah/lead-flow/backend/scratch_nojs_google.html');
+    const outDir = path.join(process.cwd(), 'logs');
+    fs.mkdirSync(outDir, { recursive: true });
+    const outFile = path.join(outDir, 'scratch_nojs_google.html');
+    fs.writeFileSync(outFile, html);
+    console.log(`HTML saved to ${outFile}`);
   } catch (err) {
     console.error('Error:', err);
   } finally {

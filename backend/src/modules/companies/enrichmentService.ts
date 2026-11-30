@@ -36,10 +36,17 @@ interface GeminiEnrichmentResult {
   fallbackReason?: string;
 }
 
+/**
+ * The model is called without a search tool, so its answers come from
+ * training data, not a live lookup of LinkedIn or Crunchbase. Say so in the
+ * provenance rather than naming sources that were never consulted.
+ */
+const MODEL_SOURCE = `Model estimate (${MODELS.fast}, no live web lookup)`;
+
 export class EnrichmentService {
 
   /**
-   * Enriches a company using Gemini grounded search + what the company provided at import.
+   * Fills missing company fields with Gemini estimates, keeping what was imported.
    * Only fills in missing fields — never overrides user-supplied data.
    */
   static async enrichCompany(companyId: string): Promise<EnrichmentPayload> {
@@ -70,14 +77,14 @@ export class EnrichmentService {
         records.push({
           field: 'employeeCount',
           value: employeeCount,
-          source: 'Gemini Grounded Web Search (LinkedIn / Crunchbase)',
+          source: MODEL_SOURCE,
           confidence: aiResult.confidence,
         });
       } else if (employeeCount) {
         records.push({
           field: 'employeeCount',
           value: employeeCount,
-          source: 'Verified Import',
+          source: 'Imported data',
           confidence: 0.99,
         });
       }
@@ -87,7 +94,7 @@ export class EnrichmentService {
         records.push({
           field: 'industry',
           value: industry,
-          source: 'Gemini Grounded Web Search (Company Website / Crunchbase)',
+          source: MODEL_SOURCE,
           confidence: aiResult.confidence,
         });
       }
@@ -97,7 +104,7 @@ export class EnrichmentService {
         records.push({
           field: 'country',
           value: country,
-          source: 'Gemini Grounded Web Search (Domain / Contact Page)',
+          source: MODEL_SOURCE,
           confidence: aiResult.confidence,
         });
       }
@@ -107,7 +114,7 @@ export class EnrichmentService {
         records.push({
           field: 'technologies',
           value: technologies,
-          source: 'Gemini Grounded Web Search (BuiltWith / Job Listings)',
+          source: MODEL_SOURCE,
           confidence: aiResult.confidence,
         });
       }
@@ -117,7 +124,7 @@ export class EnrichmentService {
         records.push({
           field: 'fundingStage',
           value: fundingStage,
-          source: 'Gemini Grounded Web Search (Crunchbase / TechCrunch)',
+          source: MODEL_SOURCE,
           confidence: aiResult.confidence,
         });
       }
@@ -127,7 +134,7 @@ export class EnrichmentService {
         records.push({
           field: 'totalRaisedUSD',
           value: totalRaisedUSD,
-          source: 'Gemini Grounded Web Search (SEC Form D / Funding News)',
+          source: MODEL_SOURCE,
           confidence: aiResult.confidence,
         });
       }
@@ -189,7 +196,7 @@ export class EnrichmentService {
   }
 
   /**
-   * Calls Gemini to research a company's real-world profile using web grounding.
+   * Asks Gemini for its best estimate of a company's profile (no web grounding).
    */
   private static async fetchAiEnrichment(
     companyName: string,

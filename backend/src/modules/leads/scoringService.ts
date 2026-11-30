@@ -1,5 +1,6 @@
 import { prisma } from '../../db/prisma.js';
 import { IcpService } from '../icp/icpService.js';
+import { QualificationService } from './qualificationService.js';
 import logger from '../../shared/logger.js';
 
 export interface ScoreExplanationItem {
@@ -9,16 +10,18 @@ export interface ScoreExplanationItem {
   reason: string;
 }
 
+export interface ScoreBreakdown {
+  industryFit: number;
+  companySize: number;
+  growthSignals: number;
+  technologyFit: number;
+  roleFit: number;
+  engagement: number;
+}
+
 export interface ScoreCalculationResult {
   totalScore: number;
-  breakdown: {
-    industryFit: number;
-    companySize: number;
-    growthSignals: number;
-    technologyFit: number;
-    roleFit: number;
-    engagement: number;
-  };
+  breakdown: ScoreBreakdown;
   explanation: ScoreExplanationItem[];
   formulaVersion: string;
   timestamp: string;
@@ -27,25 +30,187 @@ export interface ScoreCalculationResult {
   changeReason?: string;
 }
 
+export interface ScoringInput {
+  company: {
+    industry: string | null;
+    employeeCount: number | null;
+    country: string | null;
+    technologies: string[];
+    fundingStage: string | null;
+  };
+  signals: Array<{ type: string; headline: string }>;
+  lead: { role: string | null; conversationStage: string };
+  icp: {
+    targetIndustries: string[];
+    minEmployees: number;
+    maxEmployees: number;
+    targetCountries: string[];
+    targetRoles: string[];
+    requiredTechnologies: string[];
+  };
+}
+
+const FACTOR = {
+  industry: 'Industry Fit (25%)',
+  size: 'Company Size (20%)',
+  growth: 'Growth Signals (20%)',
+  tech: 'Technology Fit (15%)',
+  role: 'Role Fit (10%)',
+  engagement: 'Engagement / Timing (10%)',
+} as const;
+
+/** Titles that carry budget influence even when they are not a named ICP persona. */
+const SENIOR_TITLE = /\b(chief|vp|vice president|head|director|president|partner|controller)\b/i;
+
+const ENGAGEMENT_POINTS: Record<string, { points: number; reason: string }> = {
+  MEETING_BOOKED: { points: 10, reason: 'Meeting booked' },
+  MEETING_REQUESTED: { points: 10, reason: 'Prospect asked for a meeting' },
+  ENGAGED: { points: 8, reason: 'Prospect is in an active conversation' },
+  CONNECTED: { points: 6, reason: 'Prospect has connected' },
+  OBJECTION_HANDLING: { points: 4, reason: 'Prospect replied with an objection or question' },
+  CLOSED_CONVERTED: { points: 10, reason: 'Converted' },
+  UNRESPONSIVE: { points: 0, reason: 'Prospect declined or stopped responding' },
+  NEW_LEAD: { points: 0, reason: 'No engagement recorded yet' },
+};
+
+const lc = (s: string) => s.trim().toLowerCase();
+
 export class ScoringService {
-  public static readonly FORMULA_VERSION = 'v1.0.0';
+  /**
+   * v2: every factor is measured against the active ICP and recorded data.
+   * v1 hardcoded its own industries, headcount band and personas, and gave
+   * baseline points with fixed explanations regardless of the evidence.
+   */
+  public static readonly FORMULA_VERSION = 'v2.0.0';
+
+  /** Pure scoring function: no database access, so it can be tested directly. */
+  static computeScore(input: ScoringInput): { breakdown: ScoreBreakdown; explanation: ScoreExplanationItem[]; totalScore: number } {
+    const { company, signals, lead, icp } = input;
+    const explanation: ScoreExplanationItem[] = [];
+    const push = (factor: string, points: number, max: number, reason: string) => {
+      explanation.push({ factor, points, max, reason: `+${points} ${reason}` });
+      return points;
+    };
+
+    const qualification = QualificationService.qualify(
+      { industry: company.industry, employeeCount: company.employeeCount, country: company.country },
+      { role: lead.role },
+      icp
+    );
+
+    // 1. Industry Fit (25)
+    let industry: number;
+    if (icp.targetIndustries.length === 0) {
+      industry = push(FACTOR.industry, 25, 25, 'ICP has no industry restriction');
+    } else if (!company.industry) {
+      industry = push(FACTOR.industry, 0, 25, 'Industry unknown');
+    } else if (qualification.checks.industryMatch.passed) {
+      industry = push(FACTOR.industry, 25, 25, `'${company.industry}' matches the ICP's target industries`);
+    } else {
+      industry = push(FACTOR.industry, 0, 25, `'${company.industry}' is not a target industry`);
+    }
+
+    // 2. Company Size (20)
+    let size: number;
+    const count = company.employeeCount;
+    if (count === null || count === undefined) {
+      size = push(FACTOR.size, 0, 20, 'Headcount unknown');
+    } else if (count >= icp.minEmployees && count <= icp.maxEmployees) {
+      size = push(FACTOR.size, 20, 20, `${count} employees, within the ICP range ${icp.minEmployees}–${icp.maxEmployees}`);
+    } else {
+      size = push(FACTOR.size, 0, 20, `${count} employees, outside the ICP range ${icp.minEmployees}–${icp.maxEmployees}`);
+    }
+
+    // 3. Growth Signals (20) — reasons quote the evidence that earned the points.
+    const funding = signals.find((s) => s.type === 'FUNDING_ROUND');
+    const hiring = signals.find((s) => s.type === 'HIRING_GROWTH');
+    const expansion = signals.find((s) => s.type === 'GEO_EXPANSION');
+    let growth = 0;
+    const growthReasons: string[] = [];
+    if (funding) {
+      growth += 10;
+      growthReasons.push(`+10 Funding signal: ${funding.headline}`);
+    } else if (company.fundingStage) {
+      growth += 5;
+      growthReasons.push(`+5 Funding stage on record: ${company.fundingStage}`);
+    }
+    if (hiring) {
+      growth += 10;
+      growthReasons.push(`+10 Hiring signal: ${hiring.headline}`);
+    }
+    if (expansion && growth < 20) {
+      const add = Math.min(5, 20 - growth);
+      growth += add;
+      growthReasons.push(`+${add} Expansion signal: ${expansion.headline}`);
+    }
+    growth = Math.min(20, growth);
+    explanation.push({
+      factor: FACTOR.growth,
+      points: growth,
+      max: 20,
+      reason: growthReasons.length > 0 ? growthReasons.join('; ') : '+0 No growth signals detected',
+    });
+
+    // 4. Technology Fit (15)
+    let tech: number;
+    const required = icp.requiredTechnologies.filter((t) => t.trim());
+    if (required.length === 0) {
+      tech = push(FACTOR.tech, 15, 15, 'ICP has no required technologies');
+    } else if (company.technologies.length === 0) {
+      tech = push(FACTOR.tech, 0, 15, 'Technology stack unknown');
+    } else {
+      const stack = company.technologies.map(lc);
+      const matched = required.filter((r) => stack.some((t) => t === lc(r) || t.split(/[\s/,.-]+/).includes(lc(r))));
+      tech = Math.round((matched.length / required.length) * 15);
+      push(
+        FACTOR.tech,
+        tech,
+        15,
+        matched.length > 0
+          ? `Uses ${matched.length} of ${required.length} required technologies: ${matched.join(', ')}`
+          : `Uses none of the required technologies (${required.join(', ')})`
+      );
+    }
+
+    // 5. Role Fit (10)
+    let role: number;
+    if (!lead.role) {
+      role = push(FACTOR.role, 0, 10, 'Role unknown');
+    } else if (icp.targetRoles.length > 0 && qualification.checks.roleMatch.passed) {
+      role = push(FACTOR.role, 10, 10, `'${lead.role}' is a target persona`);
+    } else if (icp.targetRoles.length === 0) {
+      role = push(FACTOR.role, 10, 10, 'ICP has no role restriction');
+    } else if (SENIOR_TITLE.test(lead.role) && !/assistant|support|coordinator/i.test(lead.role)) {
+      role = push(FACTOR.role, 5, 10, `'${lead.role}' is senior but not a target persona`);
+    } else {
+      role = push(FACTOR.role, 0, 10, `'${lead.role}' is not a target persona`);
+    }
+
+    // 6. Engagement (10) — from the recorded conversation stage only.
+    const stage = ENGAGEMENT_POINTS[lead.conversationStage] ?? { points: 0, reason: `Stage ${lead.conversationStage}` };
+    const engagement = push(FACTOR.engagement, stage.points, 10, stage.reason);
+
+    const breakdown: ScoreBreakdown = {
+      industryFit: industry,
+      companySize: size,
+      growthSignals: growth,
+      technologyFit: tech,
+      roleFit: role,
+      engagement,
+    };
+    const totalScore = Math.min(100, Object.values(breakdown).reduce((a, b) => a + b, 0));
+    return { breakdown, explanation, totalScore };
+  }
 
   /**
-   * Calculates multi-factor explainable score for a Lead & Company
+   * Calculates and persists the multi-factor explainable score for a Lead & Company
    */
   static async scoreLead(leadId: string): Promise<ScoreCalculationResult> {
     const lead = await prisma.lead.findUnique({
       where: { id: leadId },
       include: {
-        company: {
-          include: {
-            signals: true,
-          },
-        },
-        scores: {
-          orderBy: { scoredAt: 'desc' },
-          take: 1,
-        },
+        company: { include: { signals: true } },
+        scores: { orderBy: { scoredAt: 'desc' }, take: 1 },
       },
     });
 
@@ -55,243 +220,70 @@ export class ScoringService {
 
     const company = lead.company;
     const icp = await IcpService.getActiveIcp(lead.orgId || undefined);
+    if (!icp) throw new Error('No active ICP Profile configured.');
 
-    const explanation: ScoreExplanationItem[] = [];
-
-    // 1. Industry Fit (Max 25 pts)
-    let industryPoints = 0;
-    const ind = (company.industry || lead.industry || '').toLowerCase();
-    if (ind.includes('saas') || ind.includes('software') || ind.includes('fintech') || ind.includes('ai')) {
-      industryPoints = 25;
-      explanation.push({
-        factor: 'Industry Fit (25%)',
-        points: 25,
-        max: 25,
-        reason: `+25 ${company.industry || 'B2B SaaS'} direct match with target vertical`,
-      });
-    } else {
-      industryPoints = 12;
-      explanation.push({
-        factor: 'Industry Fit (25%)',
-        points: 12,
-        max: 25,
-        reason: `+12 Partial industry fit (${company.industry || 'General'})`,
-      });
-    }
-
-    // 2. Company Size Fit (Max 20 pts)
-    let sizePoints = 0;
-    const count = company.employeeCount;
-    if (count && count >= 50 && count <= 500) {
-      if (count >= 100 && count <= 350) {
-        sizePoints = 20;
-        explanation.push({
-          factor: 'Company Size (20%)',
-          points: 20,
-          max: 20,
-          reason: `+20 Optimal headcount (${count} employees in 100-350 sweet-spot)`,
-        });
-      } else {
-        sizePoints = 18;
-        explanation.push({
-          factor: 'Company Size (20%)',
-          points: 18,
-          max: 20,
-          reason: `+18 Headcount (${count} employees) within 50-500 bracket`,
-        });
-      }
-    } else {
-      sizePoints = 10;
-      explanation.push({
-        factor: 'Company Size (20%)',
-        points: 10,
-        max: 20,
-        reason: count ? `+10 Headcount (${count}) outside ideal bracket` : `+10 Estimated headcount provisional credit`,
-      });
-    }
-
-    // 3. Growth Signals (Max 20 pts)
-    let growthPoints = 0;
-    const signals = company.signals;
-    const hasFunding = signals.some((s) => s.type === 'FUNDING_ROUND') || Boolean(company.fundingStage);
-    const hasHiring = signals.some((s) => s.type === 'HIRING_GROWTH');
-    const hasExpansion = signals.some((s) => s.type === 'GEO_EXPANSION');
-
-    const growthReasons: string[] = [];
-    if (hasFunding) {
-      growthPoints += 10;
-      growthReasons.push(`+10 ${company.fundingStage || 'Recent'} funding round`);
-    }
-    if (hasHiring) {
-      growthPoints += 10;
-      growthReasons.push(`+10 Hiring growth in finance & executive roles`);
-    }
-    if (growthPoints < 20 && hasExpansion) {
-      const add = Math.min(5, 20 - growthPoints);
-      growthPoints += add;
-      growthReasons.push(`+${add} Market geo-expansion`);
-    }
-    if (growthPoints === 0) {
-      growthPoints = 5;
-      growthReasons.push('+5 Baseline market activity');
-    }
-
-    explanation.push({
-      factor: 'Growth Signals (20%)',
-      points: Math.min(20, growthPoints),
-      max: 20,
-      reason: growthReasons.join('; '),
+    const { breakdown, explanation, totalScore } = this.computeScore({
+      company: {
+        industry: company.industry || lead.industry,
+        employeeCount: company.employeeCount,
+        country: company.country,
+        technologies: company.technologies,
+        fundingStage: company.fundingStage,
+      },
+      signals: company.signals,
+      lead: { role: lead.role || lead.contactRole, conversationStage: lead.conversationStage },
+      icp,
     });
-
-    // 4. Technology Fit (Max 15 pts)
-    let techPoints = 0;
-    const techs = company.technologies;
-    const targetTechs = icp?.requiredTechnologies || ['Stripe', 'Salesforce', 'NetSuite', 'AWS'];
-    const matchedTechs = techs.filter((t) =>
-      targetTechs.some((target) => t.toLowerCase().includes(target.toLowerCase()))
-    );
-
-    if (matchedTechs.length >= 3) {
-      techPoints = 15;
-      explanation.push({
-        factor: 'Technology Fit (15%)',
-        points: 15,
-        max: 15,
-        reason: `+15 Stack match: ${matchedTechs.slice(0, 3).join(', ')}`,
-      });
-    } else if (matchedTechs.length > 0) {
-      techPoints = 10;
-      explanation.push({
-        factor: 'Technology Fit (15%)',
-        points: 10,
-        max: 15,
-        reason: `+10 Stack match: ${matchedTechs.join(', ')}`,
-      });
-    } else {
-      techPoints = 5;
-      explanation.push({
-        factor: 'Technology Fit (15%)',
-        points: 5,
-        max: 15,
-        reason: `+5 Standard cloud infrastructure deployment`,
-      });
-    }
-
-    // 5. Role Fit (Max 10 pts)
-    let rolePoints = 0;
-    const role = (lead.role || lead.contactRole || '').toLowerCase();
-    if (role.includes('cfo') || role.includes('chief financial') || role.includes('vp finance') || role.includes('founder') || role.includes('ceo')) {
-      rolePoints = 10;
-      explanation.push({
-        factor: 'Role Fit (10%)',
-        points: 10,
-        max: 10,
-        reason: `+10 Direct ${lead.role || 'CFO'} decision-maker target persona`,
-      });
-    } else if (role.includes('director') || role.includes('head') || role.includes('controller')) {
-      rolePoints = 8;
-      explanation.push({
-        factor: 'Role Fit (10%)',
-        points: 8,
-        max: 10,
-        reason: `+8 High-influence finance/sales leadership role (${lead.role})`,
-      });
-    } else {
-      rolePoints = 5;
-      explanation.push({
-        factor: 'Role Fit (10%)',
-        points: 5,
-        max: 10,
-        reason: `+5 General operational contact (${lead.role || 'Key contact'})`,
-      });
-    }
-
-    // 6. Engagement / Timing (Max 10 pts)
-    let engagementPoints = 8;
-    if (lead.conversationStage === 'ENGAGED' || lead.conversationStage === 'CONNECTED') {
-      engagementPoints = 10;
-      explanation.push({
-        factor: 'Engagement / Timing (10%)',
-        points: 10,
-        max: 10,
-        reason: `+10 Active conversational engagement recorded`,
-      });
-    } else {
-      explanation.push({
-        factor: 'Engagement / Timing (10%)',
-        points: 8,
-        max: 10,
-        reason: `+8 High-propensity timing based on recent signal cadence`,
-      });
-    }
-
-    const totalScore = Math.min(
-      100,
-      industryPoints + sizePoints + Math.min(20, growthPoints) + techPoints + rolePoints + engagementPoints
-    );
 
     const previousScore = lead.leadScore;
     const scoreDelta = previousScore !== null ? totalScore - previousScore : null;
 
     let changeReason: string | undefined;
     if (scoreDelta !== null && scoreDelta !== 0) {
-      changeReason =
-        scoreDelta > 0
-          ? `Score increased by +${scoreDelta} pts (${previousScore} -> ${totalScore}) due to verified growth signals and tech stack match.`
-          : `Score recalibrated by ${scoreDelta} pts (${previousScore} -> ${totalScore}).`;
+      changeReason = `Score ${scoreDelta > 0 ? 'increased' : 'decreased'} from ${previousScore} to ${totalScore}`;
+      const drivers = this.describeChanges(lead.scores[0], breakdown);
+      changeReason += drivers ? `: ${drivers}.` : '.';
 
-      // Persist in Lead Memory
       await prisma.leadMemoryItem.create({
         data: {
           leadId: lead.id,
           companyId: company.id,
           eventType: 'SCORE_CHANGE',
           deltaDescription: changeReason,
-          previousScore: previousScore,
+          previousScore,
           newScore: totalScore,
-          metadata: { breakdown: explanation as any },
+          metadata: { breakdown: explanation as any, formulaVersion: this.FORMULA_VERSION },
         },
       });
       logger.info(`📈 Lead Memory: Score change detected for ${lead.fullName} (${company.name}): ${previousScore} -> ${totalScore}`);
     }
 
-    // Save score record
     await prisma.leadScore.create({
       data: {
         leadId: lead.id,
         companyId: company.id,
         totalScore,
-        industryFitScore: industryPoints,
-        sizeFitScore: sizePoints,
-        growthFitScore: Math.min(20, growthPoints),
-        techFitScore: techPoints,
-        roleFitScore: rolePoints,
-        engagementScore: engagementPoints,
+        industryFitScore: breakdown.industryFit,
+        sizeFitScore: breakdown.companySize,
+        growthFitScore: breakdown.growthSignals,
+        techFitScore: breakdown.technologyFit,
+        roleFitScore: breakdown.roleFit,
+        engagementScore: breakdown.engagement,
         formulaVersion: this.FORMULA_VERSION,
         explanation: explanation as any,
       },
     });
 
-    // Update cached lead score on Lead
     await prisma.lead.update({
       where: { id: lead.id },
-      data: {
-        leadScore: totalScore,
-      },
+      data: { leadScore: totalScore },
     });
 
     logger.info(`🎯 Lead Scored: ${lead.fullName} (${company.name}) Total: ${totalScore}/100 [Version ${this.FORMULA_VERSION}]`);
 
     return {
       totalScore,
-      breakdown: {
-        industryFit: industryPoints,
-        companySize: sizePoints,
-        growthSignals: Math.min(20, growthPoints),
-        technologyFit: techPoints,
-        roleFit: rolePoints,
-        engagement: engagementPoints,
-      },
+      breakdown,
       explanation,
       formulaVersion: this.FORMULA_VERSION,
       timestamp: new Date().toISOString(),
@@ -299,5 +291,37 @@ export class ScoringService {
       scoreDelta,
       changeReason,
     };
+  }
+
+  /** Lists the factors that moved since the last stored score. */
+  private static describeChanges(
+    previous: {
+      industryFitScore: number;
+      sizeFitScore: number;
+      growthFitScore: number;
+      techFitScore: number;
+      roleFitScore: number;
+      engagementScore: number;
+      formulaVersion: string;
+    } | undefined,
+    current: ScoreBreakdown
+  ): string {
+    if (!previous) return '';
+    const pairs: Array<[string, number, number]> = [
+      ['industry fit', previous.industryFitScore, current.industryFit],
+      ['company size', previous.sizeFitScore, current.companySize],
+      ['growth signals', previous.growthFitScore, current.growthSignals],
+      ['technology fit', previous.techFitScore, current.technologyFit],
+      ['role fit', previous.roleFitScore, current.roleFit],
+      ['engagement', previous.engagementScore, current.engagement],
+    ];
+    const changes = pairs
+      .filter(([, before, after]) => before !== after)
+      .map(([name, before, after]) => `${name} ${after > before ? '+' : ''}${after - before}`);
+    const versionNote =
+      previous.formulaVersion !== this.FORMULA_VERSION
+        ? ` (formula changed ${previous.formulaVersion} → ${this.FORMULA_VERSION})`
+        : '';
+    return changes.length > 0 ? `${changes.join(', ')}${versionNote}` : versionNote.trim();
   }
 }

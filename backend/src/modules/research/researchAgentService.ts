@@ -47,7 +47,7 @@ export class ResearchAgentService {
 
   /**
    * Tool 1: search_company(domain)
-   * Fetches real company intelligence via Gemini grounded search.
+   * Asks Gemini what it knows about the domain (model knowledge, no live web search).
    */
   static async search_company(domain: string) {
     logger.info(`🔍 [Agent Tool: search_company] Querying web profile for domain: ${domain}`);
@@ -97,7 +97,7 @@ Return only verifiable facts. Use null for unknown fields.`;
    * Tool 2: get_signals(companyId)
    */
   static async get_signals(companyId: string) {
-    logger.info(`🔍 [Agent Tool: get_signals] Fetching verified signals for company: ${companyId}`);
+    logger.info(`🔍 [Agent Tool: get_signals] Fetching stored signals for company: ${companyId}`);
     const signals = await prisma.companySignal.findMany({
       where: { companyId },
       orderBy: { detectedAt: 'desc' },

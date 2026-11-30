@@ -164,7 +164,7 @@ export interface Lead360Data {
   };
   score: {
     totalScore: number | null;
-    formulaVersion: string;
+    formulaVersion: string | null;
     scoredAt?: string;
     explanation: LeadScoreItem[];
   };

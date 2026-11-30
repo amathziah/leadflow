@@ -2824,3 +2824,8 @@ input, textarea, select, .form-input, .form-textarea, .form-select { font-size: 
   .rt-composer-footer { align-items: flex-end; }
   .rt-composer-footer .btn { padding-inline: 10px; font-size: 12px; }
 }
+
+/* A panel that spans every column of its analytics grid (e.g. Review quality). */
+.analytics-panel-wide {
+  grid-column: 1 / -1;
+}

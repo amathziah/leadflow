@@ -17,6 +17,7 @@ import { hasUsableGeminiKey } from '../../modules/research/llmClient.js';
 import { prisma } from '../../db/prisma.js';
 import { resolveStatusFilter } from '../../modules/leads/leadStatus.js';
 import { ModelHealthService } from '../../modules/health/modelHealthService.js';
+import { parseRejectionReason, REJECTION_REASONS } from '../../modules/outreach/reviewMetrics.js';
 import logger from '../../shared/logger.js';
 
 const router = Router();
@@ -287,10 +288,27 @@ router.post('/outreach/:id/approve', async (req: Request, res: Response) => {
   }
 });
 
+router.post('/outreach/:id/review-start', async (req: Request, res: Response) => {
+  try {
+    res.json({ success: true, data: await ReviewService.startReview(req.params.id) });
+  } catch (error: any) {
+    res.status(400).json({ success: false, error: error.message });
+  }
+});
+
 router.post('/outreach/:id/reject', async (req: Request, res: Response) => {
   try {
-    const { reason } = req.body;
-    const rejected = await ReviewService.rejectMessage(req.params.id, reason || 'Rejected by SDR');
+    // `reasonCode` is one of RejectionReason; `note` is free text. Older
+    // clients sent only free text as `reason`: kept as the note, coded OTHER.
+    const { reasonCode, note, reason } = req.body ?? {};
+    const code = reasonCode === undefined && typeof reason === 'string' ? 'OTHER' : parseRejectionReason(reasonCode);
+    if (!code) {
+      return res.status(400).json({
+        success: false,
+        error: `reasonCode must be one of: ${REJECTION_REASONS.join(', ')}`,
+      });
+    }
+    const rejected = await ReviewService.rejectMessage(req.params.id, code, note ?? reason);
     res.json({ success: true, data: rejected });
   } catch (error: any) {
     res.status(400).json({ success: false, error: error.message });
@@ -345,6 +363,15 @@ router.get('/analytics/manager', async (_req: Request, res: Response) => {
   try {
     const data = await AnalyticsService.getManagerDashboard();
     res.json({ success: true, data });
+  } catch (error: any) {
+    res.status(500).json({ success: false, error: error.message });
+  }
+});
+
+router.get('/analytics/review', async (req: Request, res: Response) => {
+  try {
+    const days = Math.min(365, Math.max(1, Number(req.query.days) || 30));
+    res.json({ success: true, data: await ReviewService.getReviewReport(days) });
   } catch (error: any) {
     res.status(500).json({ success: false, error: error.message });
   }

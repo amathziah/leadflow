@@ -1,6 +1,7 @@
 import { env } from '../../config/env.js';
 import { createLlmClient, MODELS } from '../research/llmClient.js';
 import { prisma } from '../../db/prisma.js';
+import { FALLBACK_TEMPLATE_VERSION, OUTREACH_PROMPT_VERSION } from './reviewMetrics.js';
 import { statusAfterPipelineStage } from '../leads/leadStatus.js';
 import logger from '../../shared/logger.js';
 import { OutreachChannel, OutreachState } from '@prisma/client';
@@ -84,6 +85,8 @@ export class PersonalizationService {
         },
       });
 
+      // Any change to this prompt must bump OUTREACH_PROMPT_VERSION (reviewMetrics.ts),
+      // so review results stay comparable per prompt version.
       const prompt = `You are an elite enterprise B2B sales copywriter for LeadFlow AI.
 Generate a high-conviction, personalized outreach message for a prospect.
 
@@ -169,6 +172,12 @@ Would a brief 15-minute conversation next week be worthwhile?`;
           body,
           state: OutreachState.DRAFT,
           usedSignals: usedSignals as any,
+          // Kept unchanged through review, so edits can be measured (G1).
+          originalSubject: subject,
+          originalBody: body,
+          generatedBy,
+          model: generatedBy === 'llm' ? MODELS.fast : null,
+          promptVersion: generatedBy === 'llm' ? OUTREACH_PROMPT_VERSION : FALLBACK_TEMPLATE_VERSION,
         },
       }),
     ]);

@@ -1,6 +1,6 @@
 import { useState, useEffect } from 'react';
-import { api } from '../services/api';
-import type { OutreachMessageItem, ConfigStatus } from '../services/api';
+import { api, REJECTION_REASON_LABELS } from '../services/api';
+import type { OutreachMessageItem, ConfigStatus, RejectionReason } from '../services/api';
 import PageHeader from '../components/ui/PageHeader';
 import {
   ShieldAlert,
@@ -39,6 +39,7 @@ export default function OutreachReviewPage() {
   const [selectedMessage, setSelectedMessage] = useState<OutreachMessageItem | null>(null);
   const [editedSubject, setEditedSubject] = useState('');
   const [editedBody, setEditedBody] = useState('');
+  const [rejectReason, setRejectReason] = useState<RejectionReason | ''>('');
   const [reviewerNotes, setReviewerNotes] = useState('');
   const [actionStatus, setActionStatus] = useState<Status>(null);
   const [config, setConfig] = useState<ConfigStatus | null>(null);
@@ -77,7 +78,10 @@ export default function OutreachReviewPage() {
     setEditedSubject(msg.subject || '');
     setEditedBody(msg.body);
     setReviewerNotes('');
+    setRejectReason('');
     setActionStatus(null);
+    // Starts this draft's review clock (first open only); best effort.
+    api.startReview(msg.id).catch(() => {});
   };
 
   const handleApprove = async () => {
@@ -95,9 +99,13 @@ export default function OutreachReviewPage() {
 
   const handleReject = async () => {
     if (!selectedMessage) return;
+    if (!rejectReason) {
+      setActionStatus({ kind: 'error', text: 'Choose a rejection reason first. Reasons are counted per prompt version to improve the drafts.' });
+      return;
+    }
     try {
       setActionStatus({ kind: 'info', text: 'Rejecting...' });
-      await api.rejectOutreach(selectedMessage.id, reviewerNotes || 'Rejected by reviewer');
+      await api.rejectOutreach(selectedMessage.id, rejectReason, reviewerNotes || undefined);
       await loadPending();
       setActionStatus({ kind: 'success', text: 'Rejected.' });
     } catch (err: any) {
@@ -345,6 +353,21 @@ export default function OutreachReviewPage() {
                       onChange={(event) => setEditedBody(event.target.value)}
                     />
                     <span className="or-field-hint">Edits are saved when you approve the draft.</span>
+                  </div>
+                  <div className="or-field">
+                    <label htmlFor="or-reject-reason">Rejection reason <span>Required to reject</span></label>
+                    <select
+                      id="or-reject-reason"
+                      className="form-input"
+                      disabled={actionBusy}
+                      value={rejectReason}
+                      onChange={(event) => setRejectReason(event.target.value as RejectionReason | '')}
+                    >
+                      <option value="">Choose a reason…</option>
+                      {(Object.keys(REJECTION_REASON_LABELS) as RejectionReason[]).map((code) => (
+                        <option key={code} value={code}>{REJECTION_REASON_LABELS[code]}</option>
+                      ))}
+                    </select>
                   </div>
                   <div className="or-field">
                     <label htmlFor="or-notes">Reviewer notes <span>Optional</span></label>

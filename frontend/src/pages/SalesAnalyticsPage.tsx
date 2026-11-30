@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useState } from 'react';
 import { api } from '../services/api';
-import type { ManagerDashboardData } from '../services/api';
+import { REJECTION_REASON_LABELS } from '../services/api';
+import type { ManagerDashboardData, ReviewReport, RejectionReason } from '../services/api';
 import PageHeader from '../components/ui/PageHeader';
 import Panel from '../components/ui/Panel';
 import {
@@ -22,6 +23,7 @@ const metric = (value: number | null, suffix = ''): string =>
 
 export default function SalesAnalyticsPage() {
   const [data, setData] = useState<ManagerDashboardData | null>(null);
+  const [review, setReview] = useState<ReviewReport | null>(null);
   const [loading, setLoading] = useState(true);
   const [loadError, setLoadError] = useState<string | null>(null);
 
@@ -31,6 +33,8 @@ export default function SalesAnalyticsPage() {
       setLoadError(null);
       const result = await api.fetchManagerDashboard();
       setData(result);
+      // Review metrics are secondary: a failure here must not blank the page.
+      api.fetchReviewReport(30).then(setReview).catch(() => setReview(null));
     } catch (error) {
       console.error('Failed to load manager dashboard:', error);
       setLoadError(error instanceof Error ? error.message : 'Could not load analytics right now.');
@@ -176,6 +180,37 @@ export default function SalesAnalyticsPage() {
                     <td>{user.role}</td><td>{user.assignedLeadsCount}</td><td>{user.reviewedMessagesCount}</td><td className="analytics-score">{user.averageScore}</td>
                   </tr>
                 )) : <tr><td colSpan={5} className="analytics-table-empty">No team activity to show yet.</td></tr>}
+              </tbody>
+            </table>
+          </div>
+        </Panel>
+
+        <Panel className="analytics-panel analytics-panel-wide">
+          <div className="analytics-panel-heading">
+            <div><span className="analytics-panel-icon"><ShieldCheck size={16} /></span><div><h2>Review quality</h2><p>How reviewers treat generated drafts, per prompt and model, last {review?.windowDays ?? 30} days</p></div></div>
+          </div>
+          <div className="analytics-table-wrap">
+            <table className="analytics-table">
+              <caption className="sr-only">Draft review outcomes by prompt and model version</caption>
+              <thead>
+                <tr><th>Prompt · model</th><th>Decided</th><th>Approved</th><th>Unedited</th><th>Edited share</th><th>Median review</th><th>Top rejection reason</th></tr>
+              </thead>
+              <tbody>
+                {review && review.groups.length > 0 ? review.groups.map((g) => {
+                  const pct = (v: number | null) => (v === null ? '—' : `${Math.round(v * 100)}%`);
+                  const topReason = (Object.entries(g.rejectionReasons) as [RejectionReason, number][]).sort((a, b) => b[1] - a[1])[0];
+                  return (
+                    <tr key={`${g.promptVersion}|${g.model}|${g.generatedBy}`}>
+                      <td>{g.promptVersion}<br /><small>{g.generatedBy === 'llm' ? g.model : g.generatedBy === 'fallback' ? 'template fallback' : 'drafted before tracking'}</small></td>
+                      <td>{g.decided}</td>
+                      <td>{pct(g.approvalRate)}</td>
+                      <td>{pct(g.approvedUneditedRate)}</td>
+                      <td>{g.medianEditRatio === null ? '—' : `${Math.round(g.medianEditRatio * 100)}% of text`}</td>
+                      <td>{g.medianReviewMs === null ? '—' : `${Math.round(g.medianReviewMs / 1000)} s`}<small>{g.timedReviews < g.decided ? ` (${g.timedReviews} timed)` : ''}</small></td>
+                      <td>{topReason ? `${REJECTION_REASON_LABELS[topReason[0]]} (${topReason[1]})` : '—'}</td>
+                    </tr>
+                  );
+                }) : <tr><td colSpan={7} className="analytics-table-empty">No drafts approved or rejected in this window yet.</td></tr>}
               </tbody>
             </table>
           </div>

@@ -250,8 +250,9 @@ Writing a trace event is best-effort: if it fails, the stage still runs. Model n
 ```mermaid
 stateDiagram-v2
     [*] --> DRAFT: model or template writes draft
+    DRAFT --> SUPERSEDED: a re-run writes a newer draft
     DRAFT --> APPROVED: approve (optionally edit)
-    DRAFT --> REJECTED: reject with reason
+    DRAFT --> REJECTED: reject with a reason code
     APPROVED --> APPROVED: re-approve with edits
     APPROVED --> REJECTED: reject
     APPROVED --> SENT: dispatch, after SMTP accepts
@@ -259,11 +260,14 @@ stateDiagram-v2
 ```
 
 - **Approve** accepts `DRAFT`, `REVIEW` or `APPROVED` messages and refuses anything rejected, sent, or mid-send. It records the reviewer and an audit log, and moves the lead to `OUTREACH_READY`.
-- **Reject** refuses messages that were sent.
+- **Reject** refuses messages that were sent, and requires one of a fixed set of reasons (`FACTUALLY_WRONG`, `UNSUPPORTED_CLAIM`, `WRONG_PERSON_OR_COMPANY`, `TOO_GENERIC`, `TONE_OR_STYLE`, `TOO_LONG`, `BAD_TIMING`, `OTHER`) plus an optional note.
+- **Superseded:** a pipeline re-run retires the lead's earlier unreviewed drafts, so the review queue holds one current draft per lead. Approved drafts are kept.
 - **Dispatch** requires `APPROVED`, the `EMAIL` channel and a lead email address. It first claims the message (sets `sentAt` only if still empty), so two concurrent requests cannot both send. It then sends over SMTP and marks `SENT` only after the server accepts. If sending fails, the claim is released and the message stays `APPROVED`.
 - **LinkedIn** drafts can be reviewed but not dispatched; they are copied out and sent by hand.
 
 The schema also has `REVIEW` and `FAILED` states; the current API does not move messages into them.
+
+**Review data.** Each draft keeps the text the generator produced (`originalSubject`, `originalBody`) beside the final text, with the model, prompt version and `generatedBy` that produced it. Opening a draft starts its review clock; approving or rejecting stops it. On approval the character edit distance and the share of the text changed are stored. `GET /analytics/review` and the *Review quality* panel report, per prompt and model version: approval rate, share approved without edits, median edit size, median and p90 review time, and rejection reasons. These are the inputs to the autonomy gates in [section 14.2](#142-what-autonomous-means-here-and-what-it-does-not) and to preference memory. Drafts created before tracking appear as `untracked`; for them the text before first review stands in for the original.
 
 ---
 

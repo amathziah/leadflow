@@ -208,8 +208,10 @@ The API is mounted under `/api`. `backend/src/http/routes/index.ts` mounts the L
 | `POST` | `/api/leads/:id/outreach` | Generate outreach draft |
 | `POST` | `/api/leads/:id/pipeline` | Enqueue full pipeline job |
 | `GET` | `/api/outreach/pending` | List drafts waiting for human review |
-| `POST` | `/api/outreach/:id/approve` | Save edited draft and approve it |
-| `POST` | `/api/outreach/:id/reject` | Reject draft with reason |
+| `POST` | `/api/outreach/:id/review-start` | Start the draft's review clock (first open only) |
+| `POST` | `/api/outreach/:id/approve` | Save edited draft and approve it; records edit distance against the generated original |
+| `POST` | `/api/outreach/:id/reject` | Reject draft with a `reasonCode` (fixed set) and optional `note` |
+| `GET` | `/api/analytics/review` | Approval rate, unedited-approval rate, edit size, review time and rejection reasons per prompt and model version |
 | `POST` | `/api/outreach/:id/dispatch` | Send an approved email over SMTP |
 | `POST` | `/api/leads/:id/response` | Classify and persist an inbound response; update and rescore lead |
 | `GET` | `/api/analytics/manager` | Manager funnel and outreach analytics |

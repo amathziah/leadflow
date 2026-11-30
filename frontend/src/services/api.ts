@@ -84,6 +84,43 @@ export interface AgentPipelineRunItem {
   processedAt: string | null;
 }
 
+/** Why a reviewer rejected a draft (backend enum RejectionReason). */
+export const REJECTION_REASON_LABELS = {
+  FACTUALLY_WRONG: 'Factually wrong',
+  UNSUPPORTED_CLAIM: 'Claim not supported by evidence',
+  WRONG_PERSON_OR_COMPANY: 'Wrong person or company',
+  TOO_GENERIC: 'Too generic',
+  TONE_OR_STYLE: 'Tone or style',
+  TOO_LONG: 'Too long',
+  BAD_TIMING: 'Bad timing',
+  OTHER: 'Other',
+} as const;
+export type RejectionReason = keyof typeof REJECTION_REASON_LABELS;
+
+export interface ReviewGroupReport {
+  promptVersion: string;
+  model: string;
+  generatedBy: string;
+  decided: number;
+  approved: number;
+  rejected: number;
+  approvalRate: number | null;
+  approvedUneditedRate: number | null;
+  editRate: number | null;
+  medianEditRatio: number | null;
+  medianReviewMs: number | null;
+  p90ReviewMs: number | null;
+  timedReviews: number;
+  rejectionReasons: Partial<Record<RejectionReason, number>>;
+}
+
+export interface ReviewReport {
+  windowDays: number;
+  since: string;
+  totalDecided: number;
+  groups: ReviewGroupReport[];
+}
+
 export interface ConfigStatus {
   database: boolean;
   gemini: {
@@ -356,13 +393,23 @@ export const api = {
     return res.json();
   },
 
-  async rejectOutreach(id: string, reason: string) {
-    const res = await fetch(`${API_BASE}/outreach/${id}/reject`, {
+  async rejectOutreach(id: string, reasonCode: RejectionReason, note?: string) {
+    return request(`/outreach/${id}/reject`, {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ reason }),
+      body: JSON.stringify({ reasonCode, note }),
     });
-    return res.json();
+  },
+
+  /** Starts the review clock the first time a reviewer opens a draft. */
+  async startReview(id: string) {
+    return request(`/outreach/${id}/review-start`, { method: 'POST' });
+  },
+
+  /** Edit rate, review time and rejection reasons per prompt and model version. */
+  async fetchReviewReport(days = 30): Promise<ReviewReport> {
+    const json = await request<{ data: ReviewReport }>(`/analytics/review?days=${days}`);
+    return json.data;
   },
 
   async dispatchOutreach(id: string) {

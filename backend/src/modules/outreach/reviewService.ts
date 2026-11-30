@@ -1,11 +1,55 @@
 import { prisma } from '../../db/prisma.js';
 import { statusAfterPipelineStage } from '../leads/leadStatus.js';
-import { OutreachState } from '@prisma/client';
+import { OutreachState, RejectionReason } from '@prisma/client';
+import { editStats, summarizeReviews } from './reviewMetrics.js';
 import { getOrCreateDefaultContext } from '../workspaces/seedService.js';
 import { emailService } from './emailService.js';
 import logger from '../../shared/logger.js';
 
+/** Review timing for a decision now: null when the draft was never opened in the UI. */
+const decisionTiming = (reviewStartedAt: Date | null) => {
+  const decidedAt = new Date();
+  return {
+    decidedAt,
+    reviewDurationMs: reviewStartedAt ? decidedAt.getTime() - reviewStartedAt.getTime() : null,
+  };
+};
+
 export class ReviewService {
+  /**
+   * Marks the moment a reviewer first opened a draft, which starts its review
+   * clock. Later opens do not reset it. Server time, so clients cannot skew it.
+   */
+  static async startReview(messageId: string) {
+    const { count } = await prisma.outreachMessage.updateMany({
+      where: { id: messageId, reviewStartedAt: null, state: { in: [OutreachState.DRAFT, OutreachState.REVIEW] } },
+      data: { reviewStartedAt: new Date() },
+    });
+    return { started: count === 1 };
+  }
+
+  /**
+   * Edit rate, review time and rejection reasons per prompt and model version,
+   * over drafts decided in the last `days` days (G1).
+   */
+  static async getReviewReport(days = 30) {
+    const since = new Date(Date.now() - days * 24 * 3600 * 1000);
+    const decided = await prisma.outreachMessage.findMany({
+      where: { decidedAt: { gte: since } },
+      select: {
+        state: true,
+        generatedBy: true,
+        model: true,
+        promptVersion: true,
+        edited: true,
+        editRatio: true,
+        reviewDurationMs: true,
+        rejectionReason: true,
+      },
+    });
+    return { windowDays: days, since: since.toISOString(), totalDecided: decided.length, groups: summarizeReviews(decided) };
+  }
+
   /**
    * Submits a DRAFT message for review
    */
@@ -52,15 +96,27 @@ export class ReviewService {
       throw new Error(`Cannot approve a message in '${msg.state}' state.`);
     }
 
+    const finalSubject = editedSubject || msg.subject;
+    const finalBody = editedBody || msg.body;
+    // Drafts created before review tracking have no stored original; the text
+    // as it stood before its first review is the closest record of it.
+    const originalSubject = msg.originalBody === null ? msg.subject : msg.originalSubject;
+    const originalBody = msg.originalBody ?? msg.body;
+    const stats = editStats({ subject: originalSubject, body: originalBody }, { subject: finalSubject, body: finalBody });
+
     const updated = await prisma.outreachMessage.update({
       where: { id: messageId },
       data: {
         state: OutreachState.APPROVED,
         reviewerUserId: effectiveUserId,
         reviewerNotes: reviewerNotes || null,
-        subject: editedSubject || msg.subject,
-        body: editedBody || msg.body,
+        subject: finalSubject,
+        body: finalBody,
         approvedAt: new Date(),
+        originalSubject,
+        originalBody,
+        ...stats,
+        ...decisionTiming(msg.reviewStartedAt),
       },
     });
 
@@ -72,7 +128,7 @@ export class ReviewService {
         action: 'OUTREACH_APPROVED',
         entityType: 'OUTREACH_MESSAGE',
         entityId: messageId,
-        metadata: { leadId: msg.leadId, channel: msg.channel },
+        metadata: { leadId: msg.leadId, channel: msg.channel, edited: stats.edited, editRatio: stats.editRatio },
       },
     });
 
@@ -89,7 +145,12 @@ export class ReviewService {
   /**
    * Rejects an outreach message
    */
-  static async rejectMessage(messageId: string, reason: string, reviewerUserId?: string) {
+  static async rejectMessage(
+    messageId: string,
+    reason: RejectionReason,
+    note?: string,
+    reviewerUserId?: string
+  ) {
     const context = await getOrCreateDefaultContext();
     const effectiveUserId = reviewerUserId || context.userId;
 
@@ -104,11 +165,15 @@ export class ReviewService {
       data: {
         state: OutreachState.REJECTED,
         reviewerUserId: effectiveUserId,
-        reviewerNotes: reason,
+        rejectionReason: reason,
+        reviewerNotes: note || null,
+        originalSubject: msg.originalBody === null ? msg.subject : msg.originalSubject,
+        originalBody: msg.originalBody ?? msg.body,
+        ...decisionTiming(msg.reviewStartedAt),
       },
     });
 
-    logger.info(`🚫 Rejected outreach message ${messageId}: ${reason}`);
+    logger.info(`🚫 Rejected outreach message ${messageId}: ${reason}${note ? ` (${note})` : ''}`);
     return updated;
   }
 

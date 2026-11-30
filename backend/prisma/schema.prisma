@@ -410,6 +410,23 @@ model OutreachMessage {
   reviewerNotes   String?
   approvedAt      DateTime?
   sentAt          DateTime?
+
+  // --- Review data (G1) ---------------------------------------------------
+  // What the generator produced, before any human edit. `subject`/`body`
+  // hold the final text; comparing the two is the edit signal.
+  originalSubject String?
+  originalBody    String?
+  generatedBy     String?          // 'llm' | 'fallback'
+  model           String?          // model alias used, when generatedBy = 'llm'
+  promptVersion   String?          // bump when the drafting prompt changes
+  reviewStartedAt DateTime?        // first time a reviewer opened the draft
+  decidedAt       DateTime?        // approve or reject
+  reviewDurationMs Int?            // decidedAt - reviewStartedAt
+  editDistance    Int?             // character edits from original to final
+  editRatio       Float?           // editDistance / longer text length, 0..1
+  edited          Boolean?
+  rejectionReason RejectionReason?
+
   createdAt       DateTime        @default(now())
   updatedAt       DateTime        @updatedAt
 
@@ -420,7 +437,21 @@ model OutreachMessage {
 
   @@index([leadId])
   @@index([state])
+  @@index([decidedAt])
   @@map("outreach_messages")
+}
+
+/// Why a reviewer rejected a draft. A fixed set, so reasons can be counted
+/// per prompt and model version; details go in reviewerNotes.
+enum RejectionReason {
+  FACTUALLY_WRONG          // states something untrue about the company or person
+  UNSUPPORTED_CLAIM        // may be true, but nothing in the evidence supports it
+  WRONG_PERSON_OR_COMPANY  // addressed to or about the wrong contact or account
+  TOO_GENERIC              // could have been sent to anyone
+  TONE_OR_STYLE            // wording, voice or formatting
+  TOO_LONG
+  BAD_TIMING               // right message, wrong moment
+  OTHER
 }
 
 model InboundResponse {

@@ -319,6 +319,11 @@ export class QueueService {
             usedSignals: result.usedSignals,
             citationCoverage: result.citationCoverage,
             uncitedClaims: result.claims.filter((c) => c.uncited).map((c) => c.text),
+            claimVerdicts: result.verification.summary,
+            ...(result.verification.error ? { verifierError: result.verification.error } : {}),
+            flaggedClaims: result.verification.checks
+              .filter((c) => c.verdict === 'UNSUPPORTED' || c.verdict === 'CONTRADICTED')
+              .map((c) => ({ text: c.text, verdict: c.verdict, reason: c.reason })),
           })
         );
 

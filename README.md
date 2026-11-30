@@ -293,6 +293,15 @@ npm run evals
 
 Tier 1 exercises deterministic ICP qualification as a pure function and requires no database, network, or model key. It runs a frozen 20-case baseline (5 adversarial) and a 69-case extended suite (22 adversarial), and fails if any of them drops below F1 1.0. Tier 2 evaluates generated outreach and requires a database with signal-bearing leads plus a Gemini key; without them it does not re-measure, and the report carries the last real measurement forward with its date. The latest checked-in run is summarized in [`backend/evals/REPORT.md`](backend/evals/REPORT.md): all 89 qualification cases pass, and Tier 2 measured 5 Gemini drafts with 0% fallback, 100% signal grounding and 0% filler. The authored qualification cases are regression coverage, not a measure of production-wide classification quality. Outreach grounding checks lexical overlap with evidence and does not prove that the source claims are true.
 
+The claim verifier has its own evaluation, which needs a Gemini key but no database:
+
+```bash
+cd backend
+npm run evals:verifier
+```
+
+It checks 200 labelled claim–source pairs and writes [`backend/evals/VERIFIER-REPORT.md`](backend/evals/VERIFIER-REPORT.md). Targets are at least 90% agreement with the labels and at most 2% of unsupported or contradicted claims passed as supported. Two runs gave 96.5% and 95.5% agreement, with none passed as supported. The labels are the author's own, so treat the figure as a regression guard until an independent labeller confirms it.
+
 Stress-test the job queue against a disposable PostgreSQL database (its name must contain `test`):
 
 ```bash

@@ -156,6 +156,19 @@ export interface DraftSentence {
   uncited: boolean;
 }
 
+export type ClaimVerdict = 'SUPPORTED' | 'UNSUPPORTED' | 'CONTRADICTED' | 'UNCHECKED';
+
+/** The claim verifier's verdict on one claim sentence. `index` is its position in `claims`. */
+export interface ClaimCheck {
+  index: number;
+  text: string;
+  factIds: string[];
+  verdict: ClaimVerdict;
+  decidedBy: 'model' | 'rule' | 'none';
+  reason: string;
+  basis: 'verified' | 'record' | 'unverified' | null;
+}
+
 export interface OutreachMessageItem {
   id: string;
   channel: 'EMAIL' | 'LINKEDIN';
@@ -168,6 +181,9 @@ export interface OutreachMessageItem {
   /** The generated email as sentences with cited fact ids. */
   claims?: DraftSentence[] | null;
   citationCoverage?: number | null;
+  /** Verifier verdicts for each claim of the generated draft. */
+  claimChecks?: ClaimCheck[] | null;
+  unsupportedClaims?: number | null;
   createdAt?: string;
   approvedAt?: string | null;
   sentAt?: string | null;

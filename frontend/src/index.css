@@ -2866,3 +2866,12 @@ input, textarea, select, .form-input, .form-textarea, .form-select { font-size: 
 .or-fact-chip.is-evidence { color: var(--success); background: color-mix(in srgb, var(--success) 16%, transparent); }
 .or-fact-chip.is-inference, .or-fact-chip.is-unverified_signal { font-style: italic; }
 .or-fact-chip.is-missing { color: var(--danger); background: color-mix(in srgb, var(--danger) 14%, transparent); }
+
+/* Claim verifier verdicts (G3, piece 5). */
+.or-verify-summary { margin: 4px 0 0; font-size: 12px; color: var(--success); }
+.or-verify-summary.is-flagged { color: var(--danger); }
+.or-verdict { margin: 0 0 6px !important; font-size: 12px !important; color: var(--text-secondary); }
+.or-verdict strong { font-weight: 600; }
+.or-verdict.is-supported strong { color: var(--success); }
+.or-verdict.is-unsupported strong, .or-verdict.is-contradicted strong { color: var(--danger); }
+.or-verdict.is-unchecked strong { color: var(--warning); }

@@ -1,6 +1,6 @@
 import { useState, useEffect } from 'react';
 import { api, REJECTION_REASON_LABELS } from '../services/api';
-import type { OutreachMessageItem, ConfigStatus, RejectionReason } from '../services/api';
+import type { OutreachMessageItem, ConfigStatus, RejectionReason, ClaimVerdict } from '../services/api';
 import PageHeader from '../components/ui/PageHeader';
 import {
   ShieldAlert,
@@ -21,6 +21,13 @@ import {
 } from 'lucide-react';
 
 type Status = { kind: 'info' | 'success' | 'error'; text: string } | null;
+
+const VERDICT_LABELS: Record<ClaimVerdict, string> = {
+  SUPPORTED: 'Supported',
+  UNSUPPORTED: 'Not supported by its sources',
+  CONTRADICTED: 'Contradicted by its sources',
+  UNCHECKED: 'Not checked',
+};
 
 /** RFC-4180 quoting so exported copy survives commas, quotes and newlines. */
 const csvCell = (value: unknown): string => {
@@ -342,12 +349,34 @@ export default function OutreachReviewPage() {
                           {selectedMessage.citationCoverage != null && ` · ${Math.round(selectedMessage.citationCoverage * 100)}% of claims cite a source`}.
                           {' '}This describes the generated draft, before your edits.
                         </p>
+                        {Array.isArray(selectedMessage.claimChecks) && selectedMessage.claimChecks.length > 0 && (() => {
+                          const checks = selectedMessage.claimChecks!;
+                          const flagged = checks.filter((c) => c.verdict === 'UNSUPPORTED' || c.verdict === 'CONTRADICTED').length;
+                          const unchecked = checks.filter((c) => c.verdict === 'UNCHECKED').length;
+                          return (
+                            <p className={`or-verify-summary ${flagged > 0 ? 'is-flagged' : ''}`}>
+                              Fact-check: {checks.length - flagged - unchecked} of {checks.length} supported by their sources
+                              {flagged > 0 && ` · ${flagged} need${flagged === 1 ? 's' : ''} attention`}
+                              {unchecked > 0 && ` · ${unchecked} not checked`}
+                            </p>
+                          );
+                        })()}
                       </div>
                     </div>
                     <ul className="or-claim-list">
-                      {selectedMessage.claims.filter((c) => c.kind === 'claim').map((claim, index) => (
-                        <li key={`${claim.start}-${index}`} className={claim.uncited ? 'is-uncited' : ''}>
+                      {selectedMessage.claims.map((claim, position) => ({ claim, position })).filter(({ claim }) => claim.kind === 'claim').map(({ claim, position }) => {
+                        const check = selectedMessage.claimChecks?.find((c) => c.index === position);
+                        const flagged = check?.verdict === 'UNSUPPORTED' || check?.verdict === 'CONTRADICTED';
+                        return (
+                        <li key={`${claim.start}-${position}`} className={claim.uncited || flagged ? 'is-uncited' : ''}>
                           <p>{claim.text}</p>
+                          {check && !claim.uncited && (
+                            <p className={`or-verdict is-${check.verdict.toLowerCase()}`}>
+                              <strong>{VERDICT_LABELS[check.verdict]}</strong>
+                              {check.verdict === 'SUPPORTED' && check.basis === 'unverified' && ' (by an unverified source)'}
+                              {check.reason && <span> · {check.reason}</span>}
+                            </p>
+                          )}
                           <div className="or-claim-sources">
                             {claim.uncited && <span className="or-fact-chip is-missing">No source cited: check before approving</span>}
                             {claim.factIds.map((id) => {
@@ -365,7 +394,8 @@ export default function OutreachReviewPage() {
                             })}
                           </div>
                         </li>
-                      ))}
+                        );
+                      })}
                     </ul>
                   </section>
                 )}

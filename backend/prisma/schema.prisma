@@ -451,6 +451,15 @@ model OutreachMessage {
   claims           Json?
   citationCoverage Float?          // cited claim sentences / claim sentences
 
+  // --- Claim verification (G3, piece 5) -----------------------------------
+  // One verdict per claim sentence of the generated draft: SUPPORTED,
+  // UNSUPPORTED, CONTRADICTED or UNCHECKED, judged against the text of the
+  // facts it cites. Like `claims`, describes the generated draft.
+  claimChecks       Json?
+  unsupportedClaims Int?           // UNSUPPORTED + CONTRADICTED
+  verifiedAt        DateTime?
+  verifierVersion   String?
+
   createdAt       DateTime        @default(now())
   updatedAt       DateTime        @updatedAt
 

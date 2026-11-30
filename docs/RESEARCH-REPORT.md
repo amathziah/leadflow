@@ -165,6 +165,16 @@ The next phase builds the foundations that every later capability needs: claims 
 | G7 | **Meter cost**: tokens and paid API calls per stage, per lead and per campaign | A4 | Cost per lead visible; a budget cap stops a run |
 | G8 | **Stronger evaluation**: Tier 2 on ≥ 50 drafts from a fixed, labelled company set (no demo or test data); 95% confidence intervals on every rate; a 300-reply labelled set for reply triage | §8 | Every reported rate has its interval and sample size; missed opt-outs = 0 on the reply set |
 
+### 7.3 Progress so far
+
+Built on the `phase-2-research` branch since this report was written. Details are in [ARCHITECTURE.md §5–6](../ARCHITECTURE.md).
+
+| Goal | Status | Measured |
+| :-: | :--- | :--- |
+| G1 | Done: original text, edit distance, review time and rejection reasons are stored per prompt and model version, and reported in the analytics screen | Too few real reviews yet to report rates |
+| G2 | Partly done: company web pages are fetched, chunked and searchable; signals must quote a stored page, and code checks the quote is verbatim. Not built: news search beyond the company's own site, and vector search | On stripe.com, 5 of 5 signals evidenced; store-wide 12% of signals evidenced against the 80% target, because older signals and companies without fetchable sites remain unverified |
+| G3 | Done: every draft sentence cites the facts it rests on, a separate verifier judges each claim against those facts, and the review screen shows each verdict, reason and source | 200 labelled pairs, two runs: 96.5% and 95.5% agreement, 0 of 118 unsupported or contradicted claims passed as supported ([VERIFIER-REPORT.md](../backend/evals/VERIFIER-REPORT.md)). Author-labelled; an independent labeller is still needed |
+
 **Out of scope for this phase:** any autonomy above "a person approves each send". Autonomous sending is planned for later phases and depends on G1–G8 existing and being measured ([ARCHITECTURE.md §14.2](../ARCHITECTURE.md#142-what-autonomous-means-here-and-what-it-does-not)).
 
 ---

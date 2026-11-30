@@ -3,6 +3,8 @@ import { createLlmClient, MODELS } from '../research/llmClient.js';
 import { prisma } from '../../db/prisma.js';
 import { FALLBACK_TEMPLATE_VERSION, OUTREACH_PROMPT_VERSION } from './reviewMetrics.js';
 import { assembleDraft, buildDraftPrompt, buildFacts, citationCoverage, fallbackDraft, type AssembledDraft, type DraftSentence } from './draftClaims.js';
+import { verifyDraft, type DraftVerification } from './claimVerifierService.js';
+import { VERIFIER_VERSION } from './claimVerifier.js';
 import { statusAfterPipelineStage } from '../leads/leadStatus.js';
 import logger from '../../shared/logger.js';
 import { OutreachChannel, OutreachState } from '@prisma/client';
@@ -33,6 +35,8 @@ export interface GeneratedOutreach {
   claims: DraftSentence[];
   /** Cited claim sentences / claim sentences; null if the draft makes no claims. */
   citationCoverage: number | null;
+  /** Verdict per claim sentence, from the claim verifier. */
+  verification: DraftVerification;
 }
 
 export class PersonalizationService {
@@ -121,6 +125,8 @@ export class PersonalizationService {
     }
     const { subject, body } = draft;
     const coverage = citationCoverage(draft.sentences);
+    // A second, separate model call judges each claim against its sources.
+    const verification = await verifyDraft(draft.sentences, facts);
     const explanation = usedSignals.length > 0
       ? `Outreach based on ${usedSignals.length} detected signals (check before sending): ${topSignals.map((s) => s.headline).join('; ')}`
       : `Outreach generated from company profile for ${company.name}`;
@@ -128,7 +134,7 @@ export class PersonalizationService {
     if (options.dryRun) {
       return {
         messageId: null, channel, subject, body, state: OutreachState.DRAFT, usedSignals, explanation,
-        generatedBy, fallbackReason, claims: draft.sentences, citationCoverage: coverage,
+        generatedBy, fallbackReason, claims: draft.sentences, citationCoverage: coverage, verification,
       };
     }
 
@@ -156,6 +162,10 @@ export class PersonalizationService {
           facts: facts as any,
           claims: draft.sentences as any,
           citationCoverage: coverage,
+          claimChecks: verification.checks as any,
+          unsupportedClaims: verification.summary.unsupported + verification.summary.contradicted,
+          verifiedAt: verification.summary.claims > verification.summary.unchecked ? new Date() : null,
+          verifierVersion: VERIFIER_VERSION,
           generatedBy,
           model: generatedBy === 'llm' ? MODELS.fast : null,
           promptVersion: generatedBy === 'llm' ? OUTREACH_PROMPT_VERSION : FALLBACK_TEMPLATE_VERSION,
@@ -204,6 +214,7 @@ export class PersonalizationService {
       fallbackReason,
       claims: draft.sentences,
       citationCoverage: coverage,
+      verification,
     };
   }
 }

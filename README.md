@@ -268,6 +268,8 @@ Backend configuration is parsed in `backend/src/config/env.ts`; the documented t
 | `SMTP_HOST`, `SMTP_PORT`, `SMTP_SECURE`, `SMTP_USER`, `SMTP_PASSWORD`, `SMTP_FROM` | Optional email delivery configuration |
 | `SUPABASE_URL`, `SUPABASE_ANON_KEY`, `SUPABASE_SERVICE_ROLE_KEY`, bucket settings | Optional screenshot/log storage |
 | `BROWSER_MODE`, `CHROME_CDP_PORT`, `BROWSER_HEADLESS` | Browser helper configuration (headless by default) |
+| `WORKER_CONCURRENCY` | Jobs each API instance runs at once (default `1`) |
+| `QUEUE_LEASE_MS` | Lease on a running job (default `60000`); a crashed instance's jobs return to the queue within this time |
 
 To enable real email sending, configure all required SMTP values and verify with `POST /api/config/smtp/verify`. Without SMTP, manual copy/export remains available and dispatch fails closed. Check `GET /api/config/status` for non-secret integration status.
 
@@ -280,14 +282,24 @@ cd backend
 npm run evals
 ```
 
-Tier 1 exercises deterministic ICP qualification as a pure function and requires no database, network, or model key. Tier 2 evaluates generated outreach and requires a database with signal-bearing leads plus a Gemini key; unavailable prerequisites are reported as skipped. The latest checked-in run is summarized in [`backend/evals/REPORT.md`](backend/evals/REPORT.md). Its 20 authored qualification cases are regression coverage, not a measure of production-wide classification quality. Outreach grounding checks lexical overlap with evidence and does not prove that the source claims are true.
+Tier 1 exercises deterministic ICP qualification as a pure function and requires no database, network, or model key. It runs a frozen 20-case baseline (5 adversarial) and a 69-case extended suite (22 adversarial), and fails if any of them drops below F1 1.0. Tier 2 evaluates generated outreach and requires a database with signal-bearing leads plus a Gemini key; without them it does not re-measure, and the report carries the last real measurement forward with its date. The latest checked-in run is summarized in [`backend/evals/REPORT.md`](backend/evals/REPORT.md): all 89 qualification cases pass, and Tier 2 measured 5 Gemini drafts with 0% fallback, 100% signal grounding and 0% filler. The authored qualification cases are regression coverage, not a measure of production-wide classification quality. Outreach grounding checks lexical overlap with evidence and does not prove that the source claims are true.
+
+Stress-test the job queue against a disposable PostgreSQL database (its name must contain `test`):
+
+```bash
+cd backend
+DATABASE_URL=postgresql://<user>@localhost:5432/leadflow_queue_test npx prisma db push
+DATABASE_URL=postgresql://<user>@localhost:5432/leadflow_queue_test npm run test:queue
+```
+
+It runs real worker processes: a single-worker baseline, 4 processes × 4 slots with one joining mid-run, and the same with injected failures and one worker killed with `SIGKILL`. It fails if any job runs twice (other than after a kill), runs in two places at once, or never completes. CI runs it on every push.
 
 For more on a past silent model outage and the provenance/evaluation fixes, see [`docs/POSTMORTEM-silent-model-outage.md`](docs/POSTMORTEM-silent-model-outage.md).
 
 ## Current boundaries
 
 - There is no login or API authentication. Do not expose this development application publicly without adding access control and tenant scoping.
-- The queue worker runs inside the API process. It is suitable for a single-node setup, not horizontally scaled worker deployment.
+- Each API process runs its own queue worker. Several processes can share one database, but there is no separate worker tier or autoscaling, and a retried pipeline restarts from its first stage rather than resuming.
 - Signal detection and the company research lookup are model-assisted; the system does not subscribe to a guaranteed live news feed or independently verify every source.
 - LinkedIn automation is not implemented. LinkedIn-channel drafts can be handled manually; automated dispatch supports email over SMTP only.
 - Browser automation helpers and legacy workflow/chat schema are present, but are not the primary lead-processing path described above.

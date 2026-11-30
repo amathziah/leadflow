@@ -1,6 +1,6 @@
 # LeadFlow — Evaluation Report
 
-Generated: 2026-11-30T10:28:54.826Z
+Generated: 2026-11-30T10:42:30.578Z
 
 Every number below is computed at run time by `npm run evals`. Metrics that
 could not be measured are reported as `n/a` or `skipped`, never estimated.
@@ -24,9 +24,9 @@ Pure function, no database, no network, no API key. Runs in CI on every push.
 | F1 | 1.000 | 1.000 | 1.000 |
 | True / false positives | 9 / 0 | 37 / 0 | 46 / 0 |
 | True / false negatives | 11 / 0 | 32 / 0 | 43 / 0 |
-| Latency p50 | 0.0304ms | 0.0125ms | 0.0094ms |
-| Latency p90 | 0.1032ms | 0.0230ms | 0.0147ms |
-| Latency p99 | 0.2663ms | 0.3888ms | 0.0249ms |
+| Latency p50 | 0.0260ms | 0.0135ms | 0.0090ms |
+| Latency p90 | 0.1037ms | 0.0220ms | 0.0159ms |
+| Latency p99 | 0.2807ms | 0.0437ms | 0.4835ms |
 
 Latency is one cold, single-threaded pass per case, so p99 is close to the
 slowest call and varies by machine and by run.
@@ -37,17 +37,15 @@ _No failing cases._
 
 Requires a database with signal-bearing leads and a real `GEMINI_API_KEY`.
 
-> **Carried forward.** Not re-measured in this run: GEMINI_API_KEY is not configured; outreach generation cannot run. The figures below are from the last run that had a database and API key (2026-10-30T17:19:40.671Z).
-
-_Measured: 2026-10-30T17:19:40.671Z_
+_Measured: 2026-11-30T10:42:30.578Z_
 
 | Metric | Value |
 | :--- | :--- |
-| Drafts produced | 4 |
+| Drafts produced | 5 |
 | Fell back to deterministic template | 0.0% |
 | Hard failures | 0.0% |
 
-Quality metrics below cover genuine model output only (n=4).
+Quality metrics below cover genuine model output only (n=5).
 Scoring the fallback template would measure a hand-written string rather
 than the system generating anything.
 
@@ -56,7 +54,8 @@ than the system generating anything.
 | Signal grounding rate | 100.0% |
 | Fluff rate | 0.0% |
 | Placeholder leak rate | 0.0% |
-| Mean word count | 91.3 |
+| Mean word count | 96.8 |
+
 
 ## Methodology and limitations
 

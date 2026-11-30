@@ -1,6 +1,6 @@
 # LeadFlow AI — Agentic Architecture
 
-**Version:** 2.1 · **Updated:** 30 November 2026 · **Applies to:** `main` plus the November 2026 audit fixes (scoring formula `v2.0.0`)
+**Version:** 2.2 · **Updated:** 30 November 2026 · **Applies to:** `main`, including the November 2026 audit fixes (scoring formula `v2.0.0`), the extended qualification suite, and the leased multi-worker queue
 
 This document describes how LeadFlow is built today. Where the code and an earlier design differ, this document follows the code. Limits are stated next to the feature they affect, and collected again in [section 11](#11-boundaries-and-known-limits). [Section 12](#12-lessons-and-audit-history) records what went wrong and what changed; [section 13](#13-open-questions-and-next-steps) sets out what comes next and how it would be measured; [section 14](#14-target-architecture-proposed) is the proposed target architecture (not yet built).
 

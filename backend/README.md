@@ -95,7 +95,7 @@ The model assists with flexible text and research tasks. Qualification and scori
 - **`executeJobLogic(job)`** dispatches a job to its service. For `PROCESS_LEAD_PIPELINE`, the order is qualification → enrichment → signals → scoring → research → outreach. A disqualified lead stops after qualification.
 - **`getQueueMetrics()`** returns queue and worker statistics.
 
-Each pipeline stage writes best-effort trace events to lead memory. The queue is stored in PostgreSQL, but the worker itself runs inside the API process; this is a single-node design.
+Each pipeline stage writes best-effort trace events to lead memory. The queue is stored in PostgreSQL and each API process runs a worker; several processes can share one database.
 
 ### Review, email, and replies
 
@@ -141,6 +141,6 @@ The Tier 1 qualification evaluation needs no database, network, or model key. Ti
 ## Important boundaries to remember
 
 - The API currently has no authentication or authorization middleware; schema organization fields do not by themselves provide tenant isolation.
-- The queue worker runs inside the API process and is intended for a single-node setup.
+- Each API process runs its own queue worker; there is no separate worker tier, and a retried pipeline restarts from its first stage.
 - AI provenance says whether an output used a model or a fallback; it does not prove that research claims are true.
 - Reply classification uses keyword rules. SMTP acceptance confirms server handoff, not final inbox delivery.

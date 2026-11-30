@@ -8,7 +8,9 @@ import { QualificationService } from '../leads/qualificationService.js';
 import { ScoringService } from '../leads/scoringService.js';
 import { ResearchAgentService } from '../research/researchAgentService.js';
 import { PersonalizationService } from '../outreach/personalizationService.js';
+import { env } from '../../config/env.js';
 import logger from '../../shared/logger.js';
+import { QueueWorker, type ClaimedJob, type JobOutcome } from './queueWorker.js';
 
 export interface EnqueueJobOptions {
   queueName?: string;
@@ -29,9 +31,8 @@ export interface PipelineProgressEvent {
 }
 
 export class QueueService {
-  private static isWorkerRunning = false;
-  private static workerInterval: NodeJS.Timeout | null = null;
-  private static isProcessing = false;
+  /** This process's worker. Other API instances run their own against the same table. */
+  private static worker: QueueWorker | null = null;
 
   // Real-time telemetry counters
   public static metrics = {
@@ -142,7 +143,7 @@ export class QueueService {
         },
       });
       logger.info(`🔁 Re-queued ${existing.status} job ${existing.id} (key ${idempotencyKey.slice(0, 10)}...)`);
-      this.startWorker();
+      this.wakeWorker();
       return rearmed;
     }
 
@@ -171,162 +172,69 @@ export class QueueService {
 
     logger.info(`📥 Enqueued job ${job.id} [${job.jobType}] (Idempotency: ${idempotencyKey.slice(0, 10)}...)`);
 
-    // Ensure worker loop is running
-    this.startWorker();
+    // Ensure the worker is running and looks at the queue now.
+    this.wakeWorker();
 
     return job;
   }
 
   /**
-   * Starts background worker loop to process jobs
+   * Starts this process's queue worker. Safe to run in several API instances
+   * at once: see `QueueWorker` for how claims, leases and recovery work.
    */
   static startWorker() {
-    if (this.isWorkerRunning) return;
-    this.isWorkerRunning = true;
-
-    logger.info('⚙️ Queue Worker started (polling queue every 1500ms with DLQ and backoff)...');
-    this.recoverOrphanedJobs().catch((err) => {
-      logger.error('Could not recover orphaned jobs:', err);
+    if (this.worker?.isRunning) return;
+    this.worker = new QueueWorker({
+      handler: (job) => this.executeJobLogic(job),
+      concurrency: env.WORKER_CONCURRENCY,
+      leaseMs: env.QUEUE_LEASE_MS,
+      onOutcome: (outcome) => this.recordOutcome(outcome),
     });
-
-    this.workerInterval = setInterval(() => {
-      // A pipeline run takes far longer than the poll interval. Without this
-      // guard every tick would start another job alongside the running one.
-      if (this.isProcessing) return;
-      this.isProcessing = true;
-      this.processNextJob()
-        .catch((err) => {
-          logger.error('Error during queue processing loop:', err);
-        })
-        .finally(() => {
-          this.isProcessing = false;
-        });
-    }, 1500);
+    this.worker.start();
   }
 
-  /**
-   * The worker runs in the API process and handles one job at a time, so any
-   * job still ACTIVE when the worker starts was abandoned by a crash or restart.
-   * Put it back in the queue; its attempt counter already records the try.
-   */
-  private static async recoverOrphanedJobs() {
-    const { count } = await prisma.jobQueueItem.updateMany({
-      where: { status: JobStatus.ACTIVE },
-      data: {
-        status: JobStatus.WAITING,
-        scheduledAt: new Date(),
-        lastError: 'Worker restarted while this job was running; re-queued.',
-      },
-    });
-    if (count > 0) logger.warn(`♻️ Re-queued ${count} job(s) left ACTIVE by a previous worker.`);
+  /** Stops claiming and hands any running jobs back to the queue. */
+  static async stopWorker() {
+    await this.worker?.stop();
+    this.worker = null;
   }
 
-  static stopWorker() {
-    if (this.workerInterval) {
-      clearInterval(this.workerInterval);
-      this.workerInterval = null;
-    }
-    this.isWorkerRunning = false;
-    logger.info('⏹️ Queue Worker stopped.');
+  /** Enqueueing should not wait up to a full poll interval to start work. */
+  private static wakeWorker() {
+    if (this.worker?.isRunning) this.worker.poke();
+    else this.startWorker();
   }
 
-  /**
-   * Processes the next waiting job in the queue
-   */
-  static async processNextJob() {
-    const job = await prisma.jobQueueItem.findFirst({
-      where: {
-        status: JobStatus.WAITING,
-        scheduledAt: { lte: new Date() },
-      },
-      orderBy: { createdAt: 'asc' },
-    });
-
-    if (!job) return;
-
-    // Claim atomically: only succeeds if the job is still WAITING, so a job
-    // can never be picked up twice.
-    const claim = await prisma.jobQueueItem.updateMany({
-      where: { id: job.id, status: JobStatus.WAITING },
-      data: {
-        status: JobStatus.ACTIVE,
-        attempts: { increment: 1 },
-      },
-    });
-    if (claim.count === 0) return;
-
-    const startTime = Date.now();
-
-    try {
-      logger.info(`▶️ [Worker] Executing Job ${job.id} (${job.jobType}, attempt ${job.attempts + 1}/${job.maxAttempts})`);
-
-      await this.executeJobLogic(job);
-
-      const duration = Date.now() - startTime;
-      this.metrics.leadsProcessed++;
-      this.metrics.totalLatencyMs += duration;
-
-      await prisma.jobQueueItem.update({
-        where: { id: job.id },
-        data: {
-          status: JobStatus.COMPLETED,
-          processedAt: new Date(),
-        },
-      });
-
-      logger.info(`✅ [Worker] Job ${job.id} completed successfully in ${duration}ms.`);
-    } catch (err: any) {
-      const duration = Date.now() - startTime;
-      const currentAttempts = job.attempts + 1;
-      const errorMsg = err.message || String(err);
-
-      logger.error(`❌ [Worker] Job ${job.id} failed on attempt ${currentAttempts}: ${errorMsg}`);
-
-      if (currentAttempts < job.maxAttempts) {
-        // Exponential backoff: Delay = 1000 * 2^attempts + jitter
+  private static recordOutcome(outcome: JobOutcome) {
+    switch (outcome.type) {
+      case 'completed':
+        this.metrics.leadsProcessed++;
+        this.metrics.totalLatencyMs += outcome.durationMs;
+        break;
+      case 'retry':
         this.metrics.retries++;
-        const backoffMs = Math.min(30000, 1500 * Math.pow(2, currentAttempts) + Math.random() * 500);
-        const nextSchedule = new Date(Date.now() + backoffMs);
-
-        await prisma.jobQueueItem.update({
-          where: { id: job.id },
-          data: {
-            status: JobStatus.WAITING,
-            scheduledAt: nextSchedule,
-            lastError: `Attempt ${currentAttempts} failed: ${errorMsg}`,
-          },
-        });
-        logger.info(`🔁 Scheduled retry for Job ${job.id} in ${Math.round(backoffMs / 1000)}s.`);
-      } else {
-        // Move to Dead-Letter Queue (DLQ)
+        break;
+      case 'dead-letter':
         this.metrics.failures++;
         this.metrics.deadLetterQueueCount++;
-
-        await prisma.jobQueueItem.update({
-          where: { id: job.id },
-          data: {
-            status: JobStatus.DLQ,
-            lastError: `DEAD-LETTER QUEUE: Exhausted ${job.maxAttempts} attempts. Error: ${errorMsg}`,
-            processedAt: new Date(),
-          },
-        });
-
-        logger.error(`💀 [DLQ] Job ${job.id} moved to Dead-Letter Queue. Stack: ${err.stack}`);
-      }
+        break;
+      case 'lease-lost':
+        break;
     }
   }
 
   /**
    * Dispatches job execution to corresponding domain services
    */
-  private static async executeJobLogic(job: any) {
+  private static async executeJobLogic(job: ClaimedJob) {
     const payload = job.payload as Record<string, any>;
 
     switch (job.jobType) {
       case 'PROCESS_LEAD_PIPELINE': {
         const leadId = payload.leadId;
         const companyId = payload.companyId;
-        const runId = `${job.id}:${job.attempts + 1}`;
+        // `attempts` already counts the attempt now running.
+        const runId = `${job.id}:${job.attempts}`;
 
         // Stage 1: Deterministic Qualification Check
         const qual = await this.runTracedStage(leadId, companyId, runId, 'ICP qualification',

@@ -13,6 +13,7 @@
     "prisma:studio": "prisma studio",
     "evals": "tsx evals/run.ts",
     "test": "tsx evals/run.ts",
+    "test:queue": "tsx tests/queue/queueStress.ts",
     "typecheck": "tsc --noEmit",
     "smoke": "tsx scripts/testPipeline.ts"
   },

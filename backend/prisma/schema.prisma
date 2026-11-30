@@ -479,6 +479,11 @@ model JobQueueItem {
   idempotencyKey String?   @unique
   scheduledAt    DateTime  @default(now())
   processedAt    DateTime?
+  // Lease held by the worker running this job. A worker renews it while the
+  // job runs; once it lapses, any worker may re-queue the job. Only the lease
+  // holder may record the outcome.
+  lockedBy       String?
+  lockedUntil    DateTime?
   createdAt      DateTime  @default(now())
   updatedAt      DateTime  @updatedAt
 
@@ -487,6 +492,10 @@ model JobQueueItem {
   @@index([orgId])
   @@index([status])
   @@index([queueName])
+  // Serves the claim query: WAITING jobs that are due, oldest first.
+  @@index([status, scheduledAt, createdAt])
+  // Serves lease recovery: ACTIVE jobs whose lease has lapsed.
+  @@index([status, lockedUntil])
   @@map("job_queue_items")
 }
 

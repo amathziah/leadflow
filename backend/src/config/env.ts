@@ -36,6 +36,13 @@ const envSchema = z.object({
   SMTP_USER: z.string().optional(),
   SMTP_PASSWORD: z.string().optional(),
   SMTP_FROM: z.string().optional(),
+
+  // Job queue. Each API instance runs one worker; WORKER_CONCURRENCY jobs run
+  // at once per instance. A job's lease is renewed every third of
+  // QUEUE_LEASE_MS while it runs, so a crashed instance's jobs return to the
+  // queue within one lease period.
+  WORKER_CONCURRENCY: z.string().transform((val) => parseInt(val, 10)).default('1'),
+  QUEUE_LEASE_MS: z.string().transform((val) => parseInt(val, 10)).default('60000'),
 });
 
 const parseEnv = () => {

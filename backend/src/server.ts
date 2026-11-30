@@ -87,7 +87,7 @@ process.on('unhandledRejection', (reason) => {
 const gracefulShutdown = async (exitCode = 0) => {
   logger.info('🔌 Initiating graceful shutdown...');
   const { QueueService } = await import('./modules/jobs/queueService.js');
-  QueueService.stopWorker();
+  await QueueService.stopWorker();
   if (server) server.close(() => logger.info('HTTP server closed.'));
   await disconnectDatabase();
   logger.info('Shutdown complete.');

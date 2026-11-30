@@ -59,6 +59,14 @@ export interface QueueWorkerOptions {
   onOutcome?: (outcome: JobOutcome) => void;
 }
 
+/**
+ * The current time in UTC, as SQL. Prisma stores DateTime columns as UTC in
+ * `timestamp without time zone`; plain `now()` is converted to the session's
+ * time zone instead. Mixing the two once made every job wait hours on servers
+ * west of UTC and skipped retry backoff east of it. Use this, never `now()`.
+ */
+const UTC_NOW = Prisma.raw(`(now() AT TIME ZONE 'UTC')`);
+
 const backoffMs = (attempt: number) => Math.min(30000, 1500 * Math.pow(2, attempt) + Math.random() * 500);
 
 export class QueueWorker {
@@ -179,11 +187,12 @@ export class QueueWorker {
       SET status = 'ACTIVE'::"JobStatus",
           attempts = attempts + 1,
           "lockedBy" = ${this.id},
-          "lockedUntil" = now() + (${this.leaseMs}::int * interval '1 millisecond'),
-          "updatedAt" = now()
+          "lockedUntil" = ${UTC_NOW} + (${this.leaseMs}::int * interval '1 millisecond'),
+          "startedAt" = ${UTC_NOW},
+          "updatedAt" = ${UTC_NOW}
       WHERE id = (
         SELECT id FROM job_queue_items
-        WHERE status = 'WAITING'::"JobStatus" AND "scheduledAt" <= now() ${queueFilter}
+        WHERE status = 'WAITING'::"JobStatus" AND "scheduledAt" <= ${UTC_NOW} ${queueFilter}
         ORDER BY "scheduledAt", "createdAt"
         LIMIT 1
         FOR UPDATE SKIP LOCKED
@@ -283,7 +292,7 @@ export class QueueWorker {
   private async renewLease(job: ClaimedJob) {
     const renewed = await prisma.$executeRaw`
       UPDATE job_queue_items
-      SET "lockedUntil" = now() + (${this.leaseMs}::int * interval '1 millisecond')
+      SET "lockedUntil" = ${UTC_NOW} + (${this.leaseMs}::int * interval '1 millisecond')
       WHERE id = ${job.id} AND "lockedBy" = ${this.id} AND status = 'ACTIVE'::"JobStatus"`;
     if (renewed === 0) {
       logger.warn(`⚠️ [${this.id}] Lease on job ${job.id} was taken over; it will not be renewed again.`);
@@ -303,7 +312,7 @@ export class QueueWorker {
     const rows = await prisma.$queryRaw<Array<{ status: JobStatus }>>`
       UPDATE job_queue_items
       SET status = CASE WHEN attempts >= "maxAttempts" THEN 'DLQ'::"JobStatus" ELSE 'WAITING'::"JobStatus" END,
-          "processedAt" = CASE WHEN attempts >= "maxAttempts" THEN now() ELSE "processedAt" END,
+          "processedAt" = CASE WHEN attempts >= "maxAttempts" THEN ${UTC_NOW} ELSE "processedAt" END,
           "lastError" = CASE
             WHEN attempts >= "maxAttempts" THEN
               'DEAD-LETTER QUEUE: lease held by ' || COALESCE("lockedBy", 'an earlier worker') ||
@@ -311,11 +320,11 @@ export class QueueWorker {
             ELSE
               'Lease held by ' || COALESCE("lockedBy", 'an earlier worker') || ' lapsed; re-queued.'
           END,
-          "scheduledAt" = now(),
+          "scheduledAt" = ${UTC_NOW},
           "lockedBy" = NULL,
           "lockedUntil" = NULL,
-          "updatedAt" = now()
-      WHERE status = 'ACTIVE'::"JobStatus" AND ("lockedUntil" IS NULL OR "lockedUntil" < now())
+          "updatedAt" = ${UTC_NOW}
+      WHERE status = 'ACTIVE'::"JobStatus" AND ("lockedUntil" IS NULL OR "lockedUntil" < ${UTC_NOW})
       RETURNING status`;
 
     const deadLettered = rows.filter((r) => r.status === JobStatus.DLQ).length;

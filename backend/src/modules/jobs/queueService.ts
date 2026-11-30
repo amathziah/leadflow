@@ -10,7 +10,7 @@ import { ResearchAgentService } from '../research/researchAgentService.js';
 import { PersonalizationService } from '../outreach/personalizationService.js';
 import { env } from '../../config/env.js';
 import logger from '../../shared/logger.js';
-import { QueueWorker, type ClaimedJob, type JobOutcome } from './queueWorker.js';
+import { QueueWorker, type ClaimedJob } from './queueWorker.js';
 
 export interface EnqueueJobOptions {
   queueName?: string;
@@ -33,15 +33,6 @@ export interface PipelineProgressEvent {
 export class QueueService {
   /** This process's worker. Other API instances run their own against the same table. */
   private static worker: QueueWorker | null = null;
-
-  // Real-time telemetry counters
-  public static metrics = {
-    leadsProcessed: 0,
-    failures: 0,
-    retries: 0,
-    deadLetterQueueCount: 0,
-    totalLatencyMs: 0,
-  };
 
   /** Persist a best-effort lifecycle event without allowing observability to
    * change pipeline behavior if the audit write itself is unavailable. */
@@ -235,7 +226,6 @@ export class QueueService {
       handler: (job) => this.executeJobLogic(job),
       concurrency: env.WORKER_CONCURRENCY,
       leaseMs: env.QUEUE_LEASE_MS,
-      onOutcome: (outcome) => this.recordOutcome(outcome),
     });
     this.worker.start();
   }
@@ -250,24 +240,6 @@ export class QueueService {
   private static wakeWorker() {
     if (this.worker?.isRunning) this.worker.poke();
     else this.startWorker();
-  }
-
-  private static recordOutcome(outcome: JobOutcome) {
-    switch (outcome.type) {
-      case 'completed':
-        this.metrics.leadsProcessed++;
-        this.metrics.totalLatencyMs += outcome.durationMs;
-        break;
-      case 'retry':
-        this.metrics.retries++;
-        break;
-      case 'dead-letter':
-        this.metrics.failures++;
-        this.metrics.deadLetterQueueCount++;
-        break;
-      case 'lease-lost':
-        break;
-    }
   }
 
   /**
@@ -374,31 +346,41 @@ export class QueueService {
     }
   }
 
+  /** Window for throughput, latency and retry figures on the dashboard. */
+  static readonly METRICS_WINDOW_HOURS = 24;
+
   /**
-   * Retrieves queue metrics for observability dashboard
+   * Queue metrics, computed from the jobs table so every API instance reports
+   * the same numbers and a restart does not reset them. (They used to be
+   * in-memory counters per process, which were wrong as soon as more than one
+   * instance ran.) Throughput, latency and retries cover the last
+   * METRICS_WINDOW_HOURS; status counts are current.
    */
   static async getQueueMetrics() {
     const counts = await prisma.jobQueueItem.groupBy({
       by: ['status'],
       _count: { id: true },
     });
-
-    const statusCounts: Record<string, number> = {
-      WAITING: 0,
-      ACTIVE: 0,
-      COMPLETED: 0,
-      FAILED: 0,
-      DLQ: 0,
-    };
-
+    const statusCounts: Record<string, number> = { WAITING: 0, ACTIVE: 0, COMPLETED: 0, FAILED: 0, DLQ: 0 };
     counts.forEach((c) => {
       statusCounts[c.status] = c._count.id;
     });
 
-    const avgLatency =
-      this.metrics.leadsProcessed > 0
-        ? Math.round(this.metrics.totalLatencyMs / this.metrics.leadsProcessed)
-        : null;
+    const since = new Date(Date.now() - this.METRICS_WINDOW_HOURS * 3600 * 1000);
+    const [window] = await prisma.$queryRaw<
+      Array<{ completed: bigint; retries: bigint | null; avg_ms: number | null; avg_wait_ms: number | null }>
+    >`
+      SELECT
+        count(*) FILTER (WHERE status = 'COMPLETED'::"JobStatus") AS completed,
+        sum(GREATEST(attempts - 1, 0)) AS retries,
+        avg(EXTRACT(EPOCH FROM ("processedAt" - "startedAt")) * 1000)
+          FILTER (WHERE status = 'COMPLETED'::"JobStatus" AND "startedAt" IS NOT NULL) AS avg_ms,
+        avg(EXTRACT(EPOCH FROM ("startedAt" - "createdAt")) * 1000)
+          FILTER (WHERE "startedAt" IS NOT NULL AND attempts = 1) AS avg_wait_ms
+      FROM job_queue_items
+      WHERE "updatedAt" >= ${since}`;
+
+    const round = (v: number | null) => (v === null || v === undefined ? null : Math.round(Number(v)));
 
     return {
       activeQueueSize: statusCounts.WAITING + statusCounts.ACTIVE,
@@ -406,10 +388,12 @@ export class QueueService {
       active: statusCounts.ACTIVE,
       completed: statusCounts.COMPLETED,
       dlq: statusCounts.DLQ,
-      failures: this.metrics.failures + statusCounts.DLQ,
-      retries: this.metrics.retries,
-      leadsProcessed: this.metrics.leadsProcessed,
-      averageLatencyMs: avgLatency,
+      failures: statusCounts.FAILED + statusCounts.DLQ,
+      windowHours: this.METRICS_WINDOW_HOURS,
+      retries: Number(window?.retries ?? 0),
+      leadsProcessed: Number(window?.completed ?? 0),
+      averageLatencyMs: round(window?.avg_ms ?? null),
+      averageQueueWaitMs: round(window?.avg_wait_ms ?? null),
     };
   }
 }

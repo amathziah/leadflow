@@ -76,8 +76,10 @@ These numbers are honest but weak evidence; see [section 8](#8-limits-of-these-r
 | :--- | :--- | :-: | :-: | :--- |
 | Baseline | 1 process × 1 slot | ~31–33 jobs/s | 0 | The old deployment shape |
 | Scaled | 4 processes × 4 slots; one joins mid-run | ~380–450 jobs/s (**12–13.7×**) | 0 | 10–12 jobs were running when the late worker joined |
-| Faults | 4 × 4; 10% of jobs fail once; one worker killed with `SIGKILL` | ~65 jobs/s | 0 | 20 retried; 4 recovered from the killed worker after its leases lapsed |
+| Faults | 4 × 4; 10% of jobs fail once; one worker killed with `SIGKILL` | ~51 jobs/s | 0 | 20 retried, each after at least its backoff; 4 recovered from the killed worker after its leases lapsed |
 | Previous design | Old recovery rule, same test | — | **12** | Re-queued every running job whenever a worker started |
+
+The stress test runs with the database session in a non-UTC time zone. An earlier version of the worker compared UTC timestamps with local `now()` in SQL; CI's UTC runners hid it. West of UTC no job ran at all; east of UTC retry backoff was skipped (retries after ~0.4 s instead of ≥ 3 s, which is why an earlier run of the faults phase measured ~65 jobs/s). Fixed, and the test now checks both.
 
 ### 3.4 End-to-end run
 

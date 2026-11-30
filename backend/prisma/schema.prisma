@@ -482,6 +482,9 @@ model JobQueueItem {
   idempotencyKey String?   @unique
   scheduledAt    DateTime  @default(now())
   processedAt    DateTime?
+  // When the current (or last) attempt started; processing time is
+  // processedAt - startedAt, queue wait is startedAt - createdAt.
+  startedAt      DateTime?
   // Lease held by the worker running this job. A worker renews it while the
   // job runs; once it lapses, any worker may re-queue the job. Only the lease
   // holder may record the outcome.

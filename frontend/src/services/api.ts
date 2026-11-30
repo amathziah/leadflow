@@ -229,6 +229,10 @@ export interface ManagerDashboardData {
     retries: number;
     leadsProcessed: number;
     averageLatencyMs: number | null;
+    /** Mean time a job waited before its first attempt started. */
+    averageQueueWaitMs?: number | null;
+    /** Window, in hours, for throughput, latency and retries. */
+    windowHours?: number;
   };
 }
 

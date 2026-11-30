@@ -32,6 +32,15 @@ const here = path.dirname(fileURLToPath(import.meta.url));
 const WORKER_SCRIPT = path.join(here, 'stressWorker.ts');
 const JOBS = Number(process.env.STRESS_JOBS ?? 200);
 const LEASE_MS = 2000;
+/** Retry backoff for attempt 1 is at least 1500 * 2^1 ms (queueWorker.ts). */
+const MIN_RETRY_GAP_MS = 2500;
+/**
+ * Run against a database whose session time zone is not UTC. Prisma stores
+ * UTC; SQL `now()` follows the session zone. CI runners use UTC, which once
+ * hid a bug where raw SQL compared local and UTC times: west of UTC every job
+ * waited hours, east of UTC retry backoff was skipped.
+ */
+const DB_TIMEZONE = process.env.STRESS_DB_TIMEZONE ?? 'America/Los_Angeles';
 
 interface WorkerEvent {
   type: 'ready' | 'joined' | 'start' | 'end';
@@ -211,6 +220,7 @@ const runPhase = async (orgId: string, phase: Phase): Promise<PhaseResult> => {
   let unexpectedReruns = 0;
   let recoveredFromCrash = 0;
   let retried = 0;
+  let backoffViolations = 0;
   for (const [jobId, runs] of byJob) {
     runs.sort((a, b) => a.start - b.start);
     for (let i = 1; i < runs.length; i++) {
@@ -229,6 +239,14 @@ const runPhase = async (orgId: string, phase: Phase): Promise<PhaseResult> => {
         );
     const interruptedByKill = crashRun !== undefined;
     const injectedFailure = runs.some((r) => r.ok === false);
+    const failedRun = runs.find((r) => r.ok === false);
+    const retryRun = failedRun && runs.find((r) => r.start > failedRun.end);
+    if (failedRun && retryRun && retryRun.start - failedRun.end < MIN_RETRY_GAP_MS) {
+      backoffViolations++;
+      failures.push(
+        `job ${jobId} was retried ${retryRun.start - failedRun.end}ms after failing; backoff is at least ${MIN_RETRY_GAP_MS}ms`
+      );
+    }
     if (interruptedByKill) recoveredFromCrash++;
     if (injectedFailure) retried++;
     const successful = runs.filter((r) => r.ok === true).length;
@@ -270,6 +288,10 @@ const runPhase = async (orgId: string, phase: Phase): Promise<PhaseResult> => {
 
 const main = async () => {
   assertDisposableDatabase();
+  // Applies to connections opened after this, i.e. every worker process.
+  const [{ db }] = await prisma.$queryRaw<Array<{ db: string }>>`SELECT current_database() AS db`;
+  await prisma.$executeRawUnsafe(`ALTER DATABASE "${db}" SET timezone TO '${DB_TIMEZONE.replace(/'/g, '')}'`);
+  console.log(`Database session time zone: ${DB_TIMEZONE}`);
   const org =
     (await prisma.organization.findFirst({ where: { name: 'Queue stress test' } })) ??
     (await prisma.organization.create({ data: { name: 'Queue stress test' } }));

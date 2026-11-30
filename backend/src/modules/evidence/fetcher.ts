@@ -12,6 +12,11 @@ import { ALLOW_ALL, DISALLOW_ALL, isAllowed, parseRobots, type RobotsRules } fro
  *   (urlSafety.ts). Known gap: DNS could change between that check and the
  *   connection (rebinding); acceptable for this use, noted in the docs.
  * - Time limit, size limit, HTML only.
+ * - Conditional requests: send back a page's ETag / Last-Modified and accept
+ *   304 Not Modified, so an unchanged page costs no download.
+ * - Backs off when a site says so: on 429 or 503, waits as long as
+ *   Retry-After asks (a short wait is honoured in place; a long one stops
+ *   requests to that host until it passes) and slows that host down.
  */
 
 export const USER_AGENT = env.EVIDENCE_USER_AGENT || 'LeadFlowEvidenceBot/1.0';
@@ -31,21 +36,63 @@ export class FetchRefusedError extends Error {
 const ACCEPT_HTML = 'text/html,application/xhtml+xml;q=0.9,text/plain;q=0.5';
 const robotsCache = new Map<string, { rules: RobotsRules; expires: number }>();
 const nextAllowedAt = new Map<string, number>();
+/** Hosts that asked us to slow down: a longer interval, and no requests before `until`. */
+const hostPenalty = new Map<string, { intervalMs: number; until: number }>();
+/** A Retry-After up to this long is waited out in place; longer ones stop requests to the host. */
+const MAX_INLINE_WAIT_MS = 10000;
+/** Longest Retry-After honoured; a site asking for days is treated as asking for this. */
+const MAX_RETRY_AFTER_MS = 6 * 3600 * 1000;
+
+export class RateLimitedError extends Error {
+  constructor(message: string, readonly retryAfterMs: number) {
+    super(message);
+    this.name = 'RateLimitedError';
+  }
+}
+
+/**
+ * Retry-After as milliseconds from now: either delay-seconds or an HTTP date
+ * (RFC 9110 §10.2.3). Null when absent or unreadable.
+ */
+export const parseRetryAfter = (value: string | null, now = Date.now()): number | null => {
+  if (!value) return null;
+  const trimmed = value.trim();
+  if (/^\d+$/.test(trimmed)) return Math.min(MAX_RETRY_AFTER_MS, Number(trimmed) * 1000);
+  const at = Date.parse(trimmed);
+  if (Number.isNaN(at)) return null;
+  return Math.min(MAX_RETRY_AFTER_MS, Math.max(0, at - now));
+};
+
+/** Record that a host pushed back: double its interval (to the cap) and pause it. */
+const penalise = (host: string, waitMs: number) => {
+  const current = hostPenalty.get(host);
+  const intervalMs = Math.min(MAX_CRAWL_DELAY_MS, Math.max(MIN_HOST_INTERVAL_MS, current?.intervalMs ?? MIN_HOST_INTERVAL_MS) * 2);
+  hostPenalty.set(host, { intervalMs, until: Math.max(current?.until ?? 0, Date.now() + waitMs) });
+};
 
 /** Wait for this host's turn. */
 const throttle = async (host: string, crawlDelaySeconds: number | null) => {
-  const interval = Math.max(MIN_HOST_INTERVAL_MS, Math.min(MAX_CRAWL_DELAY_MS, (crawlDelaySeconds ?? 0) * 1000));
+  const penalty = hostPenalty.get(host);
+  if (penalty && penalty.until - Date.now() > MAX_INLINE_WAIT_MS) {
+    throw new RateLimitedError(`${host} asked us to wait; paused until ${new Date(penalty.until).toISOString()}`, penalty.until - Date.now());
+  }
+  const interval = Math.max(MIN_HOST_INTERVAL_MS, penalty?.intervalMs ?? 0, Math.min(MAX_CRAWL_DELAY_MS, (crawlDelaySeconds ?? 0) * 1000));
   const now = Date.now();
-  const at = Math.max(now, nextAllowedAt.get(host) ?? 0);
+  const at = Math.max(now, nextAllowedAt.get(host) ?? 0, penalty?.until ?? 0);
   nextAllowedAt.set(host, at + interval);
   if (at > now) await new Promise((resolve) => setTimeout(resolve, at - now));
 };
 
 /** One request, no redirect following, body read up to MAX_BYTES. */
-const rawGet = async (url: URL, accept = ACCEPT_HTML, limit: { maxBytes: number; truncate: boolean } = { maxBytes: MAX_BYTES, truncate: false }) => {
+const rawGet = async (
+  url: URL,
+  accept = ACCEPT_HTML,
+  limit: { maxBytes: number; truncate: boolean } = { maxBytes: MAX_BYTES, truncate: false },
+  extraHeaders: Record<string, string> = {}
+) => {
   const response = await fetch(url, {
     redirect: 'manual',
-    headers: { 'User-Agent': USER_AGENT, Accept: accept },
+    headers: { 'User-Agent': USER_AGENT, Accept: accept, ...extraHeaders },
     signal: AbortSignal.timeout(TIMEOUT_MS),
   });
   let body = '';
@@ -101,6 +148,19 @@ export interface FetchedPage {
   html: string;
   /** The body was longer than the limit and was cut (sitemaps and feeds only). */
   truncated: boolean;
+  /** 304: the page has not changed since the validators sent; `html` is empty. */
+  notModified: boolean;
+  /** Validators to send next time. */
+  etag: string | null;
+  lastModified: string | null;
+  /** Bytes of body received. */
+  bytes: number;
+}
+
+/** What we last saw of a page, for a conditional request. */
+export interface Validators {
+  etag?: string | null;
+  lastModified?: string | null;
 }
 
 /** The robots.txt rules for a URL's site (cached); includes the sitemaps it lists. */
@@ -117,16 +177,46 @@ const ACCEPT = {
  * Fetch a page politely and safely, following up to MAX_REDIRECTS checked
  * redirects. `accept: 'xml'` is for sitemaps and feeds.
  */
-export const fetchPage = async (rawUrl: string, options: { accept?: keyof typeof ACCEPT } = {}): Promise<FetchedPage> => {
+export const fetchPage = async (
+  rawUrl: string,
+  options: { accept?: keyof typeof ACCEPT; validators?: Validators } = {}
+): Promise<FetchedPage> => {
   const accept = ACCEPT[options.accept ?? 'html'];
   let url = await assertPublicUrl(rawUrl);
+  let waitedInPlace = false;
   for (let hop = 0; hop <= MAX_REDIRECTS; hop++) {
     const robots = await robotsFor(url);
     if (!isAllowed(robots, url.pathname + url.search)) {
       throw new FetchRefusedError(`robots.txt disallows ${url}`);
     }
     await throttle(url.host, robots.crawlDelay);
-    const { response, body, truncated } = await rawGet(url, accept.header, accept);
+    // Validators belong to the URL they came from; not sent after a redirect.
+    const conditional: Record<string, string> = {};
+    if (hop === 0 && options.validators?.etag) conditional['If-None-Match'] = options.validators.etag;
+    if (hop === 0 && options.validators?.lastModified) conditional['If-Modified-Since'] = options.validators.lastModified;
+    const { response, body, truncated } = await rawGet(url, accept.header, accept, conditional);
+    const meta = {
+      etag: response.headers.get('etag'),
+      lastModified: response.headers.get('last-modified'),
+      bytes: Buffer.byteLength(body),
+    };
+
+    if (response.status === 304) {
+      return { requestedUrl: rawUrl, finalUrl: url.toString(), status: 304, contentType: '', html: '', truncated: false, notModified: true, ...meta,
+        etag: meta.etag ?? options.validators?.etag ?? null, lastModified: meta.lastModified ?? options.validators?.lastModified ?? null };
+    }
+
+    if (response.status === 429 || response.status === 503) {
+      const waitMs = parseRetryAfter(response.headers.get('retry-after')) ?? 60000;
+      penalise(url.host, waitMs);
+      if (waitMs <= MAX_INLINE_WAIT_MS && !waitedInPlace) {
+        // A short pause the site asked for: wait it out and try once more.
+        waitedInPlace = true;
+        hop--;
+        continue;
+      }
+      throw new RateLimitedError(`${url} answered ${response.status}; asked to wait ${Math.round(waitMs / 1000)} s`, waitMs);
+    }
 
     if (response.status >= 300 && response.status < 400) {
       const location = response.headers.get('location');
@@ -139,7 +229,7 @@ export const fetchPage = async (rawUrl: string, options: { accept?: keyof typeof
     if (response.ok && !accept.type.test(contentType)) {
       throw new FetchRefusedError(`${url} is not ${accept.label} (${contentType || 'no content type'})`);
     }
-    return { requestedUrl: rawUrl, finalUrl: url.toString(), status: response.status, contentType, html: body, truncated };
+    return { requestedUrl: rawUrl, finalUrl: url.toString(), status: response.status, contentType, html: body, truncated, notModified: false, ...meta };
   }
   throw new FetchRefusedError(`${rawUrl} redirected more than ${MAX_REDIRECTS} times`);
 };

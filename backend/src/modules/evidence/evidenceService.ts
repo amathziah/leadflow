@@ -5,7 +5,7 @@ import logger from '../../shared/logger.js';
 import { chunkText } from './chunker.js';
 import { extractPage } from './htmlText.js';
 import { dropUninformativeDates, feedLinksIn, PAGE_KEYWORDS, parseFeed, parseSitemap, rankCandidates, rankChildSitemaps, recrawlAfterMs, type Candidate } from './discovery.js';
-import { fetchPage, robotsForUrl } from './fetcher.js';
+import { fetchPage, RateLimitedError, robotsForUrl } from './fetcher.js';
 
 /**
  * Evidence store (G2, piece 1): a company's own web pages, fetched, reduced to
@@ -46,6 +46,12 @@ export interface CollectResult {
   fetched: number;
   stored: number;
   unchanged: number;
+  /** Of `unchanged`: answered 304 Not Modified, so nothing was downloaded. */
+  notModified: number;
+  /** Body bytes downloaded this run, pages and discovery files together. */
+  bytes: number;
+  /** Set when the site asked us to wait (429/503); the rest of the run was skipped. */
+  rateLimited?: { until: string; reason: string };
   chunks: number;
   skipped: Array<{ url: string; reason: string }>;
 }
@@ -66,7 +72,7 @@ export class EvidenceService {
     const result: CollectResult = {
       companyId, startUrl,
       discovered: { sitemap: 0, feed: 0, link: 0, sitemapFiles: 0, feeds: 0, truncatedFiles: 0 },
-      targets: 0, due: 0, fetched: 0, stored: 0, unchanged: 0, chunks: 0, skipped: [],
+      targets: 0, due: 0, fetched: 0, stored: 0, unchanged: 0, notModified: 0, bytes: 0, chunks: 0, skipped: [],
     };
 
     // 1. The homepage: stored like any page, and the source of links and feeds.
@@ -75,6 +81,7 @@ export class EvidenceService {
     try {
       const page = await fetchPage(startUrl);
       result.fetched++;
+      result.bytes += page.bytes;
       homeUrl = page.finalUrl;
       if (page.status >= 400) {
         result.skipped.push({ url: startUrl, reason: `HTTP ${page.status}` });
@@ -86,6 +93,7 @@ export class EvidenceService {
           candidates.push(...(await this.readFeed(feed, result)));
         }
         await this.storeFetched(companyId, page.finalUrl, page.status, extracted, result);
+        // The homepage is always fetched in full: its links and feeds drive discovery.
         await this.recordTarget(companyId, page.finalUrl, 'home', EvidenceSourceType.COMPANY_WEBSITE, null,
           extracted.text.length < MIN_TEXT_CHARS ? CrawlStatus.SKIPPED : CrawlStatus.STORED);
       }
@@ -118,9 +126,26 @@ export class EvidenceService {
     result.due = due.length;
 
     for (const target of due.slice(0, Math.max(0, maxPages - 1))) {
+      if (result.rateLimited) break;
+      // Validators only when the last fetch produced a usable result; after a
+      // failure, fetch in full.
+      const revalidate = target.status === CrawlStatus.STORED || target.status === CrawlStatus.UNCHANGED || target.status === CrawlStatus.SKIPPED;
       try {
-        const page = await fetchPage(target.url);
+        const page = await fetchPage(target.url, { validators: revalidate ? { etag: target.etag, lastModified: target.lastModified } : undefined });
         result.fetched++;
+        result.bytes += page.bytes;
+        if (page.notModified) {
+          result.unchanged++;
+          result.notModified++;
+          // Unchanged: the stored copy is current as of now.
+          if (target.documentUrl) {
+            await prisma.evidenceDocument.updateMany({ where: { companyId, url: target.documentUrl }, data: { fetchedAt: new Date() } });
+          }
+          await this.finishTarget(target, target.status === CrawlStatus.SKIPPED ? CrawlStatus.SKIPPED : CrawlStatus.UNCHANGED, null, {
+            etag: page.etag, lastModified: page.lastModified,
+          });
+          continue;
+        }
         if (page.status === 404 || page.status === 410) {
           await this.finishTarget(target, CrawlStatus.GONE, `HTTP ${page.status}`);
           result.skipped.push({ url: target.url, reason: `HTTP ${page.status}` });
@@ -129,10 +154,21 @@ export class EvidenceService {
         if (page.status >= 400) throw new Error(`HTTP ${page.status}`);
         const extracted = extractPage(page.html, page.finalUrl);
         const status = await this.storeFetched(companyId, page.finalUrl, page.status, extracted, result);
-        await this.finishTarget(target, status, null);
+        await this.finishTarget(target, status, null, {
+          etag: page.etag, lastModified: page.lastModified,
+          documentUrl: status === CrawlStatus.SKIPPED ? null : page.finalUrl,
+        });
       } catch (err: any) {
         const reason = String(err?.message || err).slice(0, 300);
         result.skipped.push({ url: target.url, reason });
+        if (err instanceof RateLimitedError) {
+          // The site asked us to wait: stop for this run, and do not count it
+          // against the page; it is due again once the wait is over.
+          const until = new Date(Date.now() + err.retryAfterMs);
+          result.rateLimited = { until: until.toISOString(), reason };
+          await prisma.crawlTarget.update({ where: { id: target.id }, data: { nextCrawlAt: until, lastError: reason } });
+          continue;
+        }
         await this.finishTarget(target, CrawlStatus.FAILED, reason);
       }
     }
@@ -146,7 +182,9 @@ export class EvidenceService {
 
     logger.info(
       `📚 Evidence for ${company.name}: ${result.discovered.sitemap} from sitemaps, ${result.discovered.feed} from feeds, ` +
-        `${result.targets} targets (${result.due} due); ${result.stored} stored, ${result.unchanged} unchanged, ${result.skipped.length} skipped.`
+        `${result.targets} targets (${result.due} due); ${result.stored} stored, ${result.unchanged} unchanged ` +
+        `(${result.notModified} not modified), ${result.skipped.length} skipped, ${(result.bytes / 1024).toFixed(0)} KB` +
+        (result.rateLimited ? `; paused by the site until ${result.rateLimited.until}` : '') + '.'
     );
     return result;
   }
@@ -173,7 +211,8 @@ export class EvidenceService {
   /** Record a fetch outcome and schedule the next one. */
   private static async finishTarget(
     target: { id: string; sourceType: EvidenceSourceType; lastmod: Date | null; failures: number },
-    status: CrawlStatus, error: string | null
+    status: CrawlStatus, error: string | null,
+    seen: { etag?: string | null; lastModified?: string | null; documentUrl?: string | null } = {}
   ) {
     const failures = status === CrawlStatus.FAILED ? target.failures + 1 : 0;
     const now = new Date();
@@ -185,6 +224,10 @@ export class EvidenceService {
         lastError: error,
         lastFetchedAt: now,
         nextCrawlAt: status === CrawlStatus.GONE ? null : new Date(now.getTime() + recrawlAfterMs(target.sourceType, target.lastmod, failures, now)),
+        // A failed fetch keeps the last validators; anything else replaces them.
+        ...(status === CrawlStatus.FAILED ? {} : { etag: seen.etag ?? null, lastModified: seen.lastModified ?? null }),
+        ...(seen.documentUrl !== undefined ? { documentUrl: seen.documentUrl } : {}),
+        ...(status === CrawlStatus.GONE ? { etag: null, lastModified: null } : {}),
       },
     });
   }
@@ -202,6 +245,7 @@ export class EvidenceService {
       const feed = await fetchPage(feedUrl, { accept: 'xml' });
       if (feed.status >= 400) throw new Error(`HTTP ${feed.status}`);
       result.discovered.feeds++;
+      result.bytes += feed.bytes;
       if (feed.truncated) result.discovered.truncatedFiles++;
       const items = parseFeed(feed.html, feed.finalUrl);
       result.discovered.feed += items.length;
@@ -235,6 +279,7 @@ export class EvidenceService {
         const doc = await fetchPage(url, { accept: 'xml' });
         if (doc.status >= 400) throw new Error(`HTTP ${doc.status}`);
         result.discovered.sitemapFiles++;
+        result.bytes += doc.bytes;
         if (doc.truncated) result.discovered.truncatedFiles++;
         const parsed = parseSitemap(doc.html);
         if (parsed.kind === 'index') {

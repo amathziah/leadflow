@@ -717,6 +717,11 @@ model CrawlTarget {
   lastFetchedAt DateTime?
   nextCrawlAt   DateTime?          // null with status PENDING = fetch when there is room
   failures      Int                @default(0)    // consecutive; widens the retry interval
+  // HTTP validators from the last full response, sent back as
+  // If-None-Match / If-Modified-Since; a 304 means the page is unchanged.
+  etag          String?
+  lastModified  String?
+  documentUrl   String?            // the stored EvidenceDocument (final URL after redirects)
   lastError     String?
   discoveredAt  DateTime           @default(now())
   updatedAt     DateTime           @updatedAt

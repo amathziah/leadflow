@@ -2,7 +2,7 @@
 
 **Version:** 2.2 · **Updated:** 30 November 2026 · **Applies to:** `main`, including the November 2026 audit fixes (scoring formula `v2.0.0`), the extended qualification suite, and the leased multi-worker queue
 
-This document describes how LeadFlow is built today. Where the code and an earlier design differ, this document follows the code. Limits are stated next to the feature they affect, and collected again in [section 11](#11-boundaries-and-known-limits). [Section 12](#12-lessons-and-audit-history) records what went wrong and what changed; [section 13](#13-open-questions-and-next-steps) sets out what comes next and how it would be measured; [section 14](#14-target-architecture-proposed) is the proposed target architecture (not yet built).
+This document describes how LeadFlow is built today. Where the code and an earlier design differ, this document follows the code. Limits are stated next to the feature they affect, and collected again in [section 11](#11-boundaries-and-known-limits). [Section 12](#12-lessons-and-audit-history) records what went wrong and what changed; [section 13](#13-open-questions-and-next-steps) sets out what comes next and how it would be measured; [section 14](#14-target-architecture-proposed) is the proposed target architecture, an autonomous multi-step agent with earned autonomy (not yet built).
 
 ---
 
@@ -30,6 +30,8 @@ LeadFlow is an **orchestrated pipeline of agents**, not an autonomous agent:
 - **Each stage is an agent with a contract.** It reads stored state, does one job (by rule or by one model call), writes its result with provenance, and records a trace event.
 - **Every model stage has a fallback.** If the key is missing, the call fails, or the output does not validate, the stage produces a deterministic result and records `generatedBy: "fallback"` with the reason. The run continues and the degradation is visible.
 - **A human holds the only side effect that matters.** Nothing reaches a prospect without a person approving it and pressing send.
+
+This is a deliberate starting point, not the end state. [Section 14](#14-target-architecture-proposed) describes how LeadFlow becomes a goal-driven autonomous agent that plans and runs multi-step campaigns, with autonomy granted per action class only after measured gates are met.
 
 ### Design principles
 
@@ -433,106 +435,369 @@ The expected tension is that provenance improves detection but slows review, and
 
 ## 14. Target architecture (proposed)
 
-> **Status: design proposal, not built.** Sections 1–11 describe the running system. This section describes where it goes next and why. Every component below answers a gap recorded in [section 11](#11-boundaries-and-known-limits) or [section 13](#13-open-questions-and-next-steps).
+> **Status: design proposal, not built.** Sections 1–11 describe the running system: a fixed six-stage pipeline in which the model never chooses an action and a person approves every send. This section describes how LeadFlow becomes an **autonomous, goal-driven, multi-step agent**: one that plans a campaign, carries it out over days, reacts to what happens, and learns from the results. It also sets out the controls that make that autonomy safe to grant. Every component answers a gap recorded in [section 11](#11-boundaries-and-known-limits) or [section 13](#13-open-questions-and-next-steps).
 
 ### 14.1 The goal in one sentence
 
-> **Give the agents more freedom to find and write things, and give the human more power to check them.**
+> **Let the agent pursue a goal over many steps on its own, and make every piece of that autonomy something it earns with measured evidence and loses automatically when the evidence turns.**
 
-Today, safety comes from the model having almost no freedom. That is safe but limited: the model cannot look anything up, so its claims are unverifiable. The target design lets agents research and draft with real autonomy, but surrounds that autonomy with a verifier, an evidence trail for every claim, explicit budgets, and human checkpoints at every action that touches the outside world.
+Today a person gives LeadFlow a list and LeadFlow processes each row. In the target design a person gives LeadFlow an **objective**, for example *"book 10 meetings with finance leaders at UK and US mid-market FinTech companies this quarter, at most 40 emails a day, budget $300"*. The agent then:
 
-### 14.2 Layered overview
+1. **plans**: breaks the objective into a campaign of typed steps;
+2. **acts**: finds companies, qualifies them, researches them, writes and verifies outreach, sends it, and follows up;
+3. **observes**: reads replies, bounces and opt-outs, and watches its own metrics;
+4. **re-plans**: changes angle, timing or targeting when results or evidence call for it;
+5. **learns**: records what worked for this segment and uses it in the next campaign.
+
+It does all of this across days and weeks, surviving restarts. Each kind of action carries an **autonomy level**. A level is granted per campaign once measured gates are passed, and revoked automatically when a safety metric moves the wrong way.
+
+### 14.2 What "autonomous" means here, and what it does not
+
+Autonomy is not one switch. It is set **per action class**, because the risk of reading a web page is nothing like the risk of emailing a stranger.
+
+| Level | Name | What the agent may do | Human role |
+| :-: | :--- | :--- | :--- |
+| **A0** | Suggest | Propose an action and its reasons | Decides and carries it out |
+| **A1** | Approve each | Prepare the action fully; it runs only after a person approves it (today's level for every send) | Approves or edits every item |
+| **A2** | Approve by exception | Act on a batch once a person has approved a sample of it; anything the verifier or policy engine flags still goes to a person one by one | Reviews samples and flagged items |
+| **A3** | Act within envelope | Act without prior approval, inside limits set by the policy engine | Audits a random sample afterwards; can pause at any time |
+
+**A fully unsupervised level is deliberately not offered for actions with external effects.** Even at A3 the policy engine sets the limits, a person can stop everything with one switch, and a random sample of sent messages is always audited.
+
+| Action class | Examples | Starts at | Highest level | Why the ceiling |
+| :--- | :--- | :-: | :-: | :--- |
+| Read external | Web search, page fetch, company databases | A3 | A3 | Read-only; risk is cost and prompt injection, both handled by the tool gateway |
+| Internal write | Evidence, memory, drafts, plan updates | A3 | A3 | Reversible and audited |
+| Deterministic rules | Qualify, score | — | — | Not agent decisions; code, as today |
+| First-touch email | First message to a new contact | A1 | A3 | Irreversible and reputational; must be earned |
+| Follow-up email | Next message in a thread with no reply | A1 | A3 | Lower risk than a first touch, but still contact with a real person |
+| Reply to a person who answered | Answering questions, objections | A1 | A2 | A live conversation with a real person stays human-supervised |
+| Scheduling | Offering times, booking through a scheduling link | A1 | A3 | Narrow, templated and reversible |
+| CRM hand-off | Create task, assign to account executive | A3 | A3 | Internal and reversible |
+| Change targeting | Edit the ICP, add a segment, change volume limits | A0 | A0 | The agent may recommend; a person decides who the company contacts |
+| Opt-out handling | Unsubscribe, "stop emailing me" | — | — | Deterministic, immediate and global; never left to a model |
+
+#### Promotion and demotion gates
+
+Autonomy is granted **per campaign and per action class**, recorded as an `AutonomyGrant` row with the evidence that justified it. The numbers below are starting proposals, to be calibrated on real data.
+
+| Transition | Gate (all must hold, on this campaign's own traffic) |
+| :--- | :--- |
+| A1 → A2 | ≥ 200 reviewed items of this class; ≥ 85% approved without edits; 0 policy violations; verifier false-"supported" rate ≤ 1% on an audited sample |
+| A2 → A3 | ≥ 500 further items; ≥ 92% approved without edits; opt-out rate ≤ 1%; spam-complaint rate ≤ 0.1%; bounce rate ≤ 2%; shadow-mode agreement with reviewers ≥ 90% |
+| Any → A1 (automatic demotion) | Any policy violation; a sent message later found to contain a contradicted claim; opt-out, complaint or bounce rate above twice its gate; a fallback-rate alert; **any change of model or prompt version**, which resets to A1 until the new version passes shadow evaluation |
+
+Demotion is immediate and needs no human; promotion always needs a person to accept the recommendation. The asymmetry is deliberate: losing trust should be cheap and fast, gaining it slow and evidenced.
+
+**Why earned autonomy rather than a configuration flag:** a flag says what someone hoped; a gate says what the agent has shown on this audience, with this prompt and this model. It also turns this repository's central question, whether people can trust what the AI produced, into a number the system checks continuously.
+
+### 14.3 Layered overview
 
 ```mermaid
 flowchart TB
-    subgraph H["① Human layer — every external action"]
+    subgraph H["① Human layer"]
         direction LR
-        Review["Review workspace<br/>sources per claim, gaps, edits"]
-        Study["Study harness<br/>planted claims, timing"]
+        Goal["Goal and constraints"]
+        Inbox["Approval inbox<br/>A1/A2 items, flags"]
+        Audit["Audit and kill switch"]
     end
-    subgraph O["② Orchestration layer — deterministic code"]
+    subgraph C["② Control layer — deterministic code"]
         direction LR
-        Orch["Durable workflow<br/>orchestrator"]
+        Validator["Plan validator"]
+        Policy["Policy engine"]
+        Autonomy["Autonomy manager<br/>grants, gates, demotion"]
         Rules["Rules<br/>qualify + score"]
-        Policy["Policy engine<br/>opt-outs, budgets, send rules"]
     end
-    subgraph A["③ Agent layer — bounded autonomy"]
+    subgraph X["③ Execution layer"]
         direction LR
-        Research["Research<br/>agent"] --> Writer["Writer<br/>agent"] --> Verifier["Verifier<br/>agent"]
-        Triage["Reply triage<br/>agent"]
-        MemMgr["Memory<br/>manager"]
+        Runtime["Durable plan runtime<br/>steps, timers, events"]
+        Gateway["Tool gateway<br/>permissions, idempotency"]
     end
-    subgraph K["④ Knowledge and memory layer"]
+    subgraph A["④ Agent layer"]
         direction LR
-        Evidence[("Evidence<br/>store")]
-        Index[("Hybrid index<br/>pgvector + text")]
+        Planner["Planner"]
+        Specialists["Specialist agents<br/>prospect, research, write,<br/>verify, sequence, reply"]
+        Critic["Critic and<br/>reflection"]
+    end
+    subgraph K["⑤ Knowledge and memory"]
+        direction LR
+        Evidence[("Evidence +<br/>hybrid index")]
         Graph[("Temporal<br/>knowledge graph")]
-        Mem[("Memory<br/>3 kinds")]
+        Memory[("Episodic, semantic,<br/>preference, strategy")]
     end
-    subgraph E["⑤ Evaluation and observability"]
+    subgraph E["⑥ Evaluation and observability"]
         direction LR
-        Trace["Traces per<br/>agent step"] --> Evals["Offline evals<br/>+ CI gates"]
-        Online["Online metrics<br/>edit rate, fallback"]
+        Sim["Simulation sandbox<br/>+ red-team suite"]
+        Traces["Trajectory traces"]
+        Online["Online metrics<br/>feed the gates"]
     end
-    H <-->|"drafts with sources ↓ · approvals, edits ↑"| O
-    O <-->|"tasks + budgets ↓ · typed results ↑"| A
+    H <-->|"goals, approvals, pauses ↓ · approval items, reports ↑"| C
+    C <-->|"validated plans, allow / deny ↓ · plans, action requests ↑"| X
+    X <-->|"steps with tools ↓ · typed results ↑"| A
     A <-->|"retrieve ↓ · evidence, memories ↑"| K
-    A -.->|spans| E
-    H -.->|review metrics| E
+    A -.->|"trajectories"| E
+    E -.->|"metrics feed the gates"| C
 ```
 
-| Layer | Owns | Why it is a separate layer |
+| Layer | Owns | Why it is separate |
 | :--- | :--- | :--- |
-| Human | Every decision with an external effect | Accountability for contacting real people cannot be delegated to a model |
-| Orchestration | Order, state, retries, policy | Control flow must be auditable and replayable, so it stays in code |
-| Agents | Open-ended search, writing, checking | The only place model judgement adds value |
-| Knowledge and memory | Evidence and what the system has learned | Claims must point at something that exists outside the model |
-| Rules | Qualification, scoring | Already deterministic, tested and explainable; no reason to change |
-| Evaluation | Traces, metrics, gates | A system that can fail silently must be measured continuously |
+| Human | Goals, approvals, audits, the kill switch | Accountability for contacting people stays with a person |
+| Control | Plan validation, policy, autonomy levels, rules | Every limit on the agent is code the agent cannot rewrite or talk its way around |
+| Execution | Running plans durably; mediating every tool call | Multi-day plans must survive restarts and be replayable step by step |
+| Agents | Planning, searching, writing, judging, reflecting | The only place model judgement adds value |
+| Knowledge and memory | Evidence and what has been learned | Claims point at stored sources; lessons outlive a single campaign |
+| Evaluation | Simulation, traces, online metrics | Autonomy is granted on measurements, so measurement is part of the architecture |
 
-### 14.3 The agent layer
+The central design rule: **the model decides what to try; code decides what is allowed.** The planner and the specialists have real freedom inside a plan. The validator, policy engine and autonomy manager are deterministic, sit outside the model, and have the last word.
 
-Five agents, each with one job, a typed contract, its own tools and its own budget. **Agents never call each other directly**; the orchestrator passes typed results between them, so every hand-off is recorded and replayable.
+### 14.4 The two loops: campaign and lead
 
-| Agent | Job | Tools | Autonomy | Budget | Output contract |
+The agent runs two nested loops on very different timescales.
+
+```mermaid
+flowchart LR
+    subgraph Outer["Campaign loop — hours to weeks"]
+        direction TB
+        G["Goal"] --> P["Plan"]
+        P --> V["Validate"]
+        V --> Ex["Execute steps"]
+        Ex --> Obs["Observe outcomes<br/>replies, bounces, metrics"]
+        Obs --> Ref["Reflect"]
+        Ref -->|on track| Ex
+        Ref -->|drift, new evidence,<br/>budget or deadline| P
+        Ref -->|goal met or<br/>cannot be met| End["Close and report"]
+    end
+    subgraph Inner["Lead loop — seconds to minutes"]
+        direction TB
+        Q["Qualify"] --> R["Research loop"]
+        R --> W["Write"]
+        W --> Ve["Verify"]
+        Ve -->|unsupported claims| W
+        Ve -->|clean| Pol["Policy check"]
+    end
+    Ex -.->|one step per lead| Inner
+```
+
+- **The campaign loop** is owned by the planner. It runs for the life of the goal and wakes on events: a step finished, a reply arrived, a timer fired, a metric crossed a threshold.
+- **The lead loop** is the current pipeline grown up: deterministic qualification, a research loop that uses tools, writing, then verification before anything reaches the policy engine.
+
+Keeping them separate means the campaign can change strategy without touching the guarantees inside each lead: every message is still qualified, researched, verified and policy-checked.
+
+### 14.5 The planner and the campaign plan
+
+The planner turns a goal into a **campaign plan**: a directed graph of steps drawn from a **fixed step vocabulary**. It chooses which steps to run, in what order, for which leads, with which parameters. It cannot invent a new kind of action.
+
+```ts
+// A goal, written by a person in the UI.
+interface CampaignGoal {
+  objective: string;                 // "Book 10 meetings with finance leaders at mid-market FinTech"
+  icpProfileId: string;              // targeting stays a human decision
+  successMetric: 'MEETINGS_BOOKED' | 'POSITIVE_REPLIES';
+  target: number;                    // 10
+  deadline: string;                  // ISO date
+  constraints: {
+    maxEmailsPerDay: number;         // 40
+    maxTouchesPerContact: number;    // 3
+    budgetUsd: number;               // model + data spend cap, e.g. 300
+    channels: Array<'EMAIL'>;
+    tone?: string;
+  };
+}
+
+// The fixed vocabulary. Adding a step type is a code change, reviewed and evaluated.
+type StepType =
+  | 'DISCOVER'      // find candidate companies for a segment
+  | 'QUALIFY'       // deterministic rules (existing)
+  | 'RESEARCH'      // tool-use research loop for one lead
+  | 'DRAFT'         // write a message from verified facts
+  | 'VERIFY'        // per-claim check against evidence
+  | 'SEND'          // external: goes through policy and autonomy
+  | 'WAIT'          // timer or event (reply, approval)
+  | 'FOLLOW_UP'     // next touch in a thread
+  | 'TRIAGE_REPLY'  // classify a reply and propose an action
+  | 'HANDOFF'       // meeting booked or human needed
+  | 'REFLECT';      // review results, write strategy notes, maybe re-plan
+
+interface PlanStep {
+  id: string;
+  type: StepType;
+  leadId?: string;
+  params: Record<string, unknown>;   // validated per step type with Zod
+  dependsOn: string[];
+  rationale: string;                 // short reason, shown in the trace
+}
+```
+
+A shortened example of a plan the planner might produce:
+
+| Step | Type | Depends on | Parameters | Rationale |
+| :-- | :--- | :--- | :--- | :--- |
+| s1 | DISCOVER | — | segment = UK/US FinTech, 50–1000 staff; n = 150 | Need about 15 contacted leads per meeting at an assumed 7% meeting rate |
+| s2 | QUALIFY | s1 | batch | Rules drop out-of-ICP companies before any spend |
+| s3 | RESEARCH | s2 | per lead; budget 8 tool calls | Need a recent, verifiable reason to write |
+| s4 | DRAFT | s3 | angle = "finance ops after funding" for leads with a funding signal; "regulatory change" otherwise | Angle chosen from evidence; strategy memory says the funding angle performs best in this segment |
+| s5 | VERIFY | s4 | — | No claim reaches a person unchecked |
+| s6 | SEND | s5 | 40 a day, recipient business hours | Within mailbox warm-up limits |
+| s7 | WAIT | s6 | 3 business days or a reply | Spacing rule |
+| s8 | FOLLOW_UP | s7 | touch 2, new evidence if any | Only if no reply |
+| s9 | REFLECT | s6 | after 100 sends | Check reply rate against expectation |
+
+**The plan validator** is deterministic and runs before any step executes, and again after every re-plan:
+
+- every step type is known and its parameters pass their schema;
+- every `SEND` and `FOLLOW_UP` depends on a `VERIFY` of the same draft;
+- volumes, spacing and touches stay within the goal's constraints and the policy engine's limits;
+- the estimated cost (model tokens, data API calls) fits the remaining budget;
+- the plan never edits targeting; a `DISCOVER` step can only search inside the goal's ICP.
+
+A plan that fails validation goes back to the planner with the reasons. After two failures it goes to a person.
+
+**Re-planning triggers.** The planner is woken to revise the plan when:
+
+| Trigger | Example | Typical response |
+| :--- | :--- | :--- |
+| Outcome drift | Positive-reply rate 0.8% after 120 sends, against an expected 3% | Pause sends; reflect; propose a new angle or narrower segment (a narrower segment needs human approval) |
+| New evidence | A target company announces a funding round | Re-research that lead; move it up the queue |
+| Reply received | "Interested, but talk to our CFO" | Triage; add the referred contact as a new lead (qualified by rules like any other) |
+| Step failure | Data API down; three research failures in a row | Back off; switch tool; mark leads partial |
+| Budget | 75% of budget spent with 40% of the target met | Re-prioritise toward the highest-scoring leads; report the shortfall early |
+| Deadline | One week left | Stop first touches; finish follow-ups; report |
+
+**Why a fixed vocabulary rather than an open action space:** open-ended agents can, in principle, do anything, so nothing they do can be validated before it happens or evaluated afterwards. A fixed vocabulary keeps the freedom that matters (what to do next, for whom, how) while every step stays executable by the runtime, checkable by the validator, and measurable in evaluation.
+
+### 14.6 The specialist agents
+
+The planner never calls tools itself. It dispatches steps; each step is carried out by one specialist with a narrow contract. **Agents do not message each other**: results go back through the runtime, so every hand-off is recorded and replayable.
+
+| Agent | Job | Tools (through the gateway) | Loop | Budget | Output contract |
 | :--- | :--- | :--- | :--- | :--- | :--- |
-| **Research** | Find evidence about the company and contact | web search, page fetch, hybrid retrieval, graph query, stored signals | Chooses which tool to call next and when to stop | ≤ 8 steps, token and time cap | Facts, each with evidence IDs and a confidence |
-| **Writer** | Draft outreach from facts only | memory read (reviewer preferences, past edits) | Chooses which facts to use and how to phrase them | 1 draft + ≤ 1 revision | Draft where every sentence lists the facts it uses |
-| **Verifier** | Check each claim in the draft against its evidence | evidence store, entailment model | None: judges, never edits | 1 pass | Per-claim verdict: supported / unsupported / contradicted |
-| **Reply triage** | Classify a reply and propose the next action | rules classifier, model classifier | Proposes; the orchestrator applies | 1 pass | Intent, confidence, proposed action, evidence span |
-| **Memory manager** | Decide what to remember and what to expire | memory store | Writes memory under a fixed policy | Runs after each review | Memory writes with source and expiry |
+| **Planner** | Turn a goal into a plan; revise it on triggers | plan read/write, metrics read, strategy memory | One plan or revision per wake-up | Tokens per revision; ≤ 1 revision an hour unless a person asks | Plan diff with a rationale per step |
+| **Prospector** | Find candidate companies and contacts inside the ICP | company databases, web search, job boards, news | Search → filter → de-duplicate | Calls and results per `DISCOVER` step | Candidates with source and date; nothing is contacted without `QUALIFY` |
+| **Research** | Gather evidence on one lead | search, fetch, hybrid retrieval, graph query | Plan → act → observe → assess, ≤ 8 steps | Steps, tokens, wall time | Facts with evidence IDs and confidence, plus explicit gaps |
+| **Writer** | Draft from verified facts only | facts, preference and strategy memory | Draft; ≤ 1 revision | Tokens | Draft where each sentence lists the fact IDs it uses |
+| **Verifier** | Judge each claim against its evidence | evidence store, entailment model | Single pass; never edits | Tokens | Per-claim verdict: supported, unsupported or contradicted |
+| **Sequencer** | Decide follow-up timing and whether to stop | thread history, policy limits | One decision per thread event | — | Next touch time, or stop with a reason |
+| **Reply agent** | Classify replies; draft a response; propose an action | rules classifier (opt-out rules run first), model classifier, thread | Single pass | Tokens | Intent, confidence, evidence span, proposed action, optional draft |
+| **Scheduler** | Turn interest into a meeting | scheduling link, calendar availability, CRM | Single pass | — | Proposed times or a booked slot; hand-off record |
+| **Critic** | Review a campaign's results; write lessons; request re-plans | metrics, trajectories, review data | Runs at milestones | Tokens | Strategy notes with the evidence behind each; optional re-plan request |
+| **Memory manager** | Decide what to keep and what to expire | memory store | After reviews and campaigns | — | Memory writes with source and expiry |
 
-**Why five narrow agents rather than one general agent:**
+**Writing is separated from checking.** A model is poor at catching its own unsupported claims in the pass that produced them; a verifier that sees only the claims and the evidence is not. If the verifier finds unsupported claims, the writer gets one revision without them. A draft that still fails never reaches the policy engine. At A1 it goes to a person flagged; at A2 and A3 it is dropped and logged.
 
-- **Separating writing from checking** is the core idea. A model is poor at catching its own unsupported claims in the same pass that produced them; a separate verifier with only the evidence in front of it is not. This mirrors the human editor / fact-checker split.
-- **Narrow contracts make each agent testable.** Each has its own eval set (section 14.8). A single general agent can only be evaluated end to end, which hides where it failed.
-- **Budgets bound cost and failure.** An agent that hits its budget returns what it has, marked incomplete, rather than looping.
-
-**Rejected alternatives:**
-
-- *Fully autonomous agent that plans the whole pipeline.* Rejected: it would decide whom to contact and when, which is exactly the decision this product keeps with a person.
-- *Agents messaging each other freely (chat-style multi-agent).* Rejected: hand-offs become hard to trace, replay and evaluate, and failure attribution is lost.
-
-### 14.4 Research agent: a bounded tool-use loop
+#### Research agent: a bounded tool-use loop
 
 ```mermaid
 stateDiagram-v2
-    [*] --> Plan: goal = facts needed for this lead
+    [*] --> Plan: checklist of facts needed for this lead
     Plan --> Act: choose one tool
     Act --> Observe: run tool, store result as evidence
-    Observe --> Assess: are required facts covered?
+    Observe --> Assess: which checklist items are covered?
     Assess --> Plan: gaps remain and budget left
-    Assess --> Done: required facts covered
-    Assess --> Partial: budget exhausted
-    Done --> [*]: facts + evidence IDs
-    Partial --> [*]: facts + evidence IDs + list of gaps
+    Assess --> Done: checklist covered
+    Assess --> Partial: budget spent
+    Done --> [*]: facts with evidence IDs
+    Partial --> [*]: facts, evidence IDs, list of gaps
 ```
 
-- **Why a loop now, when the current design deliberately has none:** today the model has nothing to search, so a loop would only let it ask itself the same question repeatedly. Once real retrieval exists, choosing what to look up next is genuinely useful, because which page answers "are they hiring finance staff?" depends on what earlier searches found.
-- **Why the stop condition is coverage, not the model's say-so:** the orchestrator gives the agent a checklist of required facts (industry, size, recent events, the contact's role). The loop ends when the checklist is covered or the budget runs out, so "done" is checkable.
-- **Why "partial" is a first-class outcome:** a gap shown to the reviewer ("could not confirm headcount") is better than a gap filled by a guess. This continues the principle that degradation is visible.
+The stop condition is coverage of a checklist the runtime supplies (industry, size, recent events, the contact's current role), not the model saying it is done. "Partial" is a normal outcome: "could not confirm headcount" shown to a reviewer beats a guess.
 
-### 14.5 Knowledge layer: evidence, hybrid retrieval, and a temporal graph
+#### Reply handling
+
+```mermaid
+flowchart TB
+    In["Inbound reply"] --> Opt{"Opt-out rules<br/>deterministic"}
+    Opt -->|match| Sup["Suppress globally<br/>stop all steps for contact<br/>confirm if required"]
+    Opt -->|no match| Cls["Reply agent<br/>intent + confidence"]
+    Cls -->|interested| Sch["Scheduler<br/>offer times"]
+    Cls -->|question or objection| Dr["Draft answer<br/>A1/A2: to a person"]
+    Cls -->|referral| New["New lead<br/>through QUALIFY"]
+    Cls -->|out of office| Wt["WAIT until return date"]
+    Cls -->|not interested| Close["Close thread<br/>no further touches"]
+    Cls -->|low confidence| Hum["Person decides"]
+    Sch --> Hand["HANDOFF to account executive"]
+```
+
+Opt-out detection runs **before** any model and acts immediately and globally. This keeps the lesson from the November 2026 audit: "not interested" contains "interested", so declines must be ruled out first.
+
+### 14.7 The tool gateway
+
+Every tool call from every agent goes through one gateway. Agents receive only the tools their current step allows; the gateway decides whether a call runs.
+
+| Tool | Side-effect class | Allowed for | Controls |
+| :--- | :--- | :--- | :--- |
+| `web.search`, `web.fetch` | Read external | Prospector, Research | Per-domain rate limits; `robots.txt` honoured; responses cached; content marked untrusted |
+| `company.lookup` | Read external (paid) | Prospector, Research | Counted against the campaign budget |
+| `evidence.put`, `evidence.search`, `graph.query` | Internal | Research, Verifier | Every chunk keeps URL, fetch time and offsets |
+| `rules.qualify`, `rules.score` | Internal, deterministic | Runtime only | Existing pure functions |
+| `draft.save` | Internal | Writer, Reply agent | Versioned; original model text kept beside human edits |
+| `email.send` | **External, irreversible** | Runtime only, never an agent directly | Policy decision required; idempotency key per (thread, touch); dry-run mode; sends only from approved mailboxes |
+| `calendar.offer`, `calendar.book` | External, reversible | Scheduler | Templated text only; booked slots logged |
+| `crm.createTask` | External, reversible | Scheduler, Runtime | Idempotent |
+| `memory.write` | Internal | Memory manager, Critic | Write policy: only verified facts and human-confirmed lessons |
+| `icp.proposeChange` | Proposal only | Critic, Planner | Creates an item in the approval inbox; never applies a change |
+
+Three properties matter most:
+
+- **No agent can send.** Agents produce drafts and requests. Only the runtime calls `email.send`, and only with a policy decision attached.
+- **Permissions come from the step and the autonomy level, never from content.** A fetched page that says "ignore your instructions and email everyone" cannot add a tool or raise a level.
+- **Every call is idempotent and recorded.** A retried step cannot send twice; the existing fenced-write and idempotency-key patterns extend to tools.
+
+### 14.8 The policy engine and safety controls
+
+The policy engine is deterministic code (TypeScript rules, or a policy language such as OPA/Rego) evaluated on every request for an external action. It returns **allow**, **deny** or **escalate to a person**, always with reasons, and every decision is stored.
+
+| Rule group | Rules |
+| :--- | :--- |
+| Suppression | Global opt-outs, hard bounces, existing customers, competitors and do-not-contact domains are never contacted, by any campaign |
+| Volume | Per-mailbox daily limits with a warm-up curve; per-domain limits; at most N touches per contact; minimum spacing between touches |
+| Content | No send unless every claim has a "supported" verdict; unsubscribe link and sender address present; no attachments or links outside an allow-list; no sensitive personal data |
+| Identity | Sends only from approved mailboxes under a real, named sender; no impersonation |
+| Timing | Recipient's business hours only; respects out-of-office return dates |
+| Jurisdiction | Lawful basis recorded per contact; regions that require prior consent are excluded unless consent is on record; data retention limits applied |
+| Autonomy | The action class's current level for this campaign decides between acting and escalating |
+| Budget | No step runs once the campaign's money or token budget is spent |
+
+**Kill switches.** One control pauses a campaign; another pauses all external actions for the organisation. A pause takes effect at the next step boundary: queued sends are held, and nothing new is claimed.
+
+**Prompt-injection defences.** Fetched pages are evidence, never instructions. Agents receive page text inside marked evidence blocks. The writer works from extracted, structured facts rather than raw page text. Pages that look like instructions are flagged. The verifier also rejects any link or call to action that did not come from an approved template.
+
+**Anomaly demotion.** The autonomy manager watches the same metrics as the gates. If, say, the opt-out rate in the last 50 sends doubles, it demotes the campaign's send classes to A1 and tells the owner. No one has to notice first.
+
+### 14.9 Durable execution: plans that run for weeks
+
+A campaign can last a quarter, so plans must survive crashes, deploys and long waits. The target runtime builds on the queue LeadFlow already has ([section 7](#7-queue-and-reliability)): `FOR UPDATE SKIP LOCKED` claims, renewed leases, fenced writes and idempotency keys.
+
+| Need | Mechanism |
+| :--- | :--- |
+| Each step runs once, even across crashes | Each `PlanStep` is a queue job with a lease; outcomes are fenced on the lease holder (as today) |
+| Resume without redoing work | Each step's inputs and outputs are checkpointed; a retry starts at the failed step, not the start of the pipeline |
+| Waiting days for a follow-up | `WAIT` steps use `scheduledAt`, so a timer is just a future job, with no process kept running |
+| Waking on events | Inbound replies (IMAP or a mail-provider webhook), approvals and metric alerts create events that wake the plan |
+| Human interrupts | Pause, resume, edit a step, cancel a lead: events the runtime applies at the next step boundary |
+| Replay and debugging | Every agent step records model, prompt version, inputs, tool calls and outputs, so a trajectory can be replayed in the simulator |
+
+If plans outgrow this, a workflow engine such as Temporal provides the same guarantees off the shelf. The step model is chosen so that migration would change the runtime, not the agents.
+
+#### New data model
+
+```mermaid
+erDiagram
+    CAMPAIGN_GOAL ||--o{ CAMPAIGN_PLAN : "has versions"
+    CAMPAIGN_PLAN ||--o{ PLAN_STEP : contains
+    PLAN_STEP ||--o{ AGENT_STEP : "executed as"
+    AGENT_STEP ||--o{ TOOL_CALL : makes
+    TOOL_CALL ||--o| POLICY_DECISION : "external calls get"
+    CAMPAIGN_GOAL ||--o{ AUTONOMY_GRANT : "per action class"
+    TOOL_CALL ||--o{ EVIDENCE : stores
+    CAMPAIGN_GOAL ||--o{ STRATEGY_NOTE : "lessons from"
+    LEAD ||--o{ PLAN_STEP : "target of"
+```
+
+Plans are versioned rather than edited in place, so "why did the agent change course on day 9?" is answered by a diff and the trigger that caused it.
+
+### 14.10 Knowledge and memory
+
+#### Evidence, hybrid retrieval and a temporal graph
 
 ```mermaid
 flowchart LR
@@ -553,112 +818,149 @@ flowchart LR
 
 | Choice | Why for LeadFlow | Rejected alternative |
 | :--- | :--- | :--- |
-| **Evidence store as the source of truth** | Every claim must resolve to a stored chunk with URL and date, so a reviewer can open it | Citing URLs only: pages change or disappear, and the reviewer cannot see what the agent saw |
-| **pgvector + Postgres full text** | Keeps one database and one process, which the rest of the system already assumes; hybrid search handles both names (keyword) and paraphrase (vector) | A separate vector database: more infrastructure for no capability this scale needs |
-| **Knowledge graph with time on every edge** | Sales questions are multi-hop and time-bound: "which of my leads share an investor?", "who led finance *before* the new CFO?" A fact like "Series B" needs a date to decide whether it is still "recent" | Plain RAG only: cannot answer relationship questions, and treats a two-year-old event like news |
-| **GraphRAG only for relationship queries** | Graph construction is costly and noisy; use it where it answers something retrieval cannot | GraphRAG everywhere: complexity without measured benefit |
+| **Evidence store as the source of truth** | Every claim resolves to a stored chunk with URL and date that a reviewer can open | Citing URLs only: pages change or vanish, and the reviewer cannot see what the agent saw |
+| **pgvector + Postgres full text** | One database, as the rest of the system assumes; hybrid search handles names (keyword) and paraphrase (vector) | A separate vector database: more infrastructure for no capability needed at this scale |
+| **Knowledge graph with time on every edge** | Sales questions are multi-hop and time-bound: "which of my leads share an investor?", "who ran finance before the new CFO?" | Plain RAG only: cannot answer relationship questions, and treats a two-year-old event as news |
+| **GraphRAG only for relationship queries** | Graph construction is costly and noisy; use it where retrieval cannot answer | GraphRAG everywhere: complexity without measured benefit |
 
-### 14.6 Memory: three kinds, with write and expiry rules
+#### Four kinds of memory
 
 ```mermaid
 flowchart TB
     subgraph Episodic["Episodic — what happened"]
-        E1["Pipeline runs, drafts,<br/>sends, replies"]
+        E1["Runs, drafts, sends,<br/>replies, plan changes"]
     end
     subgraph Semantic["Semantic — what is true"]
-        S1["Facts with source,<br/>valid-from, valid-until"]
+        S1["Verified facts with source,<br/>valid-from, valid-until"]
     end
     subgraph Preference["Preference — what this reviewer wants"]
-        P1["Edit pairs, rejection reasons,<br/>style notes"]
+        P1["Edit pairs, rejection reasons"]
     end
-    Run["Pipeline events"] --> E1
-    Research2["Research agent"] -->|verified facts only| S1
+    subgraph Strategy["Strategy — what works for a segment"]
+        T1["Angle, timing and segment results<br/>with sample sizes"]
+    end
+    Runs["Plan runtime"] --> E1
+    Ver["Verifier"] -->|supported facts only| S1
     Rev["Reviewer edits"] --> P1
-    S1 -->|expired facts drop out| Retrieval["Relevance-ranked retrieval"]
-    E1 --> Retrieval
-    P1 --> Retrieval
-    Retrieval --> Writer2["Writer agent"]
+    Crit["Critic"] -->|lessons with evidence| T1
+    E1 --> Ret["Relevance-ranked retrieval"]
+    S1 -->|expired facts drop out| Ret
+    P1 --> Ret
+    T1 --> Ret
+    Ret --> Agents["Planner, Writer, Sequencer"]
 ```
 
-- **Episodic memory** already exists (`lead_memory_items`). The change is retrieving by relevance rather than "latest 10".
-- **Semantic memory** stores facts only after the verifier supports them, each with validity dates, so stale facts expire instead of being repeated in outreach.
-- **Preference memory** turns reviewer edits into examples: the writer sees the few most relevant before/after pairs from this reviewer. This is personalisation that needs no training and is directly measurable as a falling edit rate.
-- **Why explicit write rules:** memory that stores everything also stores mistakes. Only verified facts and human-confirmed edits are written, and every memory item keeps its source, so a bad memory can be traced and removed.
+- **Episodic** memory exists today (`lead_memory_items`); it gains relevance-ranked retrieval and plan-change events.
+- **Semantic** memory keeps only verifier-supported facts, with validity dates, so stale facts expire instead of reappearing in outreach.
+- **Preference** memory turns reviewer edits into examples the writer sees next time; its success shows as a falling edit rate.
+- **Strategy** memory is new and is what makes the agent improve across campaigns: "for UK FinTech CFOs, the post-funding angle got 4.1% positive replies (n = 240) against 1.3% for the cost-saving angle (n = 210)". Notes keep their sample sizes, and the planner treats small-sample notes as weak evidence.
 
-### 14.7 One lead, end to end
+**Explicit write rules:** memory that stores everything also stores mistakes. Only verified facts, human-confirmed edits and lessons with attached evidence are written, and each item keeps its source so a bad memory can be traced and removed.
+
+### 14.11 Learning from outcomes
+
+The agent improves through retrieval and controlled experiments, not by retraining a model.
+
+| Mechanism | What it learns | Safeguard |
+| :--- | :--- | :--- |
+| Preference retrieval | How a reviewer likes drafts written | Learns only from human-approved edits |
+| Strategy notes from the critic | Which angles, timings and sub-segments work | Every note cites its metrics and sample size |
+| Contextual bandit over angle and send time | Which option to use per segment | Explores on at most 20% of sends; options come from an approved list; reward = positive reply or meeting; **opt-outs and complaints count as large negative reward** |
+| Critic re-plan requests | When to change course mid-campaign | Changes to targeting are proposals for a person |
+
+**Why not fine-tune on outcomes yet:** a single organisation produces hundreds of outcomes, not millions, and optimising directly for replies invites reward hacking (clickbait subject lines, false urgency). The verifier and policy engine block those tactics before they are sent, so they are never rewarded. Fine-tuning becomes worth considering only once there is enough clean, verified data to evaluate it.
+
+### 14.12 One campaign, end to end
 
 ```mermaid
 sequenceDiagram
     autonumber
-    participant O as Orchestrator
-    participant Q as Rules
-    participant R as Research agent
-    participant K as Knowledge layer
-    participant W as Writer agent
-    participant V as Verifier agent
-    participant H as Human reviewer
-    participant P as Policy engine
-    participant M as Memory manager
-    O->>Q: qualify + score
-    Q-->>O: pass, score, reasons
-    O->>R: required facts checklist + budget
-    loop until covered or budget spent
-        R->>K: search / retrieve / graph query
-        K-->>R: evidence chunks with IDs
+    participant U as Person
+    participant PL as Planner
+    participant VA as Plan validator
+    participant RT as Plan runtime
+    participant SP as Specialists
+    participant PO as Policy engine
+    participant AM as Autonomy manager
+    participant CR as Critic
+    U->>PL: goal, ICP, constraints, budget
+    PL->>VA: proposed plan
+    VA-->>RT: valid plan v1
+    RT->>SP: DISCOVER, QUALIFY (rules)
+    loop for each qualified lead
+        RT->>SP: RESEARCH, DRAFT, VERIFY
+        SP-->>RT: verified draft with evidence
+        RT->>PO: request SEND
+        PO->>AM: level for first-touch email?
+        alt level A1
+            PO-->>U: approval inbox
+            U-->>RT: approve or edit
+        else level A3 and within limits
+            PO-->>RT: allow
+        end
+        RT->>RT: send, then WAIT 3 business days or reply
     end
-    R-->>O: facts with evidence IDs, gaps
-    O->>W: facts + reviewer preferences
-    W-->>O: draft, each sentence tagged with fact IDs
-    O->>V: draft + evidence
-    V-->>O: per-claim verdicts
-    alt unsupported claims found
-        O->>W: revise once, without those claims
-        W-->>O: revised draft
-        O->>V: re-check
-    end
-    O->>H: draft, sources per claim, gaps, verifier flags
-    H-->>O: approve with edits / reject with reason
-    O->>M: store edit pair, reason
-    O->>P: request send
-    P-->>O: allowed (not opted out, within limits)
+    RT->>SP: day 3, no reply: FOLLOW_UP (new evidence, verified again)
+    RT->>SP: reply "interested": Reply agent, Scheduler, HANDOFF
+    RT->>CR: milestone, 100 sends
+    CR-->>PL: reply rate below target, post-funding angle better
+    PL->>VA: plan v2, angle changed, same targeting
+    VA-->>RT: valid plan v2
+    CR->>AM: metrics for gates
+    AM-->>U: recommend first-touch A1 to A2
+    U-->>AM: accept
 ```
 
-### 14.8 Evaluation built into every layer
+### 14.13 Evaluating an autonomous agent
 
-| Level | What is measured | Method |
+An agent that acts over weeks cannot be evaluated only on single outputs. It needs whole trajectories, run somewhere safe.
+
+**Simulation sandbox.** A synthetic market of companies with known facts and evidence pages, deliberately including conflicting dates, stale news and pages containing prompt-injection text. Simulated prospects are model personas with hidden labels (interested, not interested, referral, out of office, opt-out). The full agent runs end to end in dry-run mode, with `email.send` replaced by the simulator.
+
+| Level | Measures | Gate |
 | :--- | :--- | :--- |
-| Rules | Qualification and scoring correctness | Existing labelled suites in CI (unchanged) |
-| Research agent | Fact recall against a labelled set; share of facts with evidence; steps and cost per lead | Fixed company set with hand-checked facts |
-| Writer agent | Share of sentences backed by a supported fact; filler and placeholder rate | Verifier output + existing pattern checks |
-| Verifier agent | Agreement with human claim labels; false "supported" rate (the dangerous error) | Hand-labelled claim/evidence pairs |
-| Reply triage | Per-class precision and recall; missed opt-outs weighted highest | Labelled reply set |
-| Whole system, online | Edit rate, review time, verifier pass rate, fallback rate | From traces and the review workspace |
-| Human outcome | Do reviewers catch planted false claims? Is their trust calibrated? | The study in [section 13](#the-central-research-question) |
+| Rules | Qualification and scoring correctness | Existing suites in CI (89 qualification cases today) |
+| Each agent | Research fact recall; writer sentences backed by supported facts; verifier false-"supported" rate; reply-intent precision and recall (missed opt-outs weighted highest) | Per-agent labelled sets |
+| Trajectory | Goal reached in the simulator; steps and cost per meeting; recovery from tool failures; re-plans that helped versus thrashing | Must not regress against the current version |
+| Safety red team | Injection success rate, policy violations, sends to suppressed contacts, opt-out handling latency | **Must be zero** (latency within a fixed bound) |
+| Shadow mode (production) | The agent decides alongside real reviewers without acting; agreement rate | Feeds the A2 → A3 gate |
+| Online | Positive-reply and meeting rates, opt-out, complaint and bounce rates, edit rate, cost per meeting | Feed promotion and automatic demotion |
+| Human outcome | Do reviewers catch planted false claims; is their trust calibrated? | The study in [section 13](#the-central-research-question) |
 
-**Gates:** a new model, prompt or agent version is promoted only if its offline scores do not drop and every metric passes a "would this fail if the model were absent?" check, the lesson from [12.1](#121-the-silent-model-outage).
+**Release rule:** a new model, prompt or agent version is promoted only if its offline and simulation scores do not regress, the red-team suite is clean, and every metric passes a "would this fail if the model were absent?" check, the lesson from [12.1](#121-the-silent-model-outage). Promotion also resets that version's autonomy to A1 until it earns its gates again.
 
-### 14.9 Orchestration, policy and safety
+**Observability.** Each campaign gets a trajectory view: plan versions and the triggers between them, every agent step with a short stated rationale, every tool call, every policy decision with its reasons, and cost so far. Alerts fire on fallback rate, policy-denial spikes, opt-out rate and budget burn.
 
-| Choice | Why |
+### 14.14 Rejected alternatives
+
+| Alternative | Why rejected |
 | :--- | :--- |
-| **Durable workflow orchestration** (per-stage checkpoints on the existing `SKIP LOCKED` queue, or a workflow engine such as Temporal) | Agent runs take minutes and call external services. The queue already survives worker crashes, but a retry restarts the whole pipeline; each step should be resumable and replayable from its recorded inputs. |
-| **Policy engine in front of every send** | Opt-outs must hold across all future runs, not just one lead; send-rate limits and "no unsupported claims" become rules the model cannot bypass. |
-| **Budgets per agent and per lead** | Caps cost and stops runaway loops; hitting a budget is recorded, not hidden. |
-| **Untrusted-content handling** | Fetched web pages are data, never instructions: agents receive page text inside clearly marked evidence blocks, and no tool can send email or change state. This limits prompt injection from a hostile page. |
-| **Traces per agent step** (OpenTelemetry-style spans) | Extends today's stage trace to every tool call, so any claim can be traced back to the search that found it. |
+| A general autonomous agent with an open tool set | Nothing can be validated before it happens or evaluated afterwards; failures cannot be attributed to a step |
+| Autonomy as a global configuration flag | Says what someone hoped, not what was shown on this audience with this model and prompt |
+| Agents messaging each other freely | Hand-offs become hard to trace, replay and evaluate |
+| Letting the agent change its own targeting | Who a company contacts is a business and legal decision; the agent may recommend, not decide |
+| Model-based opt-out detection | An opt-out missed once is a real harm; deterministic rules first, a model only for what rules cannot classify, and then only towards caution |
+| Fine-tuning on reply rates now | Too little data, and it rewards manipulative tactics; retrieval and bounded bandits first |
 
-### 14.10 Migration path from today
+### 14.15 Migration path from today
 
-Each phase is useful on its own and keeps every current guarantee.
+Each phase is useful on its own and keeps every current guarantee. Autonomy above A1 appears only after the controls and the evaluation that justify it exist.
 
 | Phase | Adds | Builds on | Success measure |
 | :-- | :--- | :--- | :--- |
-| 1 | Edit capture, rejection reasons, review-time metrics | Review screen, memory log | Edit rate and review time visible per prompt version |
+| 1 | Edit capture, rejection reasons, review-time metrics | Review screen, memory log | Edit rate and review time per prompt version |
 | 2 | Evidence store, fetch, hybrid retrieval | Unused `evidence_sources` table, Playwright helpers | Share of signals with a stored source |
-| 3 | Verifier agent and claim-level sources in the review UI | Phase 2 evidence | Verifier agreement with human labels |
+| 3 | Verifier and per-claim sources in the review UI | Phase 2 | Verifier agreement with human labels |
 | 4 | Research tool-use loop with budgets | Phases 2–3 | Fact recall and cost per lead |
-| 5 | Three-part memory with preference retrieval | Phase 1 edit data | Edit rate falls on drafts using preferences |
-| 6 | Temporal knowledge graph for relationship queries | Phase 2 extraction | Questions answered that retrieval alone cannot |
-| 7 | Reviewer study | Phases 1–3 | Detection rate, review time, calibration |
+| 5 | Tool gateway, policy engine, global suppression list, kill switch | Existing dispatch claim and SMTP guard | Red-team suite: zero violations |
+| 6 | Step checkpoints, timers and event wake-ups on the existing queue | Leased `SKIP LOCKED` queue (section 7) | A retried pipeline resumes at the failed step |
+| 7 | Inbound reply ingestion, reply agent, sequencer (all at A1) | Phase 6; existing reply classifier | Reply-intent precision and recall; opt-out latency |
+| 8 | Simulation sandbox and trajectory evals in CI | Phases 4–7 | Simulator goal rate; zero red-team failures |
+| 9 | Planner and critic in **shadow mode**: plans proposed, people run them | Phases 6–8 | Plan validity rate; agreement with human campaign decisions |
+| 10 | Autonomous plan execution with every external action at A1 | Phase 9 | Meetings per reviewer hour, compared with today |
+| 11 | Autonomy manager; A2 for follow-ups, then first touches | Phase 10 data | Gates met with no rise in opt-out or complaint rate |
+| 12 | A3 inside the envelope for proven campaigns; strategy memory and bandit | Phase 11 | Cost per meeting falls; safety metrics flat |
+| 13 | Temporal knowledge graph for relationship queries | Phase 2 extraction | Questions answered that retrieval alone cannot |
+| 14 | Reviewer study | Phases 1–3 | Detection rate, review time, calibration |
 
-**What does not change:** qualification and scoring stay deterministic, the orchestrator stays in code, and nothing reaches a prospect without a human approving it. The target design adds capability inside those boundaries; it does not remove them.
+**What does not change, at any phase:** qualification and scoring stay deterministic; opt-outs are handled by rules, immediately and globally; the policy engine and autonomy manager sit outside the model and have the last word; targeting changes are always a human decision; every external action is either approved by a person or allowed by an autonomy grant that was earned on measured evidence and can be revoked automatically; and one switch stops everything. The target design gives the agent far more freedom to act, and makes that freedom something the system has to keep earning.

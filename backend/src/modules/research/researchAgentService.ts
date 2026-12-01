@@ -5,9 +5,9 @@ import logger from '../../shared/logger.js';
 import { z } from 'zod';
 import { throwIfDependencyDown } from '../../shared/dependencyErrors.js';
 import { generate, type ModelCallSpec } from '../runtime/modelGateway.js';
+import { runResearchWorker, type ResearchWorkerResult } from './researchWorker.js';
 
 /** Prompt versions: bump when a prompt changes, so outputs stay comparable. */
-export const SEARCH_COMPANY_PROMPT_VERSION = 'search-company-v1';
 export const RESEARCH_PROMPT_VERSION = 'research-brief-v1';
 
 // Output validation schema
@@ -43,64 +43,17 @@ export type ResearchRunResult = ResearchAgentOutput & {
   fallbackReason?: string;
   model: string;
   tools: string[];
+  /** What the research worker confirmed from sources, and what it could not. */
+  research: ResearchWorkerResult;
 };
+
+const TOOLS = ['get_company_profile', 'get_signals', 'get_history', 'research_worker'];
 
 export class ResearchAgentService {
 
   // --------------------------------------------------------------------------
   // AGENT DETERMINISTIC TOOLS
   // --------------------------------------------------------------------------
-
-  /**
-   * Tool 1: search_company(domain)
-   * Asks Gemini what it knows about the domain (model knowledge, no live web search).
-   */
-  static async search_company(domain: string) {
-    logger.info(`🔍 [Agent Tool: search_company] Querying web profile for domain: ${domain}`);
-    try {
-      const callSpec: ModelCallSpec = {
-        purpose: 'research.search_company',
-        promptVersion: SEARCH_COMPANY_PROMPT_VERSION,
-        model: MODELS.fast,
-        generationConfig: {
-          responseMimeType: 'application/json',
-          temperature: 0.1,
-        },
-      };
-
-      const prompt = `Research the company at domain "${domain}" using publicly available information.
-
-Return a JSON object with real, factual information:
-{
-  "domain": "${domain}",
-  "headline": "One-sentence company description",
-  "overview": "2-3 sentence company overview based on their website/public info",
-  "targetMarket": "Who do they sell to",
-  "keyProducts": ["product1", "product2"],
-  "recentNews": "Any recent news or announcements"
-}
-
-Return only verifiable facts. Use null for unknown fields.`;
-
-      const response = await generate(callSpec, prompt);
-      const text = response.text().trim();
-      const jsonMatch = text.match(/\{[\s\S]*\}/);
-      const result = jsonMatch ? JSON.parse(jsonMatch[0]) : JSON.parse(text);
-      return { ...result, _agent: { generatedBy: 'llm' } };
-    } catch (err: any) {
-      throwIfDependencyDown(err, 'Research model (search_company)');
-      logger.warn(`[search_company] Web search failed for ${domain}: ${err.message}`);
-      return {
-        domain,
-        headline: `${domain} - Company Profile`,
-        overview: `Company operating at ${domain}. Web research temporarily unavailable.`,
-        targetMarket: 'B2B',
-        keyProducts: [],
-        recentNews: null,
-          _agent: { generatedBy: 'fallback', fallbackReason: err.message || String(err) },
-      };
-    }
-  }
 
   /**
    * Tool 2: get_signals(companyId)
@@ -173,17 +126,36 @@ Return only verifiable facts. Use null for unknown fields.`;
   /**
    * Runs the bounded AI research agent using tool-collected context and validates output.
    */
-  static async runResearch(companyId: string): Promise<ResearchRunResult> {
+  /**
+   * The research brief. The research worker (researchWorker.ts) gathers
+   * facts from sources, each with a verified quote, and lists what it could
+   * not confirm; it replaced `search_company`, which answered from model
+   * memory. The brief model then synthesises from the profile, signals,
+   * history and those facts only.
+   */
+  static async runResearch(companyId: string, leadId?: string): Promise<ResearchRunResult> {
     const profile = await this.get_company_profile(companyId);
     const signals = await this.get_signals(companyId);
     const history = await this.get_history(companyId);
-    const webInfo = await this.search_company(profile.domain);
+    const lead = leadId
+      ? await prisma.lead.findUnique({ where: { id: leadId }, select: { fullName: true, role: true, contactRole: true, leadScore: true } })
+      : await prisma.lead.findFirst({ where: { companyId }, orderBy: { leadScore: 'desc' }, select: { fullName: true, role: true, contactRole: true, leadScore: true } });
+    const research = await runResearchWorker({
+      companyId,
+      leadScore: lead?.leadScore ?? null,
+      contactName: lead?.fullName ?? null,
+      contactRole: lead?.role ?? lead?.contactRole ?? null,
+    });
 
     const toolPayload = {
       profile,
       signals,
       history,
-      webInfo,
+      // Verified facts only: each value's quote was found verbatim on a stored page.
+      research: {
+        facts: research.facts.map((f) => ({ field: f.field, value: f.value, quote: f.quote, source: f.publisher ?? f.url, published: f.publishedAt })),
+        notConfirmed: research.gaps.map((g) => g.label),
+      },
     };
 
     let rawJson: any = null;
@@ -212,7 +184,7 @@ Analyze the company's growth trajectory, pain points, signals, and qualification
 Synthesize a deep intelligence brief.
 
 CRITICAL RULES:
-1. Ground every claim in the provided evidence. DO NOT hallucinate.
+1. Ground every claim in the provided evidence. DO NOT hallucinate. Use only research.facts for facts about the company beyond the stored profile and signals; where research.notConfirmed lists something, say it is unconfirmed rather than guessing.
 2. Return ONLY a valid JSON object matching this EXACT schema:
 {
   "summary": "2-3 sentences synthesizing company identity, recent funding, and scaling trajectory",
@@ -272,11 +244,12 @@ CRITICAL RULES:
         confidenceScore: finalOutput.confidence,
         rawToolOutputs: {
           ...toolPayload,
+          research_worker: JSON.parse(JSON.stringify(research)),
           _agentRun: {
             generatedBy,
             ...(fallbackReason ? { fallbackReason } : {}),
             model: MODELS.fast,
-            tools: ['get_company_profile', 'get_signals', 'get_history', 'search_company'],
+            tools: TOOLS,
           },
         },
         agentVersion: 'v2.0.0-react',
@@ -289,7 +262,8 @@ CRITICAL RULES:
       generatedBy,
       ...(fallbackReason ? { fallbackReason } : {}),
       model: MODELS.fast,
-      tools: ['get_company_profile', 'get_signals', 'get_history', 'search_company'],
+      tools: TOOLS,
+      research,
     };
   }
 

@@ -66,8 +66,24 @@ interface FactInputs {
     evidenceQuote: string | null;
     evidenceDate: Date | null;
   }>;
-  dossier?: { summary: string | null; painPoints: unknown } | null;
+  dossier?: { summary: string | null; painPoints: unknown; rawToolOutputs?: unknown } | null;
 }
+
+/** Facts the research worker confirmed, each with a quote verified on a stored page. */
+const researchFactsOf = (dossier: FactInputs['dossier']) => {
+  const worker = (dossier?.rawToolOutputs as { research_worker?: { facts?: unknown } } | null | undefined)?.research_worker;
+  return Array.isArray(worker?.facts)
+    ? (worker!.facts as Array<{ field: string; value: string; quote: string; chunkId: string; url: string; publishedAt: string | null }>)
+        .filter((f) => f && typeof f.value === 'string' && typeof f.quote === 'string' && typeof f.chunkId === 'string')
+    : [];
+};
+
+const FIELD_LABELS: Record<string, string> = {
+  what_they_do: 'What the company does',
+  headcount: 'Headcount',
+  recent_event: 'Recent event',
+  contact_role: "The contact's role",
+};
 
 /** The numbered facts a draft may cite: signals first, then record data, then inferences. */
 export const buildFacts = ({ company, contactRole, signals, dossier }: FactInputs): DraftFact[] => {
@@ -82,6 +98,15 @@ export const buildFacts = ({ company, contactRole, signals, dossier }: FactInput
       chunkId: s.evidenceChunkId,
       quote: s.evidenceQuote,
       date: s.evidenceDate ? s.evidenceDate.toISOString().slice(0, 10) : null,
+    });
+  }
+  // Research findings are evidence like quoted signals: the verifier reads
+  // their stored passage.
+  for (const f of researchFactsOf(dossier)) {
+    facts.push({
+      kind: 'evidence',
+      text: `${FIELD_LABELS[f.field] ?? f.field}: ${f.value}. Source says: "${f.quote}"`,
+      sourceUrl: f.url, chunkId: f.chunkId, quote: f.quote, date: f.publishedAt,
     });
   }
   const profile = [

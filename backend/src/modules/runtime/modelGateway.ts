@@ -27,6 +27,12 @@ export interface ModelCallSpec {
   generationConfig?: GenerationConfig;
   /** Tools passed through to the API, e.g. Google Search grounding. */
   tools?: unknown[];
+  /**
+   * How much hidden reasoning the model may do. `low` suits extraction (a
+   * read returns the same answer with no thinking tokens, about 10x faster);
+   * omit it for judgement calls until an evaluation shows no loss.
+   */
+  thinkingLevel?: 'low' | 'medium' | 'high';
 }
 
 export class BudgetExceededError extends Error {
@@ -52,22 +58,28 @@ const usageOf = (response: EnhancedGenerateContentResponse | null): Usage => {
   };
 };
 
+/** Throws BudgetExceededError when the current job has spent its budget. */
+export const assertWithinBudget = async () => {
+  const run = currentRun();
+  const budget = env.PIPELINE_RUN_BUDGET_USD;
+  if (!run.jobId || budget <= 0) return;
+  const spent = await jobSpend(run.jobId);
+  if (spent >= budget) {
+    throw new BudgetExceededError(`run budget of $${budget.toFixed(2)} spent ($${spent.toFixed(4)}); PIPELINE_RUN_BUDGET_USD`);
+  }
+};
+
 export const generate = async (spec: ModelCallSpec, prompt: string): Promise<EnhancedGenerateContentResponse> => {
   const run = currentRun();
   const requestedModel = spec.model ?? MODELS.fast;
-  const budget = env.PIPELINE_RUN_BUDGET_USD;
-  if (run.jobId && budget > 0) {
-    const spent = await jobSpend(run.jobId);
-    if (spent >= budget) {
-      throw new BudgetExceededError(`run budget of $${budget.toFixed(2)} spent ($${spent.toFixed(4)}); PIPELINE_RUN_BUDGET_USD`);
-    }
-  }
+  await assertWithinBudget();
 
   return withSpan('chat', requestedModel, {
     'gen_ai.provider.name': 'gcp.gemini',
     'gen_ai.request.model': requestedModel,
     'leadflow.purpose': spec.purpose,
     'leadflow.prompt_version': spec.promptVersion,
+    ...(spec.thinkingLevel ? { 'leadflow.thinking_level': spec.thinkingLevel } : {}),
     ...(spec.generationConfig?.temperature !== undefined ? { 'gen_ai.request.temperature': spec.generationConfig.temperature } : {}),
   }, async (span) => {
     const started = Date.now();
@@ -77,7 +89,9 @@ export const generate = async (spec: ModelCallSpec, prompt: string): Promise<Enh
     try {
       const model = createLlmClient().getGenerativeModel({
         model: requestedModel,
-        ...(spec.generationConfig ? { generationConfig: spec.generationConfig } : {}),
+        ...(spec.generationConfig || spec.thinkingLevel
+          ? { generationConfig: { ...spec.generationConfig, ...(spec.thinkingLevel ? { thinkingConfig: { thinkingLevel: spec.thinkingLevel } } : {}) } as GenerationConfig }
+          : {}),
         ...(spec.tools ? { tools: spec.tools as any } : {}),
       });
       response = (await model.generateContent(prompt)).response;

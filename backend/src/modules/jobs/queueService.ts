@@ -317,6 +317,7 @@ export class QueueService {
               noEvidenceReason: result.evidence.noEvidenceReason,
               excerptsFrom: result.evidence.excerptsFrom,
               collection: result.evidence.collection,
+              retrieval: result.evidence.retrieval,
             })
           );
 
@@ -328,8 +329,19 @@ export class QueueService {
 
           // Stage 5: AI Research Agent Dossier Synthesis
           await this.runTracedStage(job, leadId, companyId, runId, 'Research synthesis',
-            () => ResearchAgentService.runResearch(companyId),
-            (result) => ({ generatedBy: result.generatedBy, fallbackReason: result.fallbackReason, model: result.model, tools: result.tools })
+            () => ResearchAgentService.runResearch(companyId, leadId),
+            (result) => ({
+              generatedBy: result.generatedBy, fallbackReason: result.fallbackReason, model: result.model, tools: result.tools,
+              research: {
+                status: result.research.status,
+                facts: result.research.facts.map((f) => ({ field: f.field, value: f.value, source: f.publisher ?? f.url, published: f.publishedAt })),
+                gaps: result.research.gaps,
+                steps: result.research.steps,
+                stepBudget: result.research.stepBudget,
+                retrieval: result.research.retrieval,
+                webSearch: result.research.webSearch,
+              },
+            })
           );
 
           // Stage 6: Evidence-Grounded Outreach Personalization

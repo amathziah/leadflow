@@ -762,6 +762,14 @@ model EvidenceChunk {
   text       String
   charStart  Int              // offsets into EvidenceDocument.text
   charEnd    Int
+  // Hybrid retrieval (Phase 1). The header says where the passage comes from
+  // (company, page type, title, path, date) and is embedded with the text;
+  // the text and its offsets are unchanged. Postgres arrays, not pgvector,
+  // until the database has the extension.
+  contextHeader  String?
+  embedding      Float[]
+  embeddingModel String?
+  embeddedAt     DateTime?
 
   document   EvidenceDocument @relation(fields: [documentId], references: [id], onDelete: Cascade)
   signals    CompanySignal[]

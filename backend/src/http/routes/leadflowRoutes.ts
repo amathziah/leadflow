@@ -215,7 +215,7 @@ router.post('/leads/:id/research', async (req: Request, res: Response) => {
     const lead = await prisma.lead.findUnique({ where: { id: req.params.id } });
     if (!lead || !lead.companyId) return res.status(404).json({ success: false, error: 'Lead company not found' });
 
-    const dossier = await ResearchAgentService.runResearch(lead.companyId);
+    const dossier = await ResearchAgentService.runResearch(lead.companyId, lead.id);
     res.json({ success: true, data: dossier });
   } catch (error: any) {
     res.status(500).json({ success: false, error: error.message });

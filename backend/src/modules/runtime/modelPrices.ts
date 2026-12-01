@@ -27,6 +27,8 @@ const AGGREGATORS = 'third-party price aggregators (apidog.com, justinmckelvey.c
 export const DEFAULT_PRICES: PriceEntry[] = [
   // Introductory rate to 31 Dec 2026, then standard rate.
   { model: 'gemini-3.8-flash', from: '2026-01-01', input: 0.75, output: 3.75, cachedInput: 0.075, searchPer1000: 14, source: AGGREGATORS },
+  // Embeddings bill on input tokens only.
+  { model: 'gemini-embedding-2', from: '2026-01-01', input: 0.2, output: 0, source: 'third-party price aggregators (tokencost.app, openrouter.ai), checked 2026-12-02' },
   { model: 'gemini-3.8-flash', from: '2027-01-01', input: 1.5, output: 7.5, cachedInput: 0.15, searchPer1000: 14, source: AGGREGATORS },
 ];
 

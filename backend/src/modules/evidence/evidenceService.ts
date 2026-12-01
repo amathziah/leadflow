@@ -11,6 +11,9 @@ import { newsProvider, NewsSearchUnavailableError } from './newsSearch.js';
 import { bareDomain, isAboutCompany } from './newsRelevance.js';
 import { env } from '../../config/env.js';
 import { withSpan } from '../../shared/telemetry.js';
+import { throwIfDependencyDown } from '../../shared/dependencyErrors.js';
+import { embed, EMBEDDING_MODEL } from '../runtime/embeddings.js';
+import { contextHeader, fuseRankings, nearest } from './retrieval.js';
 
 /**
  * Evidence store (G2, piece 1): a company's own web pages, fetched, reduced to
@@ -465,8 +468,26 @@ export class EvidenceService {
     const fresh = hits.filter((h) => !seen.has(h.url) && !(domain && bareDomain(h.url)?.endsWith(domain)));
     result.known = hits.length - fresh.length;
 
+    await this.storeExternalArticles(company, domain, fresh.slice(0, maxFetches), result);
+    logger.info(`📰 News for ${company.name} via ${provider.name}: ${result.hits} hits, ${result.known} known, ${result.stored} stored, ${result.offTopic} off topic, ${result.skipped.length} skipped.`);
+    return result;
+  }
+
+  /**
+   * Fetch third-party articles proposed by a search, keep the ones about this
+   * company (newsRelevance.ts) and store them as NEWS with their publisher.
+   * Shared by news collection and the research worker's web search.
+   */
+  static async storeExternalArticles(
+    company: { id: string; name: string },
+    domain: string | null,
+    hits: Array<{ url: string; seenAt: Date | null; publisher: string }>,
+    result: Pick<NewsResult, 'fetched' | 'stored' | 'unchanged' | 'offTopic' | 'chunks' | 'skipped'>
+  ): Promise<string[]> {
+    const companyId = company.id;
+    const storedUrls: string[] = [];
     const scratch = { rendered: { tried: MAX_RENDERS, helped: 0 } } as CollectResult; // no browser rendering for news
-    for (const hit of fresh.slice(0, maxFetches)) {
+    for (const hit of hits) {
       const record = (status: CrawlStatus, error: string | null, documentUrl: string | null = null) =>
         prisma.crawlTarget.upsert({
           where: { companyId_url: { companyId, url: hit.url } },
@@ -498,6 +519,7 @@ export class EvidenceService {
           result.stored++;
           result.chunks += outcome.chunks;
         } else result.unchanged++;
+        storedUrls.push(url);
         await record(outcome.changed ? CrawlStatus.STORED : CrawlStatus.UNCHANGED, null, url);
       } catch (err: any) {
         const reason = String(err?.message || err).slice(0, 300);
@@ -506,8 +528,7 @@ export class EvidenceService {
         if (err instanceof RateLimitedError) continue; // that outlet only
       }
     }
-    logger.info(`📰 News for ${company.name} via ${provider.name}: ${result.hits} hits, ${result.known} known, ${result.stored} stored, ${result.offTopic} off topic, ${result.skipped.length} skipped.`);
-    return result;
+    return storedUrls;
   }
 
   /** Crawl targets for a company, best first. */
@@ -561,6 +582,88 @@ export class EvidenceService {
       return doc.id;
     });
     return { changed: true, chunks: chunks.length, documentId };
+  }
+
+  /**
+   * Embed a company's live passages that have no vector yet, each with its
+   * context header (retrieval.ts). At most `limit` per call, so a large store
+   * is indexed over several runs. Returns how many were embedded.
+   */
+  static async indexChunks(companyId: string, limit = 400): Promise<number> {
+    const pending = await prisma.evidenceChunk.findMany({
+      where: { companyId, embeddedAt: null, document: { retiredAt: null } },
+      select: {
+        id: true, text: true,
+        document: { select: { url: true, title: true, sourceType: true, publisher: true, publishedAt: true, company: { select: { name: true } } } },
+      },
+      orderBy: { document: { fetchedAt: 'desc' } },
+      take: limit,
+    });
+    if (pending.length === 0) return 0;
+    const headers = pending.map((c) => contextHeader({ ...c.document, companyName: c.document.company.name }));
+    const vectors = await embed('embedding.index', pending.map((c, i) => `${headers[i]}\n\n${c.text}`), 'document');
+    const now = new Date();
+    await prisma.$transaction(pending.map((c, i) => prisma.evidenceChunk.update({
+      where: { id: c.id },
+      data: { contextHeader: headers[i], embedding: vectors[i], embeddingModel: EMBEDDING_MODEL, embeddedAt: now },
+    })));
+    return pending.length;
+  }
+
+  /**
+   * Hybrid retrieval over a company's live passages for several topics at
+   * once: keyword ranking (Postgres full text, on `keywords`) and semantic
+   * ranking (embeddings, on `meaning`), fused per topic with reciprocal rank
+   * fusion. One embedding call covers all topics. If embeddings are
+   * unavailable, falls back to keyword ranking and says so; inside the queued
+   * pipeline an outage defers the run instead.
+   */
+  static async hybridSearch(companyId: string, topics: Array<{ keywords: string; meaning: string }>, perTopic = 3) {
+    let mode: 'hybrid' | 'keyword' = 'hybrid';
+    let note: string | undefined;
+    let queryVectors: number[][] = [];
+    let passages: Array<{ id: string; embedding: number[] }> = [];
+    try {
+      await this.indexChunks(companyId);
+      queryVectors = await embed('embedding.query', topics.map((t) => t.meaning), 'query');
+      passages = await prisma.evidenceChunk.findMany({
+        where: { companyId, embeddedAt: { not: null }, document: { retiredAt: null } },
+        select: { id: true, embedding: true },
+      });
+    } catch (err: any) {
+      throwIfDependencyDown(err, 'Embedding model');
+      mode = 'keyword';
+      note = `semantic search unavailable (${String(err?.message || err).slice(0, 120)}); keyword ranking only`;
+    }
+
+    const keywordHits = await Promise.all(topics.map((t) => this.search(companyId, t.keywords, 20)));
+    const recency = new Map<string, number>();
+    for (const hit of keywordHits.flat()) recency.set(hit.chunkId, hit.publishedAt?.getTime() ?? 0);
+
+    const chosen = new Map<string, { score: number; topic: number }>();
+    topics.forEach((_, i) => {
+      const rankings = [keywordHits[i].map((h) => h.chunkId)];
+      if (mode === 'hybrid') rankings.push(nearest(queryVectors[i], passages, 20));
+      for (const { id, score } of fuseRankings(rankings, recency).slice(0, perTopic)) {
+        const seen = chosen.get(id);
+        if (!seen || score > seen.score) chosen.set(id, { score, topic: i });
+      }
+    });
+
+    const rows = await prisma.evidenceChunk.findMany({
+      where: { id: { in: [...chosen.keys()] } },
+      select: {
+        id: true, text: true, charStart: true, charEnd: true,
+        document: { select: { id: true, url: true, title: true, sourceType: true, publisher: true, publishedAt: true, fetchedAt: true } },
+      },
+    });
+    const hits = rows.map((r) => ({
+      chunkId: r.id, text: r.text, charStart: r.charStart, charEnd: r.charEnd,
+      documentId: r.document.id, url: r.document.url, title: r.document.title, sourceType: r.document.sourceType as string,
+      publisher: r.document.publisher, publishedAt: r.document.publishedAt, fetchedAt: r.document.fetchedAt,
+      rank: chosen.get(r.id)!.score, topic: chosen.get(r.id)!.topic,
+    }));
+    return { mode, note, hits, embeddedPassages: passages.length };
   }
 
   /**

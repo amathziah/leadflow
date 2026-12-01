@@ -159,10 +159,13 @@ export const buildNewsPrompt = (companyName: string, domain: string | null, days
   `Only articles from news outlets, trade press or analysts${domain ? `, not pages on ${domain} itself` : ''}. ` +
   `Make sure each article is about this company, not another organisation with a similar name. List each article's title and publisher.`;
 
-export const geminiNewsProvider: NewsProvider = {
-  name: 'gemini',
-  async search({ companyName, domain, days, limit }) {
-    if (!hasUsableGeminiKey()) throw new NewsSearchUnavailableError('no Gemini key configured');
+/**
+ * One Google-grounded search (shared daily cap): ask with `prompt`, keep only
+ * the source links Google returns, resolved and address-checked. Used by news
+ * collection and by the research worker's web search.
+ */
+export const groundedSearch = async (purpose: string, promptVersion: string, prompt: string, limit: number): Promise<NewsHit[]> => {
+  if (!hasUsableGeminiKey()) throw new NewsSearchUnavailableError('no Gemini key configured');
     const today = new Date().toISOString().slice(0, 10);
     if (groundedDay !== today) {
       groundedDay = today;
@@ -175,15 +178,16 @@ export const geminiNewsProvider: NewsProvider = {
     let response: any;
     try {
       const callSpec: ModelCallSpec = {
-        purpose: 'news',
-        promptVersion: NEWS_PROMPT_VERSION,
+        purpose,
+        promptVersion,
         model: MODELS.fast,
         // The SDK predates this tool's typings; the API accepts it as is.
         tools: [{ googleSearch: {} } as any],
         generationConfig: { temperature: 0 },
       };
-      response = await generate(callSpec, buildNewsPrompt(companyName, domain, days));
+      response = await generate(callSpec, prompt);
     } catch (err: any) {
+      if (err?.name === 'BudgetExceededError') throw err; // a spent budget stops the run, not just the search
       throw new NewsSearchUnavailableError(`Gemini search grounding failed: ${String(err?.message || err).slice(0, 200)}`);
     }
     const chunks: any[] = response?.candidates?.[0]?.groundingMetadata?.groundingChunks ?? [];
@@ -196,7 +200,12 @@ export const geminiNewsProvider: NewsProvider = {
       hits.push({ url, title: '', seenAt: null, publisher: String(chunk.web.title ?? new URL(url).hostname) });
     }
     return hits;
-  },
+};
+
+export const geminiNewsProvider: NewsProvider = {
+  name: 'gemini',
+  search: ({ companyName, domain, days, limit }) =>
+    groundedSearch('news', NEWS_PROMPT_VERSION, buildNewsPrompt(companyName, domain, days), limit),
 };
 
 export const newsProvider = (): NewsProvider | null =>

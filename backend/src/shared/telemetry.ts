@@ -45,7 +45,7 @@ export const shutdownTelemetry = async () => {
 
 const tracer = () => trace.getTracer('leadflow', GENAI_SEMCONV_VERSION);
 
-export type SpanKindName = 'invoke_workflow' | 'invoke_agent' | 'chat' | 'execute_tool';
+export type SpanKindName = 'invoke_workflow' | 'invoke_agent' | 'chat' | 'embeddings' | 'execute_tool';
 
 /**
  * Run `fn` inside a span named "<operation> <target>", with GenAI

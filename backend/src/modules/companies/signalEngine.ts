@@ -43,6 +43,8 @@ export interface SignalEvidenceSummary {
   excerptsFrom?: { website: number; news: number };
   /** What refreshing the evidence did this run (absent when it was fresh enough). */
   collection?: EvidenceCollection;
+  /** How excerpts were found: hybrid (keyword + embeddings) or keyword only, and why. */
+  retrieval?: { mode: "hybrid" | "keyword"; embeddedPassages: number; note?: string };
 }
 
 /** The website crawl and news search run before detection, for the trace. */
@@ -52,15 +54,19 @@ export interface EvidenceCollection {
 }
 
 /** Topics searched in a company's evidence, one query per signal family. */
-const SIGNAL_QUERIES = [
-  'funding round raised investment series investors valuation',
-  'hiring careers jobs open roles join team growing',
-  'expansion new market office launch country region',
-  'appointed chief officer joins leadership executive president',
-  'launch introduces announces new product feature',
-  'partnership partner collaboration agreement together',
-  'acquisition acquires acquired merger',
-  'award recognized named leader',
+/**
+ * Signal topics, each searched two ways (hybrid retrieval): `keywords` for
+ * full-text ranking, `meaning` as a sentence for semantic ranking.
+ */
+const SIGNAL_TOPICS = [
+  { keywords: 'funding round raised investment series investors valuation', meaning: 'The company raised a funding round from investors at a new valuation.' },
+  { keywords: 'hiring careers jobs open roles join team growing', meaning: 'The company is hiring and growing its team, with open roles.' },
+  { keywords: 'expansion new market office launch country region', meaning: 'The company expanded into a new country, market or region, or opened a new office.' },
+  { keywords: 'appointed chief officer joins leadership executive president', meaning: 'A new executive or leader joined or was appointed at the company.' },
+  { keywords: 'launch introduces announces new product feature', meaning: 'The company launched or announced a new product or feature.' },
+  { keywords: 'partnership partner collaboration agreement together', meaning: 'The company announced a partnership or agreement with another organisation.' },
+  { keywords: 'acquisition acquires acquired merger', meaning: 'The company acquired another company, or was acquired or merged.' },
+  { keywords: 'award recognized named leader', meaning: 'The company won an award or was recognised in a ranking.' },
 ];
 /** Re-fetch a company's pages when the newest stored page is older than this. */
 const EVIDENCE_MAX_AGE_DAYS = 7;
@@ -124,6 +130,7 @@ export class SignalEngine {
     // For the trace: what the crawl and news search did, and where the
     // excerpts the model saw came from.
     detection.evidence.collection = gathered.collection;
+    detection.evidence.retrieval = gathered.retrieval;
     detection.evidence.excerptsFrom = {
       website: gathered.excerpts.filter((e) => !e.publisher).length,
       news: gathered.excerpts.filter((e) => e.publisher).length,
@@ -185,7 +192,7 @@ export class SignalEngine {
    * most likely to contain signals: the best chunks for each signal topic,
    * most relevant first, most recent breaking ties.
    */
-  static async gatherEvidence(companyId: string): Promise<{ excerpts: EvidenceExcerpt[]; reason?: string; collection?: EvidenceCollection }> {
+  static async gatherEvidence(companyId: string): Promise<{ excerpts: EvidenceExcerpt[]; reason?: string; collection?: EvidenceCollection; retrieval?: SignalEvidenceSummary["retrieval"] }> {
     const newest = await prisma.evidenceDocument.findFirst({ where: { companyId, retiredAt: null }, orderBy: { fetchedAt: 'desc' } });
     const stale = !newest || Date.now() - newest.fetchedAt.getTime() > EVIDENCE_MAX_AGE_DAYS * 86400000;
     let collectError: string | undefined;
@@ -217,22 +224,20 @@ export class SignalEngine {
       }
     }
 
-    const best = new Map<string, Awaited<ReturnType<typeof EvidenceService.search>>[number]>();
-    for (const query of SIGNAL_QUERIES) {
-      for (const hit of await EvidenceService.search(companyId, query, 3)) {
-        const seen = best.get(hit.chunkId);
-        if (!seen || hit.rank > seen.rank) best.set(hit.chunkId, hit);
-      }
-    }
-    const picked = [...best.values()]
+    // Hybrid retrieval: the best passages per signal topic, by keyword and by
+    // meaning, fused; then the best overall, most recent breaking ties.
+    const found = await EvidenceService.hybridSearch(companyId, SIGNAL_TOPICS, 3);
+    const retrieval = { mode: found.mode, embeddedPassages: found.embeddedPassages, ...(found.note ? { note: found.note } : {}) };
+    const picked = found.hits
       .sort((a, b) => b.rank - a.rank || (b.publishedAt?.getTime() ?? 0) - (a.publishedAt?.getTime() ?? 0))
       .slice(0, MAX_EXCERPTS);
 
     if (picked.length === 0) {
-      return { excerpts: [], reason: collectError ?? 'stored pages contain nothing matching signal topics', collection };
+      return { excerpts: [], reason: collectError ?? 'stored pages contain nothing matching signal topics', collection, retrieval };
     }
     return {
       collection,
+      retrieval,
       excerpts: picked.map((hit, i) => ({
         ref: `E${i + 1}`,
         chunkId: hit.chunkId,

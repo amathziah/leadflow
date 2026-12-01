@@ -167,13 +167,17 @@ The next phase builds the foundations that every later capability needs: claims 
 
 ### 7.3 Progress so far
 
-Built on the `phase-2-research` branch since this report was written. Details are in [ARCHITECTURE.md §5–6](../ARCHITECTURE.md).
+Built on the `phase-2-research` branch since this report was written. Details are in [ARCHITECTURE.md §5](../ARCHITECTURE.md#5-evidence-and-provenance); the phase plan to the final goal is in [§14.15–14.16](../ARCHITECTURE.md#1415-migration-path-from-today).
 
 | Goal | Status | Measured |
 | :-: | :--- | :--- |
 | G1 | Done: original text, edit distance, review time and rejection reasons are stored per prompt and model version, and reported in the analytics screen | Too few real reviews yet to report rates |
-| G2 | Partly done: company web pages are found from sitemaps, feeds and links, fetched politely (conditional re-fetches, backoff when a site asks, a headless browser only for pages that need JavaScript), chunked and searchable; signals must quote a stored page, and code checks the quote is verbatim. News beyond the company's own site comes from Google Search grounding, with each article fetched, checked for relevance and stored. Not built: vector search | On stripe.com, 5 of 5 signals evidenced; store-wide 12% of signals evidenced against the 80% target, because older signals and companies without fetchable sites remain unverified |
+| G2 | Partly done: company web pages are found from sitemaps, feeds and links, fetched politely (conditional re-fetches, backoff when a site asks, a headless browser only for pages that need JavaScript), chunked and searchable; signals must quote a stored page, and code checks the quote is verbatim. News beyond the company's own site comes from Google Search grounding, with each article fetched, checked for relevance and stored. Not built: vector search | 47 of 83 signals (57%) quote a stored page, and 75% of those from the last 30 days, against the 80% target; 74 pages stored for 8 companies. For Ramp, news search stored 4 articles and every new signal was evidenced. Older signals and sites that block crawlers remain unverified |
 | G3 | Done: every draft sentence cites the facts it rests on, a separate verifier judges each claim against those facts, and the review screen shows each verdict, reason and source | 200 labelled pairs, two runs: 96.5% and 95.5% agreement, 0 of 118 unsupported or contradicted claims passed as supported ([VERIFIER-REPORT.md](../backend/evals/VERIFIER-REPORT.md)). Author-labelled; an independent labeller is still needed |
+
+| G4–G8 | Not started, except: outages now defer queued runs instead of producing template output (part of G5), and grounded news searches are capped per day (a step towards G7) | — |
+
+**Next:** finish G2 (merge near-duplicate signals, cheaper discovery, `pgvector`), then Phase 3 hardening: G7 cost metering, G5 resumable stages, G6 suppression and kill switch, G8 confidence intervals ([ARCHITECTURE.md §13](../ARCHITECTURE.md#13-open-questions-and-next-steps)).
 
 **Out of scope for this phase:** any autonomy above "a person approves each send". Autonomous sending is planned for later phases and depends on G1–G8 existing and being measured ([ARCHITECTURE.md §14.2](../ARCHITECTURE.md#142-what-autonomous-means-here-and-what-it-does-not)).
 

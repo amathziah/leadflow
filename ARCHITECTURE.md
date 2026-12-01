@@ -1,34 +1,37 @@
 # LeadFlow AI — Agentic Architecture
 
-**Version:** 2.2 · **Updated:** 30 November 2026 · **Applies to:** `main`, including the November 2026 audit fixes (scoring formula `v2.0.0`), the extended qualification suite, and the leased multi-worker queue
+**Version:** 3.0 · **Updated:** 1 December 2026 · **Applies to:** the `phase-2-research` branch: Phase 1 (rules, scoring formula `v2.0.0`, the leased multi-worker queue) plus Phase 2 (review data, the evidence store, cited drafts and the claim verifier)
 
-This document describes how LeadFlow is built today. Where the code and an earlier design differ, this document follows the code. Limits are stated next to the feature they affect, and collected again in [section 11](#11-boundaries-and-known-limits). [Section 12](#12-lessons-and-audit-history) records what went wrong and what changed; [section 13](#13-open-questions-and-next-steps) sets out what comes next and how it would be measured; [section 14](#14-target-architecture-proposed) is the proposed target architecture, an autonomous multi-step agent with earned autonomy (not yet built).
+This document describes how LeadFlow is built today and where it is going. Where the code and an earlier design differ, this document follows the code. Limits are stated next to the feature they affect and collected in [section 11](#11-boundaries-and-known-limits). [Section 12](#12-lessons-and-audit-history) records what went wrong and what changed. [Section 13](#13-open-questions-and-next-steps) gives the state of the current phase and what comes next. [Section 14](#14-target-architecture-proposed) is the target: an autonomous, multi-step agent that earns its autonomy, with the phases that lead there ([14.15](#1415-migration-path-from-today)).
 
 ---
 
 ## 1. What LeadFlow is
 
-LeadFlow turns a list of companies and contacts into qualified, scored prospects with a research brief and an outreach draft, and puts every draft in front of a person before anything is sent.
+LeadFlow turns a list of companies and contacts into qualified, scored prospects, each with evidence gathered from the web, a research brief and a fact-checked outreach draft, and it puts every draft in front of a person before anything is sent.
 
 It is built around one rule:
 
-> **Use code for every decision that can be computed and audited. Use the model only for open-ended text work, record when it was used, and never let it act on its own.**
+> **Use code for every decision that can be computed and audited. Use the model only for open-ended text work, make it cite stored sources, check what it wrote, record when it was used, and never let it act on its own.**
 
 | Deterministic (application code) | Model-assisted (Gemini) |
 | :--- | :--- |
 | ICP qualification (pass/fail with per-check reasons) | Estimating missing company fields |
-| Lead scoring (versioned formula, itemised) | Suggesting business signals |
-| Pipeline order, retries, idempotency | Writing the research brief |
-| Review and send state machine | Writing the outreach draft |
-| Reply classification (keyword rules) | — |
+| Lead scoring (versioned formula, itemised) | Finding signals in stored pages, each with a quote |
+| Which pages to crawl, when, and whether a page is usable | Proposing news articles (Google Search grounding) |
+| Whether a signal's quote appears in its page (verbatim check) | Writing the research brief |
+| Whether a news article is about the company | Writing the outreach draft, sentence by sentence, with citations |
+| Rules that can only lower a claim's verdict (uncited, invented number) | Judging each draft claim against its cited sources |
+| Pipeline order, retries, deferral during outages, idempotency | — |
+| Review and send state machine; reply classification | — |
 
 ### What "agentic" means here
 
 LeadFlow is an **orchestrated pipeline of agents**, not an autonomous agent:
 
-- **The orchestrator decides the order.** A queue worker runs six stages in a fixed sequence. The model never chooses the next step, never calls tools by itself, and never loops.
-- **Each stage is an agent with a contract.** It reads stored state, does one job (by rule or by one model call), writes its result with provenance, and records a trace event.
-- **Every model stage has a fallback.** If the key is missing, the call fails, or the output does not validate, the stage produces a deterministic result and records `generatedBy: "fallback"` with the reason. The run continues and the degradation is visible.
+- **The orchestrator decides the order.** A queue worker runs six stages in a fixed sequence. The model never chooses the next step and never loops; the one place it uses a tool is news search, where Google Search grounding proposes URLs that code then fetches and checks.
+- **Each stage is an agent with a contract.** It reads stored state, does one job (by rule or by model calls whose output code checks), writes its result with provenance, and records a trace event.
+- **A bad answer falls back; an outage waits.** If a model's output does not parse or validate, the stage produces a deterministic result and records `generatedBy: "fallback"` with the reason. If the model or network is *unavailable*, a queued run does not fall back at all: it stops and is retried later, so template output is never presented as research ([section 7](#7-queue-and-reliability)).
 - **A human holds the only side effect that matters.** Nothing reaches a prospect without a person approving it and pressing send.
 
 This is a deliberate starting point, not the end state. [Section 14](#14-target-architecture-proposed) describes how LeadFlow becomes a goal-driven autonomous agent that plans and runs multi-step campaigns, with autonomy granted per action class only after measured gates are met.
@@ -39,12 +42,15 @@ The project's central property is that **it cannot quietly pretend to work.** Ea
 
 | Principle | How the code enforces it |
 | :--- | :--- |
-| **Degradation is visible, not swallowed.** A fallback is correct; a fallback that looks like success is a bug. | Every model stage returns `generatedBy` and `fallbackReason`; both are stored and shown in the UI trace and the eval report ([section 5](#5-provenance-and-the-agent-trace)). |
-| **Decisions are computed, not generated.** | Qualification and scoring are pure functions with itemised reasons; the model only writes text ([4.1](#41-icp-qualification-rules-no-model), [4.4](#44-scoring-rules-formula-v200)). |
+| **Degradation is visible, not swallowed.** A fallback is correct; a fallback that looks like success is a bug. | Every model stage returns `generatedBy` and `fallbackReason`, stored and shown in the run trace; an alert fires when the fallback share rises ([section 9](#9-observability)). |
+| **An outage is not an answer.** | Queued runs defer on network errors, `429` and `5xx` instead of finishing on templates ([section 7](#7-queue-and-reliability)). |
+| **Claims point at sources.** | Signals must quote a stored page, checked verbatim in code; draft sentences cite the facts they use; a separate verifier judges each claim ([section 5](#5-evidence-and-provenance)). |
+| **Decisions are computed, not generated.** | Qualification and scoring are pure functions with itemised reasons ([4.1](#41-icp-qualification-rules-no-model), [4.4](#44-scoring-rules-formula-v200)). |
 | **Fail closed on real-world actions.** | Email is marked `SENT` only after SMTP accepts it; without SMTP, dispatch refuses ([section 6](#6-human-review-and-delivery)). |
-| **No invented numbers.** | Rates with no denominator are `null`, unknown data scores 0, and score reasons quote their evidence. |
-| **Every metric must be able to fail.** | The eval suite has adversarial cases, a CI floor, and reports model output separately from fallback output ([section 10](#10-evaluation)). |
-| **Say what is unverified.** | Model-sourced fields and signals are labelled as model estimates, not looked-up facts. |
+| **No invented numbers.** | Rates with no denominator are `null`, unknown data scores 0, score reasons quote their evidence, and a number in a claim that its sources do not contain makes the claim unsupported. |
+| **Every metric must be able to fail.** | Evaluation suites contain cases built to fail, report model output separately from fallback output, and fail CI on regression ([section 10](#10-evaluation)). |
+| **Say what is unverified.** | Model-memory fields and signals are labelled as such; a signal is `EVIDENCED` only when its quote is found in a stored page. |
+| **Be a polite, safe crawler.** | `robots.txt`, rate limits, conditional requests, backoff on `429`/`503`, and address checks on every URL and redirect hop ([5.2](#52-the-website-crawler)). |
 
 ---
 
@@ -55,30 +61,34 @@ flowchart LR
     UI["React UI<br/>(frontend/)"] -->|REST /api| API["Express API<br/>http/routes"]
     API --> Services["Domain modules<br/>src/modules/*"]
     API -->|enqueue| Queue[("job_queue_items")]
-    Worker["Queue worker<br/>(same process)"] -->|poll 1.5s| Queue
+    Worker["Queue worker<br/>(same process)"] -->|claim, lease| Queue
     Worker --> Services
     Services --> DB[("PostgreSQL<br/>via Prisma")]
-    Services -->|optional| Gemini["Gemini API"]
+    Services -->|text, signals, verdicts| Gemini["Gemini API"]
+    Services -->|news search| Grounding["Google Search grounding<br/>(via Gemini)"]
+    Services -->|polite fetch| Web["Company sites<br/>news outlets"]
+    Services -->|pages that need JS| Chromium["Headless Chromium<br/>(locked down)"]
     Services -->|optional| SMTP["SMTP server"]
 ```
 
-- **One process type.** Each Node process serves HTTP and runs a queue worker. The queue lives in PostgreSQL, so jobs survive restarts, and several processes can share it.
-- **Two optional integrations.** Without `GEMINI_API_KEY`, every model stage uses its fallback. Without SMTP, approved drafts can be copied out, and dispatch refuses to run instead of pretending to send.
+- **One process type.** Each Node process serves HTTP and runs a queue worker. The queue lives in PostgreSQL, so jobs survive restarts and several processes can share it.
+- **External services.** Gemini writes text and judges claims; Google Search grounding (through the same key) proposes news articles; the evidence fetcher reads company sites and news outlets; a headless browser renders the few pages that need JavaScript. Without `GEMINI_API_KEY` every model stage uses its fallback. Without SMTP, approved drafts can be copied out, and dispatch refuses instead of pretending to send.
 - **No authentication.** A default organisation, user and ICP are created at startup. See [section 11](#11-boundaries-and-known-limits).
 
 | Layer | Location | Responsibility |
 | :--- | :--- | :--- |
 | HTTP | `src/http/` | Parse requests, call services, return `{ success, data }` |
-| Domain modules | `src/modules/` | companies, icp, leads, research, outreach, replies, jobs, analytics, workspaces |
-| Integrations | `src/integrations/` | Playwright browser helpers, Supabase storage (not used by the pipeline) |
+| Domain modules | `src/modules/` | companies (enrichment, signals), evidence (crawler, news, store), icp, leads (qualification, scoring), research, outreach (drafts, verifier, review), replies, jobs (queue), analytics |
+| Shared | `src/shared/` | Logging; outage detection for queued runs (`dependencyErrors.ts`) |
+| Integrations | `src/integrations/` | Older Playwright browser helpers and Supabase storage, not used by the pipeline |
 | Data | `prisma/schema.prisma` | Tables, enums, relations |
-| Evaluation | `evals/` | Regression suite run in CI |
+| Evaluation | `evals/`, `tests/` | Unit tests, the queue stress test, the qualification, outreach and verifier evaluations |
 
 ---
 
 ## 3. The lead pipeline
 
-A lead enters through import (`POST /import/csv` or `/import/json`) or is re-run from the UI (`POST /leads/:id/pipeline`). Either way the API enqueues one `PROCESS_LEAD_PIPELINE` job and returns immediately. The worker then runs the stages in order (`QueueService.executeJobLogic`).
+A lead enters through import (`POST /import/csv` or `/import/json`) or is re-run from the UI (`POST /leads/:id/pipeline`). Either way the API enqueues one `PROCESS_LEAD_PIPELINE` job and returns immediately. The worker runs the stages in order (`QueueService.executeJobLogic`), with dependencies required: an outage stops the run for a later retry instead of letting a stage fall back.
 
 ```mermaid
 flowchart TD
@@ -87,16 +97,18 @@ flowchart TD
     Job --> S1{"1 · ICP qualification<br/>rules"}
     S1 -- fail --> Disq["Lead: DISQUALIFIED<br/>pipeline stops"]
     S1 -- pass --> S2["2 · Enrichment<br/>model, fills gaps only"]
-    S2 --> S3["3 · Signal detection<br/>model"]
+    S2 --> S3["3 · Evidence and signals<br/>crawl site + news search,<br/>quoted signals checked in code"]
     S3 --> S4["4 · Scoring<br/>formula v2.0.0"]
     S4 --> S5["5 · Research brief<br/>tools + model + schema check"]
-    S5 --> S6["6 · Outreach draft<br/>model"]
+    S5 --> S6["6 · Draft and fact-check<br/>cited sentences, then verifier"]
     S6 --> Draft["Draft: DRAFT<br/>Lead: OUTREACH_PENDING_APPROVAL"]
-    Draft --> Human{"Human review"}
+    Draft --> Human{"Human review<br/>sees each claim's verdict"}
     Human -- approve --> Approved["Draft: APPROVED"]
     Human -- reject --> Rejected["Draft: REJECTED"]
     Approved -- "dispatch (SMTP accepts)" --> Sent["Draft: SENT<br/>Lead: OUTREACH_SENT"]
     Sent --> Reply["Reply submitted"] --> Classify["Keyword classifier"] --> Rescore["Update lead + re-score"]
+    Job -. "model or network down" .-> Defer["Deferred 1, 2, 4 … min<br/>no attempt used"]
+    Defer -.-> Job
 ```
 
 ### Stage contracts
@@ -104,13 +116,13 @@ flowchart TD
 | # | Stage | Service | Kind | Reads | Writes | If it fails or degrades |
 | :-- | :--- | :--- | :--- | :--- | :--- | :--- |
 | 1 | ICP qualification | `QualificationService.evaluateLead` | Rules | Company, lead, active ICP | Lead + company status, reasons | Throws → job retries |
-| 2 | Enrichment | `EnrichmentService.enrichCompany` | Model | Company | Missing fields, `enrichment_records` | Fallback: keep imported data only |
-| 3 | Signal detection | `SignalEngine.detectSignalsWithProvenance` | Model | Company name + domain | `company_signals` | Fallback: no signals |
+| 2 | Enrichment | `EnrichmentService.enrichCompany` | Model | Company | Missing fields, `enrichment_records` | Bad answer: keep imported data. Outage: defer |
+| 3 | Evidence and signals | `SignalEngine.detectSignalsWithProvenance` | Fetch + model + code checks | Stored pages (refreshed if over 7 days old), news | `evidence_*`, `crawl_targets`, `company_signals` | No usable pages: model-memory signals marked `UNVERIFIED`. Bad answer: no signals. Outage: defer |
 | 4 | Scoring | `ScoringService.scoreLead` | Rules | Company, signals, lead, ICP | `lead_scores`, `Lead.leadScore` | Throws → job retries |
-| 5 | Research brief | `ResearchAgentService.runResearch` | Tools + model | Profile, signals, history, model lookup | `research_dossiers` | Fallback: template brief from stored data |
-| 6 | Outreach draft | `PersonalizationService.generateOutreach` | Model | Signals, brief, lead | `outreach_messages` (DRAFT) | Fallback: template that quotes stored signals |
+| 5 | Research brief | `ResearchAgentService.runResearch` | Tools + model | Profile, signals, history, model lookup | `research_dossiers` | Bad answer: template brief from stored data. Outage: defer |
+| 6 | Draft and fact-check | `PersonalizationService.generateOutreach` | Model + verifier model + rules | Facts (evidenced signals, record data, brief) | `outreach_messages` (DRAFT) with citations and verdicts | Bad answer: cited template. Verifier failure: claims stored as *unchecked*, never supported. Outage: defer |
 
-A model stage that falls back still **completes**; the fallback is recorded, not raised. A stage that **throws** fails the whole job, which is then retried (see [section 7](#7-queue-and-reliability)).
+A model stage that falls back on a bad answer still **completes**, with the fallback recorded. A stage that **throws**, or a run that hits an outage, does not complete; the queue retries it ([section 7](#7-queue-and-reliability)). Every stage writes `RUNNING` and `COMPLETED`/`FAILED` trace events, shown in the lead panel as a six-step strip (done, failed, waiting, skipped because disqualified, or not reached).
 
 ---
 
@@ -125,27 +137,26 @@ A model stage that falls back still **completes**; the fallback is recorded, not
 | Industry | Exact match; or a narrower label (`SaaS` vs `B2B SaaS`); or the target as a whole phrase plus only generic words (`FinTech Solutions`). `Agriculture Software` does **not** match `Software`. | Fail |
 | Size | `minEmployees ≤ count ≤ maxEmployees` (inclusive) | Provisional pass, pending enrichment |
 | Country | Normalised aliases (`USA` → `us`, `England` → `uk`) | Fail: an unknown region is a compliance risk |
-| Role | Whole-word phrase match plus known equivalents (`Chief Financial Officer` = CFO). Support titles (`Assistant`, `Coordinator`, …) never match. | Fail |
+| Role | Whole-word phrase match plus known equivalents (`Chief Financial Officer` = CFO). Support titles (`Assistant`, `Coordinator`, …) and past or advisory titles (`Former CFO`, `Advisor to the CEO`) never match. | Fail |
 
-Matching is token-based, never a raw substring test. The function returns each check's verdict and reason, which are stored in the lead's trace and shown in the UI.
+Matching is token-based, never a raw substring test. Each check's verdict and reason are stored in the lead's trace. A disqualified lead's panel names the failed checks and marks every later stage as not run; re-running only repeats this check.
 
 ### 4.2 Enrichment (model)
 
-Asks the model for industry, headcount, country, technologies, funding stage and total raised, **only for fields that are empty**. Imported values are never overwritten. Each filled field is stored in `enrichment_records` with its confidence and the source `Model estimate (<model>, no live web lookup)`.
+Asks the model for industry, headcount, country, technologies, funding stage and total raised, **only for fields that are empty**. Imported values are never overwritten. Each filled field is stored in `enrichment_records` with its confidence and the source `Model estimate (<model>, no live web lookup)`. The model is called without a search tool, so these values are estimates, labelled as such.
 
-The model is called **without a search tool**, so these values come from its training data. They are estimates, labelled as such.
+### 4.3 Evidence and signals (fetch, model, code checks)
 
-### 4.3 Signal detection (model)
+1. **Refresh evidence** when the newest stored page is over 7 days old: crawl the company's own site ([5.2](#52-the-website-crawler)) and search for news about it ([5.3](#53-news-beyond-the-companys-site)).
+2. **Pick excerpts.** Full-text search over the company's stored pages, one query per signal topic (funding, hiring, expansion, leadership, launches, partnerships, acquisitions, awards); the 12 best chunks, each with an id, URL, publisher and publish date, fenced and declared untrusted.
+3. **Ask the model** for signals of known types (`HIRING_GROWTH`, `FUNDING_ROUND`, `GEO_EXPANSION`, `LEADERSHIP_CHANGE`, `TECH_ADOPTION`, `MARKET_MOVE`, `PRODUCT_LAUNCH`, `PARTNERSHIP`, `AWARD`), each citing one excerpt and quoting it.
+4. **Check in code** that each quote appears verbatim in its excerpt (whitespace, typographic quotes and case aside; at least 20 characters). A signal that fails is refused, with the reason in the trace. Accepted signals are stored as `EVIDENCED` with the chunk, quote and page date; the source names the outlet for news (`… (techcrunch.com)`) and says `company website` otherwise.
 
-Asks the model for up to five buying signals of known types (`HIRING_GROWTH`, `FUNDING_ROUND`, `GEO_EXPANSION`, `LEADERSHIP_CHANGE`, `TECH_ADOPTION`, `MARKET_MOVE`, `PRODUCT_LAUNCH`, `PARTNERSHIP`, `AWARD`).
-
-- Signals with a missing field or an unknown type are dropped and logged.
-- Duplicate headlines for the same company are not stored twice.
-- The source is stored as `<named source> (via <model>, unverified)`. Like enrichment, this is model knowledge, not a live lookup, so a reviewer must check a signal before relying on it.
+With no usable pages, detection falls back to model memory and stores `UNVERIFIED` signals with the reason. Duplicate headlines are not stored twice (only exact duplicates; see [section 11](#11-boundaries-and-known-limits)).
 
 ### 4.4 Scoring (rules, formula `v2.0.0`)
 
-`ScoringService.computeScore(input)` is a pure function. Every factor is measured against the **active ICP** and recorded data; missing data earns 0, not provisional credit. Industry and role reuse the qualification matcher, so scoring and qualification cannot disagree about what counts as a match.
+`ScoringService.computeScore(input)` is a pure function. Every factor is measured against the **active ICP** and recorded data; missing data earns 0. Industry and role reuse the qualification matcher, so scoring and qualification cannot disagree.
 
 | Factor | Max | Points |
 | :--- | :-: | :--- |
@@ -156,11 +167,11 @@ Asks the model for up to five buying signals of known types (`HIRING_GROWTH`, `F
 | Role fit | 10 | 10 target persona (or no role restriction); 5 senior title that is not a persona; 0 otherwise |
 | Engagement | 10 | From conversation stage: meeting requested/booked 10, engaged 8, connected 6, objection 4, new or unresponsive 0 |
 
-Each factor's reason quotes its evidence, for example `+10 Funding signal: Raised $30M Series B`. Every run stores a `lead_scores` row. When the total changes, a `SCORE_CHANGE` memory event records which factors moved, and notes a formula-version change if there was one.
+Each growth factor uses the **best** signal of its type: evidenced before unverified, then signals whose source is dated, newest first. Detection time says when LeadFlow looked, not when the event happened, so undated signals come last. Each reason quotes its signal, for example `+10 Funding signal: Ramp seeks new $1B+ funding round at up to $75B valuation`. Every run stores a `lead_scores` row; a change records which factors moved.
 
 ### 4.5 Research brief (tools + one model call)
 
-This is the most agent-like stage, and it is still bounded: **the tools always run, in a fixed order, before the model is called.** There is no reason/act/observe loop and the model cannot request more tools.
+The tools always run, in a fixed order, before the model is called. There is no reason/act/observe loop yet ([G4](#13-open-questions-and-next-steps)).
 
 ```mermaid
 sequenceDiagram
@@ -178,38 +189,25 @@ sequenceDiagram
     R->>R: Zod schema check
     alt valid
         R->>DB: save dossier (generatedBy: llm)
-    else invalid, or model unavailable
-        R->>R: template brief from stored data
-        R->>DB: save dossier (generatedBy: fallback, reason)
+    else invalid
+        R->>DB: template brief from stored data (generatedBy: fallback, reason)
     end
 ```
 
 | Tool | Source | Returns |
 | :--- | :--- | :--- |
 | `get_company_profile(companyId)` | Database | Name, domain, industry, headcount, country, technologies, funding |
-| `get_signals(companyId)` | Database | Stored signals with source and confidence |
+| `get_signals(companyId)` | Database | Stored signals with source, verification and confidence |
 | `get_history(companyId)` | Database | Recent memory events, including score changes |
-| `search_company(domain)` | Model (no web access) | Overview, target market, products; falls back to a placeholder profile |
+| `search_company(domain)` | Model (no web access) | Overview, target market, products |
 
-The output must match this schema or the fallback is used:
+The brief must pass a schema (summary, pain points, signals, qualification reasons, confidence) or the template is used. The tool payload and run provenance are saved with the dossier. The brief's inferences reach the writer only as *hypotheses*, which drafts may not state as fact.
 
-```typescript
-{
-  summary: string;                       // at least 10 characters
-  pain_points: Array<string | { area?: string; description: string; evidence?: string }>; // ≥ 1
-  signals: Array<string | { signal: string; relevance?: string; confidence?: number }>;
-  qualification_reasons: string[];        // ≥ 1
-  confidence: number;                     // 0–1
-}
-```
+### 4.6 Draft and fact-check (prompt `outreach-v3`, verifier `verifier-v1`)
 
-The full tool payload and the run's provenance (`generatedBy`, `fallbackReason`, model, tools) are saved with the dossier in `rawToolOutputs`.
+**The writer cites facts sentence by sentence.** It is given a numbered list of facts, each labelled by kind: *evidence* (a signal quoted from a stored page), *unverified signal*, *record* (imported or enriched data) and *hypothesis* (the brief's inferences). It returns JSON sentences, each with a role (`greeting`, `claim`, `offer`, `cta`, `closing`) and the fact ids it relies on, within a 120-word limit. Code assembles the body, keeps each sentence's position, drops citations to unknown facts, and flags claims that cite nothing. The fallback template has the same structure and never invents facts.
 
-### 4.6 Outreach draft (model)
-
-Builds a prompt from the lead's name and role, up to three of the company's latest signals, and the latest brief, with rules against generic filler and placeholders and a 120-word limit. The model returns `Subject:` and `Body:`; the draft is stored as `DRAFT`, with the signals it used in `usedSignals`, and the lead moves to `OUTREACH_PENDING_APPROVAL`.
-
-If the model is unavailable, a template is used that quotes up to two stored signal headlines, or a neutral question if there are none. It never invents facts.
+**A separate verifier judges every claim.** A second model call, at temperature 0, with today's date, judges each claim sentence against the text of the facts it cites, and only those: *supported*, *unsupported* (says more than the sources, such as an added number, date, cause or superlative) or *contradicted*. For an evidenced signal the verifier reads the stored page excerpt, not the headline the signal model wrote. Code decides what code can and may only lower a verdict: a claim citing nothing, or only a hypothesis, is unsupported without a model call, and a number its sources do not contain turns *supported* into *unsupported*. If the verifier call fails on a bad answer, the remaining claims are stored as *unchecked*, never as supported. Verdicts are stored on the draft and in the trace, and shown in the review screen and the lead panel ("Fact-check: 1 of 1 claim supported by the cited sources").
 
 ### 4.7 Reply classification (rules)
 
@@ -220,44 +218,96 @@ If the model is unavailable, a template is used that quotes up to two stored sig
 3. **Interest** (`interested`, `demo`, `a call`, `are you free`, `let's talk`, …) → `INTERESTED`
 4. **Anything else** → `FOLLOW_UP`, for a person to read
 
-The reply is stored, the lead's status and conversation stage are updated (interest → `RESPONDED` / meeting requested; follow-up → `RESPONDED` / objection handling; decline or opt-out → `LOST` / unresponsive), and the lead is re-scored, which moves its engagement points.
-
-Replies are submitted through the API (`POST /leads/:id/response`); there is no inbox listener.
+The lead's status and conversation stage are updated and the lead is re-scored. Replies are submitted through the API (`POST /leads/:id/response`); there is no inbox listener yet.
 
 ---
 
-## 5. Provenance and the agent trace
+## 5. Evidence and provenance
 
-Every pipeline run leaves a record that answers: **what ran, in what order, how long it took, whether the model or the fallback produced it, and why.**
+Every claim LeadFlow makes should resolve to something a reviewer can open. This section covers the run trace (5.1), how pages are gathered (5.2, 5.3), how they are stored (5.4), and how signals and drafts are tied to them (5.5).
+
+### 5.1 The run trace
+
+Every pipeline run leaves a record that answers: **what ran, in what order, how long it took, what it was based on, whether the model or a fallback produced it, and why.**
 
 | Record | Where | Contents |
 | :--- | :--- | :--- |
-| Stage events | `lead_memory_items`, `eventType = AGENT_STAGE` | `runId` (`<jobId>:<attempt>`), stage, `RUNNING` / `COMPLETED` / `FAILED`, duration, stage-specific details (checks, fields filled, signal count, score breakdown, `generatedBy`, `fallbackReason`, error) |
+| Stage events | `lead_memory_items`, `eventType = AGENT_STAGE` | `runId` (`<jobId>:<attempt>`), stage, status, duration, and stage details: checks; fields filled; for evidence, what the crawl and news search did and where the excerpts came from (company site or news); signals accepted and refused; score breakdown; claim verdicts and flagged claims; `generatedBy`, `fallbackReason`, error |
 | Qualification snapshot | `QUALIFICATION_EVALUATED` event | ICP used, each check and reason |
 | Field provenance | `enrichment_records` | Field, value, source, confidence |
+| Signal provenance | `company_signals` | `verification`, evidence chunk, quote, page date, source |
 | Research provenance | `research_dossiers.rawToolOutputs._agentRun` | `generatedBy`, `fallbackReason`, model, tools |
-| Draft provenance | `OUTREACH_DRAFTED` event | Message ID, signals used, `generatedBy`, model |
-| Job history | `job_queue_items` | Status, attempts, last error |
+| Draft provenance | `outreach_messages` + `OUTREACH_DRAFTED` event | Facts, cited sentences, citation coverage, claim checks, verifier version, original text, model, prompt version |
+| Job history | `job_queue_items` | Status, attempts, deferrals, retry time, last error |
 
-`GET /leads/:id/360` assembles these into `agentTrace` (events, runs, qualification, enrichment), which the UI renders as a per-stage timeline with "Model generated" / "Fallback used" badges and the fallback reason.
+`GET /leads/:id/360` assembles these, with the company's stored pages and crawl state, for the lead panel: a stage strip and per-stage timeline, a *Website evidence* list (each page's label, outlet, JSON-LD type, publish date, passages, and pages that are gone), and a banner explaining why a disqualified lead stopped. Model names are aliases (`GEMINI_FAST_MODEL`, default `gemini-flash-latest`), so a retired model version cannot silently push every stage into fallback ([12.1](#121-the-silent-model-outage)).
 
-Writing a trace event is best-effort: if it fails, the stage still runs. Model names are aliases (`GEMINI_FAST_MODEL`, default `gemini-flash-latest`; `GEMINI_DEEP_MODEL`, default `gemini-pro-latest`) so a retired model version cannot silently push every stage into fallback (see [docs/POSTMORTEM-silent-model-outage.md](docs/POSTMORTEM-silent-model-outage.md)).
+### 5.2 The website crawler
 
-### Evidence store and evidenced signals (G2, in progress)
+`EvidenceService.collectCompanyWebsite` (also `POST /companies/:id/evidence/collect`) crawls the company's own site.
 
-`POST /companies/:id/evidence/collect` crawls the company's own site. **Pages are found from the lists the site publishes before following links:** the homepage's RSS/Atom feeds, the sitemaps named in `robots.txt` (else `/sitemap.xml`, following a sitemap index to its most relevant children, at most 4 files) and the homepage's links. Candidates are ranked by category in turn (press, news, about, careers), so one kind cannot crowd out the rest, and within a category by the date the sitemap or feed gives, newest first. A category needs a whole path segment (`/press/…`, `/blog/…`, `/about`, `/careers`); link text counts only for short navigation labels. Copies of one page in different locales (`/de/newsroom/x`, `/in/newsroom/x`) are one page, kept in the homepage's locale. Legal, author, tag and search pages are dropped, and sitemap dates are ignored when most entries in a file share one day, since that is a build stamp rather than a page date. The best 40 are kept as **crawl targets** (`crawl_targets`): each records how it was found, its last outcome (`STORED`, `UNCHANGED`, `SKIPPED`, `FAILED`, `GONE`) and when to fetch it again: news and press daily, careers weekly, other pages and articles over a month old monthly, doubling after each consecutive failure, never again after a 404 or 410, and at once if its sitemap or feed date moves past the last fetch. Each run fetches the homepage and the best seven targets that are due; `GET /companies/:id/evidence/targets` lists them. **Re-fetches are conditional:** each target keeps the page's `ETag` and `Last-Modified`, sends them back as `If-None-Match` and `If-Modified-Since`, and a `304 Not Modified` marks the page unchanged with nothing downloaded; sites that send no validators fall back to comparing the text's hash. On mercury.com a forced re-crawl answered 6 of 7 pages with 304, cutting page downloads from about 4.6 MB to about 0.1 MB; the homepage and sitemaps (about 2.1 MB there) are still read in full each run. **The crawler backs off when asked:** on `429` or `503` it reads `Retry-After` (seconds or a date, capped at 6 hours), waits in place for up to 10 seconds and retries once; a longer wait pauses the host, ends that company's run, and makes the page due again when the wait is over, without counting it as a failure. Each push-back also doubles that host's minimum interval, up to 10 seconds. On stripe.com discovery found 3,624 sitemap pages (no dates); on mercury.com 1,737 dated pages, from which the About page, jobs pages and the newest posts were fetched. **Pages describe themselves; gone pages are retired.** The page's own JSON-LD item is read (`@graph` and arrays flattened, nested items such as an index page's list of articles ignored, items that name another page skipped) for its schema.org type, headline and published and modified dates; this replaced taking the first `datePublished` anywhere in the HTML, which on an index page is the first article's date. Where the URL names no section, the type labels the page (`NewsArticle` or `Article` as news, `JobPosting` as a job posting wherever it lives). A page is stored under its `rel=canonical` URL when that is on the same site and does not point an inner page at the homepage, so tracking-parameter copies become one document. A page answering `404` or `410` is **retired, not deleted**: it leaves search, so nothing new cites it, while signals already quoting it keep their source. Pages that drop out of the sitemap are not assumed gone (sitemaps rotate): when every sitemap file was read in full, up to 3 of them per run are fetched again when due, and only a 404 or 410 retires them. Live on posthog.com, a planted page missing from the sitemap was re-checked, answered 404, and left search while its stored copy remained. Ramp and Brex articles carry JSON-LD `Article` items with both dates; PostHog, Mercury and Plaid pages carry none. **News beyond the company's own site** (`evidence/newsSearch.ts`): when a company's evidence is refreshed, and at most every 3 days, a news provider proposes article URLs. The default uses **Google Search grounding** through the existing Gemini key: only the source links Google returns are used, resolved from Google's redirect and checked like any URL, never the model's summary; `NEWS_SEARCH_DAILY_LIMIT` (default 100 a day) keeps use below the plan's grounding allowance (1,500 a day for Gemini 3 and newer on this project's tier). GDELT, a free news index, is the alternative, but in testing it answered `429` to every request from one connection, even a minute apart. Each proposed article is fetched by the same fetcher (robots.txt, address checks, limits) and kept only if it is about the company (`evidence/newsRelevance.ts`): it names the company's domain, or names the company, capitalised and as a whole word, at least twice with business context nearby, so a planet called Mercury or a wheelchair ramp is not evidence for Mercury or Ramp. Kept articles are stored as `NEWS` with their `publisher`, and articles already stored or rejected are not fetched again. Live for Ramp: 10 sources proposed, 5 fetched, 4 stored (TechCrunch, Finovate, Channel Insider, BigGo Finance), one refused with 403; signal detection then quoted the $1.85B round and the reported new raise from those articles, where before its top signal was a 2025 workplace award. Each page's readable text is stored with its URL, fetch time and, where the page states it, publish date, and split into chunks whose offsets point back into the stored text exactly. `GET /companies/:id/evidence/search` ranks chunks with Postgres full-text search.
+**Discovery: the lists a site publishes, before its links.**
 
-Fetching is deliberately conservative: it identifies itself (`EVIDENCE_USER_AGENT`), honours `robots.txt` and `Crawl-delay`, makes at most one request per host per second, caps time (10 s) and size (2 MB for pages; sitemaps and feeds are read up to 10 MB and cut there, keeping only complete entries), accepts HTML for pages and XML for sitemaps and feeds, and refuses any URL or redirect that resolves to a private, loopback, link-local or metadata address, since company domains come from untrusted imports. The HTML is parsed without running scripts. **A page with almost no text is run in a headless browser** (`evidence/renderer.ts`, at most 3 per run, off with `EVIDENCE_RENDER_JS=false`), and the rendered text is used if there is more of it. The browser is its own headless Chromium with a fresh context per page (never the CDP connection to a real browser, so no cookies or sign-ins), and it does not fetch the page itself: it is given the HTML the fetcher already downloaded under the rules above. It may make only script and data requests (scripts, XHR and fetch, preloads); images, fonts, styles, media, frames and navigations are refused. Every request is checked like a fetch (public address, `robots.txt` for the page's own host), at most 60 requests and 8 MB per page, 15 s to load and 5 s to settle. Redirects are followed by this code, hop by hop, never by the browser: Playwright does not route the next hop of a redirect it passes to the browser, so that hop would skip the checks; a first version did exactly that, and a live test caught it. A rendered page is never revalidated with a 304, since its text can change while its HTML does not. On a JavaScript-built job board (jobs.ashbyhq.com) the plain fetch found 0 characters and the render 2,440, in about 2 s and 4 MB of scripts; most company sites tested (Notion, Figma, Linear, Cloudflare, PostHog) already send their text in the HTML and are never rendered. Page text is stored as data and never treated as instructions. Known gap: DNS could change between the address check and the connection, for the fetcher and the browser alike.
+| Step | Rule |
+| :--- | :--- |
+| Sources | The homepage's RSS/Atom feeds (at most 2), the sitemaps named in `robots.txt` (else `/sitemap.xml`; a sitemap index is followed to its most relevant children, at most 4 files), and the homepage's links |
+| Ranking | Categories take turns (press, news, about, careers) so one cannot crowd out the rest; within a category, newest sitemap or feed date first. A category needs a whole path segment (`/press/…`, `/blog/…`, `/about`, `/careers`); link text counts only for short navigation labels |
+| Clean-up | Locale copies (`/de/newsroom/x`) are one page, kept in the homepage's locale. Legal, author, tag and search pages are dropped. A sitemap date shared by most of a file's entries is a build stamp and is ignored |
+| Crawl targets | The best 40 are kept in `crawl_targets` with how each was found, its last outcome (`STORED`, `UNCHANGED`, `SKIPPED`, `FAILED`, `GONE`) and its next due time: news and press daily, careers weekly, others monthly, doubling after consecutive failures, never again after a 404 or 410, at once when the sitemap or feed date moves past the last fetch. Each run fetches the homepage and the best seven due targets |
 
-**Signals cite evidence.** Before detecting signals, the pipeline fetches the company's pages if none are stored or the newest is over 7 days old. It searches them for each signal topic (funding, hiring, expansion, leadership, launches, partnerships, acquisitions, awards) and shows the model the 12 best excerpts, each with an id, URL and publish date, fenced and declared untrusted. Every signal must cite one excerpt and quote it. **Code then checks that the quote appears verbatim in the cited excerpt** (allowing for whitespace, typographic quotes and case, and requiring at least 20 characters); a signal that fails is dropped and the reason recorded in the trace. Accepted signals are stored as `EVIDENCED` with the chunk, quote and page date. With no stored pages, detection falls back to model memory and stores `UNVERIFIED` signals, with the reason. The drafting stage uses only evidenced signals when any exist and labels unverified ones in its prompt (prompt `outreach-v2`). `GET /analytics/evidence` reports the evidenced share against the 80% target.
+**Fetching: polite and safe.**
 
-On stripe.com, one run produced 5 signals, all evidenced, from pages published in the previous two weeks; earlier memory-based runs had produced 2024 news with guessed URLs. Store-wide coverage is still low (12%), because older signals and companies without fetchable sites remain unverified.
+| Concern | Rule |
+| :--- | :--- |
+| Identity and permission | Sends `EVIDENCE_USER_AGENT`; honours `robots.txt` and `Crawl-delay` |
+| Rate | At most one request per host per second; on `429`/`503` reads `Retry-After` (capped at 6 hours), waits in place up to 10 s and retries once, otherwise pauses the host for the run and makes the page due again later without counting a failure; each push-back doubles the host's interval, up to 10 s |
+| Re-fetches | Conditional: `If-None-Match` / `If-Modified-Since` from the page's last `ETag` and `Last-Modified`; a `304` costs no download. Sites without validators fall back to comparing the text's hash. On mercury.com a re-crawl answered 6 of 7 pages with 304, cutting page downloads from about 4.6 MB to 0.1 MB |
+| Limits | 10 s per request; pages up to 2 MB, HTML only; sitemaps and feeds up to 10 MB, cut there, keeping only complete entries |
+| Safety | Every URL and every redirect hop must resolve to a public address (company domains come from untrusted imports); private, loopback, link-local and metadata addresses are refused |
+| JavaScript pages | A page with almost no text is rendered in a headless browser (`renderer.ts`, at most 3 per run, off with `EVIDENCE_RENDER_JS=false`). The browser is its own Chromium with a fresh context (never a real browser's session), is handed the HTML already fetched, may load only scripts and data, and every request it makes gets the same address and `robots.txt` checks, with at most 60 requests and 8 MB per page. Redirects are followed by code, hop by hop, because Playwright does not route a redirect's next hop. A rendered page is never revalidated with a 304. On a JavaScript job board the plain fetch found 0 characters and the render 2,440 |
 
-**Drafts cite facts, sentence by sentence (prompt `outreach-v3`).** The writer is given a numbered list of facts, each labelled by kind: *evidence* (a signal quoted from a stored page), *unverified signal* (model memory), *record* (imported or enriched lead data) and *hypothesis* (the research brief's inferences, never to be stated as fact). It returns the email as JSON sentences, each with a kind (`greeting`, `claim`, `offer`, `cta`, `closing`) and the fact ids it relies on. Code assembles the body from the sentences, so each sentence's exact position is stored; drops citations to facts that do not exist; and flags any claim that cites nothing. The fallback template produces the same structure. Drafts store their facts, sentences and citation coverage; the review screen lists each claim with its sources (verified ones link to the page) and marks uncited claims in red. Citations say what a sentence *relies on*; whether the fact supports it is the verifier's job (piece 5). The evaluation suite now generates drafts as a dry run, so measuring never retires a lead's real draft; on 5 drafts, 100% of claim sentences cited a fact.
+**Reading a page.** Readable text is extracted without running scripts. The page's own JSON-LD item gives its schema.org type, headline and published and modified dates; nested items, such as an index page's list of articles, are ignored, so an index page no longer takes its first article's date. Where the URL names no section, the type labels the page (`NewsArticle` as news, `JobPosting` as careers). A page is stored under its `rel=canonical` URL when that is on the same site and does not point an inner page at the homepage. Page text is data and is never treated as instructions.
 
-**A separate verifier checks every claim (`verifier-v1`).** After a draft is written, a second model call, at temperature 0, judges each claim sentence against the text of the facts it cites, and only those: *supported*, *unsupported* (says more than the sources: an added number, date, cause, superlative or timing) or *contradicted*. For a verified signal the verifier reads the stored page excerpt the quote came from, not the headline the signal model wrote. Code decides what code can, and can only lower a verdict: a claim citing nothing, or only a research hypothesis, is unsupported without a model call, and a number in a claim that none of its sources contain turns *supported* into *unsupported*. If the model call fails, those rule verdicts stand and the rest are stored as *unchecked*, never as supported. Verdicts, reasons and counts are stored on the draft and in the drafting trace, and the review screen shows each claim's verdict and reason next to its sources. On a 200-pair labelled set (40 fictional companies, so the model cannot use what it knows), two runs gave 96.5% and 95.5% agreement and passed none of the 118 unsupported or contradicted claims as supported; most disagreements are *unsupported* versus *contradicted*, which both block a claim (`npm run evals:verifier`, [VERIFIER-REPORT.md](backend/evals/VERIFIER-REPORT.md)). The labels are the author's own; a second, independent labeller is still needed.
+**Gone pages are retired, not deleted.** A page answering `404` or `410` leaves search, so nothing new cites it, while signals already quoting it keep their source. A page that drops out of the sitemap is not assumed gone (sitemaps rotate): when every sitemap file was read in full, up to 3 such pages per run are fetched again when due, and only a 404 or 410 retires them.
 
-Limits: a quote proves the page says it, not that the page belongs to the company (an imported domain could point elsewhere) or that the page is right. Scoring still awards growth points to unverified signals. Verifier verdicts describe the generated draft; a reviewer's edits are not re-checked. Not yet built: news discovery beyond the company's own site, and vector search (`pgvector` is not installed in the local or CI database).
+### 5.3 News beyond the company's site
+
+When a company's evidence is refreshed, and at most every 3 days per company, `EvidenceService.collectCompanyNews` (also `POST /companies/:id/evidence/news`) looks for coverage elsewhere.
+
+1. **A provider proposes URLs.** The default (`NEWS_SEARCH_PROVIDER=gemini`) uses **Google Search grounding** through the existing Gemini key. Only the source links Google returns are used, never the model's summary: each is resolved from Google's redirect without downloading the page, then address-checked. `NEWS_SEARCH_DAILY_LIMIT` (default 100) caps grounded searches per day, well below the plan's allowance (1,500 a day for Gemini 3 and newer on this project's tier). GDELT, a free news index, is the keyless alternative; in testing it refused 7 of 8 requests even a minute apart.
+2. **Each new article is fetched** by the same fetcher, so `robots.txt`, limits and address checks apply. Paywalled or script-only pages are skipped.
+3. **Code decides whether it is about the company** (`newsRelevance.ts`): the article names the company's domain, or names the company, capitalised and as a whole word, at least twice with business words nearby. A planet called Mercury or a wheelchair ramp is not news about Mercury or Ramp.
+4. **Kept articles are stored** as `NEWS` with their `publisher`; articles already stored or rejected are remembered and not fetched again.
+
+For Ramp, grounding proposed 10 articles; 5 were fetched and 4 stored (TechCrunch, Finovate, Channel Insider, BigGo Finance), one outlet refused with 403. Signal detection then quoted the October 2026 round and the reported new raise, where its top signal had been a 2025 workplace award.
+
+### 5.4 The evidence store
+
+| Table | Holds |
+| :--- | :--- |
+| `evidence_documents` | One row per page per company: final URL, title, label (`sourceType`), JSON-LD type, publisher (news only), published and modified dates, fetch time, HTTP status, full text, content hash, retired date and reason |
+| `evidence_chunks` | Passages of a document with exact character offsets into its stored text |
+| `crawl_targets` | Every page the crawler knows of for a company, its discovery path (`home`, `feed`, `sitemap`, `link`, `news`), last outcome, validators, schedule and whether it needed rendering |
+
+Unchanged text is not re-chunked. `GET /companies/:id/evidence/search` ranks live (not retired) chunks with Postgres full-text search; vector search is not built yet ([section 13](#13-open-questions-and-next-steps)). Today the store holds 74 pages for 8 companies.
+
+### 5.5 Evidenced signals, cited drafts and verified claims
+
+The chain from page to sentence is checked at each link:
+
+```mermaid
+flowchart LR
+    Page["Stored page<br/>(company site or news)"] --> Chunk["Chunk<br/>with offsets"]
+    Chunk --> Signal["Signal<br/>quote checked verbatim"]
+    Signal --> Fact["Fact list<br/>evidence / record / hypothesis"]
+    Fact --> Sentence["Draft sentence<br/>cites fact ids"]
+    Sentence --> Verdict["Verifier verdict<br/>supported / unsupported / contradicted"]
+    Verdict --> Reviewer["Reviewer sees claim,<br/>verdict, reason, source"]
+```
+
+**Results so far.** 47 of 83 signals (57%) quote a stored page; for signals from the last 30 days the share is 75%, against an 80% target. On 200 labelled claim–source pairs the verifier agreed with the labels 96.5% and 95.5% of the time in two runs and passed none of 118 unsupported or contradicted claims as supported (`npm run evals:verifier`, [VERIFIER-REPORT.md](backend/evals/VERIFIER-REPORT.md)). The labels are the author's own.
+
+**Limits.** A quote proves the page says it, not that the page is right or belongs to the company. Scoring still counts unverified signals (after evidenced ones). The verifier judges the generated draft; a reviewer's edits are not re-checked.
 
 ---
 
@@ -275,37 +325,36 @@ stateDiagram-v2
     SENT --> [*]
 ```
 
+- **The review screen** shows each draft with its claims, each claim's sources (verified ones link to the page), its verdict and reason, and a *Fact-check: X of Y supported* summary. Uncited and unsupported claims are marked.
 - **Approve** accepts `DRAFT`, `REVIEW` or `APPROVED` messages and refuses anything rejected, sent, or mid-send. It records the reviewer and an audit log, and moves the lead to `OUTREACH_READY`.
-- **Reject** refuses messages that were sent, and requires one of a fixed set of reasons (`FACTUALLY_WRONG`, `UNSUPPORTED_CLAIM`, `WRONG_PERSON_OR_COMPANY`, `TOO_GENERIC`, `TONE_OR_STYLE`, `TOO_LONG`, `BAD_TIMING`, `OTHER`) plus an optional note.
-- **Superseded:** a pipeline re-run retires the lead's earlier unreviewed drafts, so the review queue holds one current draft per lead. Approved drafts are kept.
-- **Dispatch** requires `APPROVED`, the `EMAIL` channel and a lead email address. It first claims the message (sets `sentAt` only if still empty), so two concurrent requests cannot both send. It then sends over SMTP and marks `SENT` only after the server accepts. If sending fails, the claim is released and the message stays `APPROVED`.
-- **LinkedIn** drafts can be reviewed but not dispatched; they are copied out and sent by hand.
+- **Reject** requires one of a fixed set of reasons (`FACTUALLY_WRONG`, `UNSUPPORTED_CLAIM`, `WRONG_PERSON_OR_COMPANY`, `TOO_GENERIC`, `TONE_OR_STYLE`, `TOO_LONG`, `BAD_TIMING`, `OTHER`) plus an optional note.
+- **Superseded:** a re-run retires the lead's earlier unreviewed drafts, so the queue holds one current draft per lead. Approved drafts are kept.
+- **Dispatch** requires `APPROVED`, the `EMAIL` channel and an address. It first claims the message (sets `sentAt` only if empty), so two requests cannot both send; it marks `SENT` only after SMTP accepts, and releases the claim on failure.
+- **LinkedIn** drafts can be reviewed but not dispatched.
 
-The schema also has `REVIEW` and `FAILED` states; the current API does not move messages into them.
-
-**Review data.** Each draft keeps the text the generator produced (`originalSubject`, `originalBody`) beside the final text, with the model, prompt version and `generatedBy` that produced it. Opening a draft starts its review clock; approving or rejecting stops it. On approval the character edit distance and the share of the text changed are stored. `GET /analytics/review` and the *Review quality* panel report, per prompt and model version: approval rate, share approved without edits, median edit size, median and p90 review time, and rejection reasons. These are the inputs to the autonomy gates in [section 14.2](#142-what-autonomous-means-here-and-what-it-does-not) and to preference memory. Drafts created before tracking appear as `untracked`; for them the text before first review stands in for the original.
+**Review data (G1).** Each draft keeps the generator's text beside the final text, with model, prompt version and `generatedBy`. Opening a draft starts its review clock; approving or rejecting stops it. On approval the edit distance and share of text changed are stored. `GET /analytics/review` reports, per prompt and model version: approval rate, share approved without edits, median edit size, review time and rejection reasons. These are the inputs to the autonomy gates in [section 14.2](#142-what-autonomous-means-here-and-what-it-does-not).
 
 ---
 
 ## 7. Queue and reliability
 
-The queue is a PostgreSQL table (`job_queue_items`). Each API process runs a `QueueWorker` (`src/modules/jobs/queueWorker.ts`) that polls every 1.5 s and is also woken on enqueue. There is no Redis or external broker.
+The queue is a PostgreSQL table (`job_queue_items`). Each API process runs a `QueueWorker` (`src/modules/jobs/queueWorker.ts`) that polls every 1.5 s and is woken on enqueue. There is no Redis or external broker.
 
 | Mechanism | Behaviour |
 | :--- | :--- |
-| Idempotency | Key = `SHA-256(jobType : leadId-or-companyId : current hour)`. A waiting, active or completed job with the same key is returned instead of creating another. A failed or dead-lettered one is reset and re-queued. |
+| Idempotency | Key = `SHA-256(jobType : leadId-or-companyId : current hour)`. A waiting, active or completed job with the same key is returned instead of creating another; a failed or dead-lettered one is re-armed. "Re-run" bypasses the key. |
 | Claim | One `UPDATE … WHERE id = (SELECT … FOR UPDATE SKIP LOCKED)` moves the oldest due job to `ACTIVE` and sets `lockedBy` and `lockedUntil`. Concurrent workers take different jobs without waiting on each other. |
 | Concurrency | Up to `WORKER_CONCURRENCY` jobs per process (default 1); a freed slot claims the next job at once. |
-| Lease | While a job runs its worker renews `lockedUntil` every third of `QUEUE_LEASE_MS` (default 60 s). |
-| Fenced outcome | Completed, retry and dead-letter writes require `lockedBy` to still name this worker, so a worker that lost its lease cannot overwrite the result of the one that took over. |
-| Retries | Up to `maxAttempts` (default 3), delay `min(30 s, 1.5 s × 2^attempt + up to 0.5 s jitter)`. |
-| Dead-letter queue | After the last attempt the job moves to `DLQ` with the error. |
-| Outages | A queued job runs with dependencies required (`shared/dependencyErrors.ts`): when a model call fails with a network error, `429` or `5xx`, the stage does not fall back to template output; the job stops and is **deferred** 1, 2, 4 … minutes (up to 30) without using an attempt (`deferrals` column), and goes to `DLQ` after 10 deferrals, about 3 hours. A bad answer (unparseable JSON, failed schema) still falls back, and so does any manual action outside the queue, where a person sees the result. Added after a laptop slept mid-run and woke for 11 seconds without a network: four leads finished on templates and were marked ready for review as if researched. |
-| Crash recovery | Any worker re-queues `ACTIVE` jobs whose lease has lapsed; a job that lapses on its final attempt goes to `DLQ`, so a job that kills its worker cannot loop forever. Jobs on healthy workers are never touched. On shutdown a worker hands its running jobs back at once. |
+| Lease | A running job's worker renews `lockedUntil` every third of `QUEUE_LEASE_MS` (default 60 s). |
+| Fenced outcome | Completed, retry, deferral and dead-letter writes require `lockedBy` to still name this worker. |
+| Retries | Up to `maxAttempts` (default 3), delay `min(30 s, 1.5 s × 2^attempt + jitter)`; then `DLQ` with the error. |
+| Outages | Queued jobs run with dependencies required (`shared/dependencyErrors.ts`). When a model call fails with a network error, `429` or `5xx`, the stage does not fall back; the job is **deferred** 1, 2, 4 … minutes (up to 30) without using an attempt (`deferrals`), and dead-lettered after 10 deferrals, about 3 hours. A bad answer still falls back, as does any manual action outside the queue. The lead panel shows a deferred job's reason and retry time. |
+| Crash recovery | Any worker re-queues `ACTIVE` jobs whose lease lapsed; a job lapsing on its final attempt goes to `DLQ`, so a job that kills its worker cannot loop forever. |
+| Shutdown | `stop()` waits for any claim already in flight, hands running jobs back at once, and releases a job claimed after stopping without counting an attempt. |
 
-Delivery is **at-least-once**: a worker that finishes a job and dies before recording it will see that job run again, so pipeline stages are written to be re-runnable.
+Delivery is **at-least-once**; stages are written to be re-runnable. Stage writes are not yet one transaction per stage, and a retry restarts the pipeline from stage 1 ([G5](#13-open-questions-and-next-steps)).
 
-`npm run test:queue` checks this in CI against a real Postgres, using separate worker processes: a single-worker baseline; 4 processes × 4 slots with one joining mid-run; and the same with injected failures and one worker killed with `SIGKILL`. It fails if any job runs twice (other than after a kill), runs in two places at once, or never completes. With 200 jobs the scaled phase runs about 13× the single-worker throughput. Run against the previous recovery rule (re-queue every `ACTIVE` job when a worker starts), the same test reported 12 jobs run twice.
+`npm run test:queue` checks this in CI against a real Postgres with separate worker processes: a single-worker baseline; 4 processes × 4 slots with one joining mid-run; the same with injected failures and a worker killed with `SIGKILL`; and a deferral check (an outage defers without using an attempt and dead-letters after 10 deferrals). It fails if any job runs twice (other than after a kill), runs in two places at once, or never completes. The scaled phase runs about 8–13× the single-worker throughput.
 
 ---
 
@@ -322,6 +371,10 @@ erDiagram
     COMPANY ||--o{ ENRICHMENT_RECORD : "field provenance"
     COMPANY ||--o{ COMPANY_SIGNAL : shows
     COMPANY ||--o{ RESEARCH_DOSSIER : "research briefs"
+    COMPANY ||--o{ EVIDENCE_DOCUMENT : "stored pages"
+    COMPANY ||--o{ CRAWL_TARGET : "pages to crawl"
+    EVIDENCE_DOCUMENT ||--o{ EVIDENCE_CHUNK : "split into"
+    EVIDENCE_CHUNK ||--o{ COMPANY_SIGNAL : "quoted by"
     LEAD ||--o{ LEAD_SCORE : "score history"
     LEAD ||--o{ OUTREACH_MESSAGE : drafts
     LEAD ||--o{ INBOUND_RESPONSE : replies
@@ -330,22 +383,23 @@ erDiagram
     USER ||--o{ LEAD : assigned
 ```
 
-| Table | Role in the pipeline |
+| Table | Role |
 | :--- | :--- |
 | `organizations`, `users`, `icp_profiles` | Workspace, reviewer, targeting rules (one default of each is seeded) |
-| `companies` | Unique per `(orgId, domain)`; status `CANDIDATE` → `QUALIFIED` / `DISQUALIFIED` |
+| `companies` | Unique per `(orgId, domain)`; status; `newsCheckedAt` (last news search) |
 | `leads` | Contact; status, cached `leadScore`, conversation stage |
 | `enrichment_records` | One row per filled field, with source and confidence |
-| `company_signals` | Model-suggested signals, marked unverified |
-| `lead_scores` | Every scoring run: six factor scores, formula version, explanation |
-| `research_dossiers` | Brief + tool outputs + run provenance |
-| `outreach_messages` | Draft lifecycle, reviewer, `usedSignals`, `approvedAt`, `sentAt` |
+| `company_signals` | Signals with `verification` (`EVIDENCED` / `UNVERIFIED`), evidence chunk, quote and page date |
+| `evidence_documents`, `evidence_chunks`, `crawl_targets` | The evidence store and crawl state ([5.4](#54-the-evidence-store)) |
+| `lead_scores` | Every scoring run: factor scores, formula version, explanation |
+| `research_dossiers` | Brief, tool outputs and run provenance |
+| `outreach_messages` | Draft lifecycle; original and final text; facts, cited sentences, citation coverage; claim checks, unsupported-claim count, verifier version; review timing, edit distance, rejection reason |
 | `inbound_responses` | Reply text, classification, reasoning |
-| `lead_memory_items` | Event log: stage trace, qualification, signals, drafts, sends, replies, score changes |
-| `job_queue_items` | Queue, attempts, errors, idempotency key |
+| `lead_memory_items` | Event log: stage trace, qualification, drafts, sends, replies, score changes |
+| `job_queue_items` | Queue: status, attempts, deferrals, lease, retry time, last error, idempotency key |
 | `audit_logs` | Company discovery and draft approval |
 
-`campaigns`, `chat_messages`, `workflows`, `execution_logs` and `evidence_sources` are in the schema from earlier versions and are not used by the current pipeline.
+`campaigns`, `chat_messages`, `workflows`, `execution_logs` and `evidence_sources` remain from earlier versions and are not used by the pipeline.
 
 ---
 
@@ -353,27 +407,30 @@ erDiagram
 
 | View | Endpoint | Contents |
 | :--- | :--- | :--- |
-| Lead 360 | `GET /leads/:id/360` | Profile, score breakdown, signals, brief, drafts, history, agent trace |
-| Timeline | `GET /leads/:id/timeline` | Chronological events; score narrative taken from the recorded `SCORE_CHANGE` |
-| Manager dashboard | `GET /analytics/manager` | Funnel counts and drop-off, conversion rates (`null` when there is no denominator), draft states, reply classes, per-user counts |
-| Queue | `GET /analytics/queue` | Waiting / active / completed / DLQ counts, retries, average latency |
+| Lead panel | `GET /leads/:id/360` | Profile, stage strip and run trace, score breakdown, signals with verification, website evidence and crawl state, brief, drafts with verdicts, history |
+| Timeline | `GET /leads/:id/timeline` | Chronological events; score narrative from the recorded `SCORE_CHANGE` |
+| Evidence | `GET /companies/:id/evidence`, `/evidence/targets`, `/evidence/search`; `GET /analytics/evidence` | Stored pages, crawl targets, passage search; share of signals that quote a stored page, overall and for the last 30 days |
+| Review quality | `GET /analytics/review` | Approval, edit and review-time metrics per prompt and model version |
+| Manager dashboard | `GET /analytics/manager` | Funnel counts and conversion rates (`null` without a denominator), draft states, reply classes |
+| Queue | `GET /analytics/queue` | Waiting / active / completed / DLQ counts, retries, latency (from the jobs table, the same on every instance) |
 | Config | `GET /config/status` | Database reachable, Gemini key present and working, SMTP configured |
-| Model health | `GET /health/model` | Result of the real model call made at startup; fallback share of the last 50 AI stage results (24 h); alert state and reasons |
+| Model health | `GET /health/model` | Startup model check; fallback share of the last 50 AI stage results (24 h); alert state |
 
-Queue metrics are computed from the jobs table (last 24 hours), so every API instance reports the same numbers and a restart does not reset them. Token usage and model cost are not tracked.
-
-**Model-failure alerting.** At startup the backend makes one real model call, so a bad key or a retired model is caught before any lead is processed. Every 5 minutes it checks the share of recent AI stage results that fell back to templates; above 20% (with at least 5 results) it raises an alert. Alerts are logged, shown as a banner in the UI, and posted to `ALERT_WEBHOOK_URL` if set. Replaying the original outage (the retired `gemini-2.0-flash`) raised the alert within seconds of startup; the real outage went unnoticed for weeks ([12.1](#121-the-silent-model-outage)).
+**Model-failure alerting.** At startup the backend makes one real model call, so a bad key or retired model is caught before any lead is processed. Every 5 minutes it checks the share of recent AI stage results that fell back; above 20% (at least 5 results) it raises an alert, logged, shown as a banner and posted to `ALERT_WEBHOOK_URL` if set. Token usage and cost are not tracked yet ([G7](#13-open-questions-and-next-steps)).
 
 ---
 
 ## 10. Evaluation
 
-`npm run evals` runs in CI on every push (`.github/workflows/ci.yml`).
+| Suite | Command | What it checks | Where it runs |
+| :--- | :--- | :--- | :--- |
+| Unit tests | `npm run test:unit` | 89 tests: qualification helpers, crawler discovery and ranking, robots, conditional fetch and backoff, rendering safety (a real browser locally), JSON-LD and canonical rules, news relevance and grounding-link resolution, signal quote checks, draft citations, claim verifier rules, outage detection | CI and locally |
+| Queue stress | `npm run test:queue` | Concurrency, crashes, leases, deferral ([section 7](#7-queue-and-reliability)) | CI, real Postgres |
+| Tier 1 — qualification | `npm run evals` | A frozen 20-case baseline (5 adversarial) and a 69-case extended suite (22 adversarial) against the pure `qualify` function; CI fails if any F1 drops below 1.0 | CI |
+| Tier 2 — outreach | `npm run evals` | With a database and key: fallback rate, lexical grounding, filler, placeholders, length, citation coverage, on model output only; drafts generated as a dry run. Without them, the last real measurement is carried forward with its date | Locally |
+| Claim verifier | `npm run evals:verifier` | 200 claim–source pairs from 40 fictional companies: agreement, false-"supported" rate, and what the number rule adds | Locally (needs a key) |
 
-- **Tier 1 — qualification.** A frozen 20-case baseline (5 adversarial) and a 69-case extended suite (22 adversarial) run against the pure `qualify` function; no database connection, network or API key. Each suite and their combination are reported separately, and CI fails if any F1 drops below 1.0.
-- **Tier 2 — outreach quality.** Needs a database with signal-bearing leads and a Gemini key. Without them it does not re-measure: the report carries forward the last real measurement, labelled with its date. Measures fallback rate, lexical grounding against the signals used, filler phrases, placeholder leaks and length, on model output only. Drafts it creates are deleted afterwards.
-
-The Tier 1 cases are written by the project author and guard the rules against regressions; they are not a measure of real-world lead quality. Tier 2 grounding is lexical overlap, not fact-checking.
+The qualification and verifier labels are the author's own; they guard against regressions rather than measuring real-world quality. Tier 2 grounding is lexical overlap; the verifier is the fact check.
 
 ---
 
@@ -381,87 +438,110 @@ The Tier 1 cases are written by the project author and guard the rules against r
 
 | Area | Limit |
 | :--- | :--- |
-| Access | No authentication or authorisation; the organisation fields do not isolate tenants. Single-workspace use only. |
-| Deployment | Several API processes can share one database. Each runs its own worker; there is no separate worker tier or autoscaling. |
-| Model knowledge | Signal detection reads the company's own pages from the evidence store when it has any; each such signal quotes its page. Without stored pages, and for enrichment and `search_company`, the model answers from memory: treat those as leads to verify. News from outside the company's site is not fetched yet. |
-| Autonomy | The model never chooses actions, tools or recipients; the pipeline order is fixed in code. |
-| Reply classification | Keyword rules; sarcasm, mixed messages and other languages can be misread. Replies are submitted via API, not read from an inbox. |
-| Delivery | SMTP acceptance is a server handoff, not proof of inbox delivery. Email only. |
-| Browser helpers | `src/integrations/browser/` (Playwright search, scraping, Set-of-Mark overlays) is not called by the pipeline. It skips pages that show a bot check rather than solving them. |
-| Data consistency | Stage writes are not wrapped in one transaction; a failure mid-stage can leave partial records, which a retry then adds to. Re-running a pipeline creates a new draft each time. |
+| Access | No authentication or authorisation; organisation fields do not isolate tenants. Single-workspace use only. |
+| Deployment | Several API processes can share one database; each runs its own worker. Per-host crawl pacing, the render budget and the daily grounding cap are kept in memory per process, so several processes multiply them. |
+| Model knowledge | Signals quote stored pages when the company has any. Enrichment, `search_company` and signals for companies without usable pages come from model memory and are labelled so. |
+| Evidence coverage | 57% of all signals (75% of recent ones) quote a stored page, below the 80% target: older signals and sites that block crawlers or are script-only stay unverified. |
+| Signal quality | Near-duplicate signals about one event (`closes $1.85B round` / `raises $1.85 billion`) are stored separately; only identical headlines merge. Scoring still counts unverified signals, after evidenced ones. |
+| Crawl cost | Discovery reads the homepage and sitemaps on every refresh (14–18 MB a run on a large sitemap such as posthog.com's); gzipped sitemaps are not read. |
+| Retrieval | Full-text search only; no vector search (`pgvector` is not installed in the local or CI database). |
+| News | Paywalled outlets yield nothing; 5 new articles per company per run; relevance is a rule, so an unusual company name can still let an off-topic article through for the signal check to catch. |
+| Autonomy | The model never chooses actions or recipients; the pipeline order is fixed in code. |
+| Reply handling | Keyword rules; replies are submitted via API, not read from an inbox; no labelled reply set yet. |
+| Delivery | SMTP acceptance is a server handoff, not proof of delivery. Email only. No global suppression list yet. |
+| Data consistency | Stage writes are not wrapped in a transaction, and a retry restarts at stage 1 rather than the failed stage. |
+| Cost | Tokens and grounded searches are not metered per lead or campaign. |
 
 ---
 
 ## 12. Lessons and audit history
 
-Each of the design principles above came from a failure. They are recorded here because the failures explain the design better than the design does.
+Each design principle came from a failure. They are recorded because the failures explain the design better than the design does.
 
 ### 12.1 The silent model outage
 
-Every model call failed with HTTP 404 for weeks after Google retired the hardcoded `gemini-2.0-flash`. Nothing alerted: each stage caught the error and returned a template, the API answered `200 OK`, and the dashboard looked healthy. The first evaluation run even reported **100% grounding and 0% filler**, because it was scoring the hand-written fallback text, not model output.
+Every model call failed with HTTP 404 for weeks after Google retired the hardcoded `gemini-2.0-flash`. Nothing alerted: each stage returned a template, the API answered `200 OK`, and the first evaluation even reported **100% grounding and 0% filler**, because it was scoring the fallback text.
 
-**What changed:** every stage now reports `generatedBy` and `fallbackReason`; the eval reports fallback rate separately and scores model output only; model names became overridable aliases. Full write-up: [docs/POSTMORTEM-silent-model-outage.md](docs/POSTMORTEM-silent-model-outage.md).
+**What changed:** every stage reports `generatedBy` and `fallbackReason`; evaluations score model output only; model names became aliases; a startup check and a fallback-rate alert were added. Full write-up: [docs/POSTMORTEM-silent-model-outage.md](docs/POSTMORTEM-silent-model-outage.md).
 
 **Lesson:** *a metric that cannot tell a working system from a broken one is not a metric.*
 
 ### 12.2 The evaluation suite that was built to fail
 
-The qualification suite was written from what a careful reviewer would decide, not from what the code returned. On its first run it failed 4 of 18 cases at **0.64 precision**: substring industry matching (`Agriculture Software` accepted as `Software`), substring role matching (`Executive Assistant to the CEO` accepted as `CEO`), and blank country and role fields passing automatically. After token-aware matching and explicit handling of unknown values, it passes all 20 cases, including 5 adversarial ones, and CI fails on any regression.
-
-That 20-case set is now frozen as the baseline. A 69-case extended suite (22 adversarial), labelled before it was run, found the next layer of defects: 27 cases wrong, at 72.7% precision and 43.2% recall. Punctuation broke matches (`Co-Founder`, `U.S.`); title and country synonyms were missing (`Vice President of Finance`, `AU`, `Scotland`); the support-role blocklist was a substring test, so `VP Sales, International` was rejected for containing "intern"; past and advisory titles passed (`Former CFO`, `Advisor to the CEO`, `Product Owner`); and the narrower-label rule accepted bare `Infrastructure` and `B2B`. All 89 cases now pass. The fixes first raised cold p99 from 0.22 ms to about 0.6 ms, because each phrase test compiled a regex; plain string matching brought it back to about 0.25–0.45 ms.
+The qualification suite was written from what a careful reviewer would decide, not from what the code returned. Its first run failed 4 of 18 cases at 0.64 precision (substring matching accepted `Agriculture Software` as `Software` and `Executive Assistant to the CEO` as `CEO`). A 69-case extended suite, labelled before it was run, then found 27 more wrong cases: punctuation, missing synonyms, past and advisory titles, and a blocklist that rejected `VP Sales, International` for containing "intern". All 89 cases now pass.
 
 ### 12.3 The November 2026 audit
 
-A full read of the backend found defects that no test covered, because each looked plausible in isolation:
+A full read of the backend found defects no test covered, because each looked plausible in isolation:
 
 | Finding | Effect | Fix |
 | :--- | :--- | :--- |
-| `"not interested"` contains `"interested"`, and the interest check ran first | Declines were classified as interest; `"don't call me"` matched `"call"` | Rules ordered opt-out → decline → interest; whole-phrase patterns; pure `classify()` |
-| Scoring ignored the ICP and gave baseline points with fixed reasons | `"Retail"` matched `"ai"`; every lead got "+8 high-propensity timing"; the timeline claimed "funding round and executive hiring" for any score rise | Formula `v2.0.0`: measured against the ICP, unknown = 0, reasons quote evidence, changes name the factors that moved |
-| Unknown signal types became `HIRING_GROWTH` | Growth points with no hiring evidence | Unknown types are dropped and logged |
+| `"not interested"` contains `"interested"`, and the interest check ran first | Declines classified as interest | Opt-out → decline → interest order; whole-phrase patterns |
+| Scoring ignored the ICP and gave baseline points with fixed reasons | Every lead got invented credit | Formula `v2.0.0`: measured against the ICP, unknown = 0, reasons quote evidence |
+| Unknown signal types became `HIRING_GROWTH` | Growth points with no hiring evidence | Unknown types dropped and logged |
 | Provenance said "Grounded Web Search (LinkedIn / Crunchbase)" | Model memory presented as looked-up fact | Labelled as model estimates, signals marked unverified |
-| Re-queuing a failed job hit the unique idempotency key | HTTP 500 instead of a retry | Failed and dead-lettered jobs are re-armed |
-| The worker claimed jobs non-atomically and started one every 1.5 s | Overlapping runs; crashed jobs stuck `ACTIVE` | Atomic claim, one job at a time, recovery on start |
-| Startup recovery re-queued every `ACTIVE` job | A second instance (or a rolling deploy) re-ran jobs still running elsewhere; the stress test measured 12 duplicate runs | `SKIP LOCKED` claims, renewed leases, recovery of lapsed leases only, fenced outcome writes |
-| Dispatch had no claim | Two clicks could send the same email twice | Conditional claim on `sentAt`, released on failure |
-| ICP update wrote the raw request body | Any column, including `orgId`, could be overwritten | Zod schema with an allow-list |
+| The worker claimed jobs non-atomically; startup re-queued every `ACTIVE` job | Overlapping and duplicate runs (12 measured) | `SKIP LOCKED` claims, leases, recovery of lapsed leases only, fenced writes |
+| Dispatch had no claim | Two clicks could send twice | Conditional claim on `sentAt` |
+| ICP update wrote the raw request body | Any column could be overwritten | Zod allow-list |
 
-**Lesson:** the same pattern as the outage, at a smaller scale. A score with a confident explanation is more dangerous than a missing one when the explanation is not derived from the data.
+**Lesson:** a confident explanation is more dangerous than a missing one when it is not derived from the data.
+
+### 12.4 Phase 2: what building the evidence layer taught
+
+| What happened | Why it mattered | Change |
+| :--- | :--- | :--- |
+| A laptop slept mid-run and woke for 11 seconds without a network; four leads finished on templates and were marked ready for review | Outage output looked like research | Queued runs defer on outages instead of falling back ([section 7](#7-queue-and-reliability)) |
+| The first browser renderer let a redirect's next hop through unchecked; a live test showed it | A page's script could have reached internal addresses | Redirects followed by code, every hop checked |
+| `stop()` did not wait for a claim in flight; CI caught a stopped worker running a job | A job could run with no lease during a deploy | `stop()` waits; late claims are handed back |
+| Dates came from the first `datePublished` anywhere in the HTML | An index page took its first article's date | Only the page's own JSON-LD item counts |
+| Scoring took the first signal of a type, and undated signals sorted as newest | A verified October 2026 round lost to an undated older signal | Evidenced first, then dated, newest first |
+| Search by company name returned pages about planets and ramps | Common-word company names | A code relevance check before an article is stored |
+| GDELT refused 7 of 8 requests even a minute apart | A free provider is not a dependable one | Gemini grounding by default, GDELT as an option |
+| Signals from news were labelled "(company website)" | Wrong provenance shown to reviewers | Signals name the outlet |
+
+**Lesson:** each layer that makes output more trustworthy (sources, quotes, verdicts) adds a new way to look trustworthy while being wrong; each needs its own check and its own failing test.
 
 ---
 
 ## 13. Open questions and next steps
 
-> The [research report](docs/RESEARCH-REPORT.md) collects current results, every known open problem in the product and the architecture with its severity, and measurable goals for the next phase.
+> The [research report](docs/RESEARCH-REPORT.md) lists every known open problem with its severity and the measurable goals G1–G8.
 
-Each item names the gap, the change, and how success would be measured. They are ordered by how much they would improve a reviewer's ability to trust and check the system's output.
+### Where Phase 2 stands
 
-| # | Gap today | Change | How it would be measured |
+| Goal | Status | Evidence |
+| :-: | :--- | :--- |
+| G1 Capture review data | **Done** | Original and final text, edit distance, review time and rejection reasons stored and reported per prompt and model version; too few real reviews yet to report rates |
+| G2 Store evidence | **Mostly done** | Crawler, news search and evidence store built; 57% of all signals and 75% of recent ones quote a stored page (target 80%). Left: vector search, near-duplicate signals, cheaper discovery |
+| G3 Verify claims | **Done** | Cited sentences, per-claim verdicts in the review screen; 96.5% / 95.5% agreement on 200 pairs, 0 false "supported" of 118. Left: an independent second labeller |
+| G4 Research with tools | Not started | — |
+| G5 Resumable pipeline | Partly: outages now defer | Per-stage checkpoints and transactions not built |
+| G6 Policy engine and suppression | Not started | — |
+| G7 Meter cost | Not started | Grounded searches are capped, not metered |
+| G8 Stronger evaluation | Partly | Verifier set built; Tier 2 still small; no confidence intervals; no reply set |
+
+### Next, in order
+
+| # | Change | Why now | How it is measured |
 | :-: | :--- | :--- | :--- |
-| 1 | Signals and research come from model memory, not sources | Retrieve real pages (search API or the existing Playwright helpers), store chunks with URL and date in Postgres with `pgvector`, and link every claim in the brief and draft to its evidence | Share of draft claims with supporting evidence, judged by an NLI model or model-as-judge calibrated against hand-labelled claims |
-| 2 | Reviewer edits overwrite the model draft, so human judgement is lost | Store original and final text, edit distance, review time and a fixed set of rejection reasons | Median edit rate and review time per prompt or model version; rejection reasons by category |
-| 3 | Memory is a flat event log read by recency | Separate episodic (what happened), semantic (facts with source and validity dates) and preference (reviewer style from past edits) memory, retrieved by relevance | Edit rate on drafts that use preference memory against drafts that don't |
-| 4 | Reply classification has no evaluation set | Labelled replies covering sarcasm, mixed intent, negation and code-mixed text; compare keyword rules with a model classifier | Per-class precision and recall with confidence intervals; the cost of each error type (a missed opt-out is worse than a missed interest) |
-| 5 | Small evaluation sets reported as single numbers | Confidence intervals on every rate; a "would this metric fail if the model were absent?" check for each new metric | Every reported number carries its interval and sample size |
-| 6 | Outage detection depends on someone reading the report | Alert on fallback rate above a threshold; a startup check that makes one real model call | Time from model failure to alert |
+| 1 | Finish G2: merge near-duplicate signals; read sitemaps less often or conditionally; `pgvector` hybrid retrieval | Duplicates inflate signal counts; discovery dominates crawl bandwidth | Evidenced share ≥ 80% on recent signals; bytes per refresh; retrieval recall on a labelled query set |
+| 2 | G7: meter tokens and grounded searches per stage, lead and run; a budget cap | Grounding and verification now cost money per lead | Cost per lead visible; a cap stops a run |
+| 3 | G5: checkpoint each stage; one transaction per stage; resume at the failed stage | Retries redo crawling and model calls | Fault-injection test: no partial records, resume at the failed stage |
+| 4 | G6: global suppression list and opt-out handling before every send; kill switch | Required before any follow-up or autonomy | Red-team suite with zero violations |
+| 5 | G8: confidence intervals on every rate; Tier 2 on ≥ 50 fixed companies; a 300-reply labelled set; an independent verifier labeller | Single numbers on small sets mislead | Every reported rate carries its interval and sample size |
+| 6 | G4: a budgeted research loop that stops on a fact checklist and reports gaps | Replaces model-memory `search_company` | Fact recall on a hand-checked set; cost per lead |
 
 ### The central research question
 
 > **Does showing per-claim provenance help reviewers catch false AI claims, and at what cost in review time?**
 
-LeadFlow already has most of the apparatus: generated drafts, a review screen, stored provenance and a trace. A study would plant known false claims in drafts, show reviewers either drafts with per-claim sources or drafts without, and measure:
-
-- **detection rate** of planted false claims,
-- **review time** per draft,
-- **calibration**: whether reviewers' confidence tracks the actual accuracy of what they approve.
-
-The expected tension is that provenance improves detection but slows review, and that a confident-looking source may increase trust in claims it does not actually support. Measuring that trade-off is the next step for a system whose purpose is to keep a person meaningfully in charge.
+LeadFlow now has the whole apparatus: drafts whose claims cite stored sources, a verifier's verdicts, a review screen that shows both, and review data (G1). A study would plant known false claims in drafts, show reviewers drafts with or without per-claim sources and verdicts, and measure **detection rate**, **review time** and **calibration** (whether reviewers' confidence tracks the accuracy of what they approve). The expected tension: provenance improves detection but slows review, and a confident-looking source or a "supported" badge may increase trust in claims it does not support.
 
 ---
 
 ## 14. Target architecture (proposed)
 
-> **Status: design proposal, not built.** Sections 1–11 describe the running system: a fixed six-stage pipeline in which the model never chooses an action and a person approves every send. This section describes how LeadFlow becomes an **autonomous, goal-driven, multi-step agent**: one that plans a campaign, carries it out over days, reacts to what happens, and learns from the results. It also sets out the controls that make that autonomy safe to grant. Every component answers a gap recorded in [section 11](#11-boundaries-and-known-limits) or [section 13](#13-open-questions-and-next-steps).
+> **Status: design proposal, partly laid.** Sections 1–13 describe the running system: a fixed six-stage pipeline in which the model never chooses an action and a person approves every send. Phase 2 has already built pieces this design depends on (the evidence store, cited drafts, the claim verifier, review data and outage-safe execution); [14.15](#1415-migration-path-from-today) shows which phases are done and what remains. This section describes how LeadFlow becomes an **autonomous, goal-driven, multi-step agent**: one that plans a campaign, carries it out over days, reacts to what happens, and learns from the results. It also sets out the controls that make that autonomy safe to grant. Every component answers a gap recorded in [section 11](#11-boundaries-and-known-limits) or [section 13](#13-open-questions-and-next-steps).
 
 ### 14.1 The goal in one sentence
 
@@ -825,6 +905,8 @@ Plans are versioned rather than edited in place, so "why did the agent change co
 
 #### Evidence, hybrid retrieval and a temporal graph
 
+*Built so far (Phase 2):* fetch and clean (the crawler, news search and renderer in [5.2](#52-the-website-crawler)–[5.3](#53-news-beyond-the-companys-site)), chunks with URL, date and offsets, and Postgres full-text search ([5.4](#54-the-evidence-store)). Not built: embeddings and `pgvector`, reranking, entity extraction and the graph.
+
 ```mermaid
 flowchart LR
     Web["Web pages,<br/>news, filings"] --> Fetch["Fetch + clean"]
@@ -970,23 +1052,42 @@ An agent that acts over weeks cannot be evaluated only on single outputs. It nee
 
 ### 14.15 Migration path from today
 
-Each phase is useful on its own and keeps every current guarantee. Autonomy above A1 appears only after the controls and the evaluation that justify it exist.
+The path runs in phases. Each phase is useful on its own, keeps every guarantee of the phases before it, and ends with a measured exit criterion. Autonomy above A1 appears only after the controls and the evaluation that justify it exist.
 
-| Phase | Adds | Builds on | Success measure |
-| :-- | :--- | :--- | :--- |
-| 1 | Edit capture, rejection reasons, review-time metrics | Review screen, memory log | Edit rate and review time per prompt version |
-| 2 | Evidence store, fetch, hybrid retrieval | Unused `evidence_sources` table, Playwright helpers | Share of signals with a stored source |
-| 3 | Verifier and per-claim sources in the review UI | Phase 2 | Verifier agreement with human labels |
-| 4 | Research tool-use loop with budgets | Phases 2–3 | Fact recall and cost per lead |
-| 5 | Tool gateway, policy engine, global suppression list, kill switch | Existing dispatch claim and SMTP guard | Red-team suite: zero violations |
-| 6 | Step checkpoints, timers and event wake-ups on the existing queue | Leased `SKIP LOCKED` queue (section 7) | A retried pipeline resumes at the failed step |
-| 7 | Inbound reply ingestion, reply agent, sequencer (all at A1) | Phase 6; existing reply classifier | Reply-intent precision and recall; opt-out latency |
-| 8 | Simulation sandbox and trajectory evals in CI | Phases 4–7 | Simulator goal rate; zero red-team failures |
-| 9 | Planner and critic in **shadow mode**: plans proposed, people run them | Phases 6–8 | Plan validity rate; agreement with human campaign decisions |
-| 10 | Autonomous plan execution with every external action at A1 | Phase 9 | Meetings per reviewer hour, compared with today |
-| 11 | Autonomy manager; A2 for follow-ups, then first touches | Phase 10 data | Gates met with no rise in opt-out or complaint rate |
-| 12 | A3 inside the envelope for proven campaigns; strategy memory and bandit | Phase 11 | Cost per meeting falls; safety metrics flat |
-| 13 | Temporal knowledge graph for relationship queries | Phase 2 extraction | Questions answered that retrieval alone cannot |
-| 14 | Reviewer study | Phases 1–3 | Detection rate, review time, calibration |
+```mermaid
+flowchart LR
+    P1["Phase 1<br/>Foundation<br/>✓ done"] --> P2["Phase 2<br/>Trust: evidence<br/>and verification<br/>◐ finishing"]
+    P2 --> P3["Phase 3<br/>Hardening:<br/>resume, cost,<br/>policy, evals"]
+    P3 --> P4["Phase 4<br/>Research agent<br/>and conversations"]
+    P4 --> P5["Phase 5<br/>Simulation<br/>and shadow<br/>planning"]
+    P5 --> P6["Phase 6<br/>Autonomous<br/>campaigns at A1"]
+    P6 --> P7["Phase 7<br/>Earned autonomy<br/>A2, then A3"]
+    P7 --> Goal(["Final goal"])
+```
 
-**What does not change, at any phase:** qualification and scoring stay deterministic; opt-outs are handled by rules, immediately and globally; the policy engine and autonomy manager sit outside the model and have the last word; targeting changes are always a human decision; every external action is either approved by a person or allowed by an autonomy grant that was earned on measured evidence and can be revoked automatically; and one switch stops everything. The target design gives the agent far more freedom to act, and makes that freedom something the system has to keep earning.
+| Phase | Status | Adds | Goals | Exit criterion |
+| :-- | :--- | :--- | :--- | :--- |
+| **1 · Foundation** | **Done** | Six-stage pipeline; deterministic qualification and scoring; leased multi-worker queue; review and send state machine; fallback provenance and alerting; qualification suites | — | 89 qualification cases pass; no duplicate runs under the stress test; a model outage alerts within minutes |
+| **2 · Trust: evidence and verification** | **Finishing** | Review data; website crawler (sitemaps, feeds, conditional fetch, backoff, rendering, JSON-LD, retirement); news via Google Search grounding; evidenced signals; cited drafts; claim verifier; outage deferral; lead panel and run trace showing all of it | G1, G2, G3 | Left: ≥ 80% of recent signals evidenced (75% today); near-duplicate signals merged; hybrid retrieval with `pgvector`; an independent verifier labeller |
+| **3 · Hardening** | Next | Per-stage checkpoints and transactions, resume at the failed stage; cost metering and budget caps; global suppression list, opt-out handling before every send, kill switch; tool gateway around every external call; confidence intervals and larger fixed evaluation sets | G5, G6, G7, G8 | Fault-injection test with no partial records; cost per lead visible and a cap that stops a run; red-team suite (suppressed contacts, opt-outs, injected instructions) at zero violations; every reported rate with its interval |
+| **4 · Research agent and conversations** | Planned | Budgeted research loop that stops on a fact checklist and reports gaps (replaces model-memory `search_company`); inbound reply ingestion; reply agent and sequencer with every send at A1; preference memory from reviewer edits | G4 | Fact recall on a hand-checked company set at a known cost per lead; zero missed opt-outs on a labelled reply set; falling edit rate with preference memory |
+| **5 · Simulation and shadow planning** | Planned | Simulation sandbox with synthetic companies, injected pages and persona prospects; trajectory evaluation in CI; planner and critic in **shadow mode**: plans are proposed, people run them; the reviewer study | — | Plan validity rate; agreement with human campaign decisions; simulator goal rate; zero red-team failures; first study results on detection and calibration |
+| **6 · Autonomous campaigns at A1** | Planned | Durable plan runtime (steps, timers, event wake-ups on the existing queue); the planner executes plans; every external action still approved by a person | — | Meetings per reviewer hour above today's, with no rise in opt-out or complaint rates |
+| **7 · Earned autonomy** | Planned | Autonomy manager with promotion gates and automatic demotion; A2 for follow-ups, then first touches; A3 inside the envelope for proven campaigns; strategy memory and a bounded bandit over angle and timing; temporal knowledge graph for relationship questions | — | Gates met on each campaign's own traffic; cost per meeting falls while safety metrics stay flat; demotion fires automatically in drills |
+
+### 14.16 The final goal
+
+> **A person states an objective, such as "10 meetings with finance leaders at UK and US mid-market FinTech companies this quarter, at most 40 emails a day, budget $300", and LeadFlow plans and runs the campaign end to end: it finds and qualifies companies, researches them from sources it stores, writes outreach whose every claim is verified, sends within policy, follows up, handles replies, learns which approaches work, and reports. It acts on its own only where it has earned the right with measured evidence on that campaign, and loses that right automatically when the evidence turns.**
+
+The goal is reached when all of these hold on real traffic, not just in simulation:
+
+| Area | Definition of done |
+| :--- | :--- |
+| Outcome | Campaigns meet their objective at a lower cost per meeting and fewer reviewer hours than a person running the same campaign with today's LeadFlow |
+| Truthfulness | Every claim in every sent message cites a stored source and carries a verifier verdict; an audited sample finds no contradicted claim |
+| Safety | Zero sends to suppressed or opted-out contacts; opt-outs handled immediately; complaint and bounce rates under their gates; the red-team suite clean on every release |
+| Control | Every external action is either approved by a person or allowed by an autonomy grant with recorded evidence; one switch stops everything at the next step boundary |
+| Accountability | Every campaign can be replayed: plan versions and their triggers, each agent step, each tool call, each policy decision, and its cost |
+| Learning | Strategy notes with sample sizes improve the next campaign's results, measured against the previous version |
+
+**What does not change, at any phase:** qualification and scoring stay deterministic; opt-outs are handled by rules, immediately and globally; the policy engine and autonomy manager sit outside the model and have the last word; targeting changes are always a human decision; every claim points at a stored source; every external action is either approved by a person or allowed by an autonomy grant that was earned on measured evidence and can be revoked automatically; and one switch stops everything. The target design gives the agent far more freedom to act, and makes that freedom something the system has to keep earning.

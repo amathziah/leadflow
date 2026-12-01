@@ -2,6 +2,7 @@ import { env } from '../../config/env.js';
 import { createLlmClient, MODELS } from '../research/llmClient.js';
 import { prisma } from '../../db/prisma.js';
 import logger from '../../shared/logger.js';
+import { throwIfDependencyDown } from '../../shared/dependencyErrors.js';
 
 export interface EnrichedAttribute<T = any> {
   field: string;
@@ -264,6 +265,7 @@ Return ONLY a JSON object with your best-effort findings. Use null for fields yo
         generatedBy: 'llm',
       };
     } catch (err: any) {
+      throwIfDependencyDown(err, 'Enrichment model');
       logger.warn(`Gemini enrichment failed for ${domain}: ${err.message}. Proceeding with available data.`);
       return { ...defaultResult, fallbackReason: err.message || String(err) };
     }

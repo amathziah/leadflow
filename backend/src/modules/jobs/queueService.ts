@@ -11,6 +11,7 @@ import { PersonalizationService } from '../outreach/personalizationService.js';
 import { env } from '../../config/env.js';
 import logger from '../../shared/logger.js';
 import { QueueWorker, type ClaimedJob } from './queueWorker.js';
+import { whileDependenciesRequired } from '../../shared/dependencyErrors.js';
 
 export interface EnqueueJobOptions {
   queueName?: string;
@@ -223,7 +224,9 @@ export class QueueService {
   static startWorker() {
     if (this.worker?.isRunning) return;
     this.worker = new QueueWorker({
-      handler: (job) => this.executeJobLogic(job),
+      // Queued work has nobody watching it: an outage defers the job rather
+      // than letting a stage fall back to template output.
+      handler: (job) => whileDependenciesRequired(() => this.executeJobLogic(job)),
       concurrency: env.WORKER_CONCURRENCY,
       leaseMs: env.QUEUE_LEASE_MS,
     });

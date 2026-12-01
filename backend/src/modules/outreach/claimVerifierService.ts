@@ -12,6 +12,7 @@ import {
   type ClaimToCheck,
   type VerifierFact,
 } from './claimVerifier.js';
+import { throwIfDependencyDown } from '../../shared/dependencyErrors.js';
 
 export interface DraftVerification {
   checks: ClaimCheck[];
@@ -63,6 +64,7 @@ export const verifyClaims = async (claims: ClaimToCheck[], facts: VerifierFact[]
     const checks = combineVerdicts(claims, facts, parsed);
     return { checks, summary: summarizeChecks(checks) };
   } catch (err: any) {
+    throwIfDependencyDown(err, 'Claim verifier model');
     const error = String(err?.message || err).slice(0, 300);
     logger.warn(`Claim verifier unavailable (${error}); claims left unchecked.`);
     const checks = uncheckedVerdicts(claims, facts, `verifier unavailable: ${error}`);

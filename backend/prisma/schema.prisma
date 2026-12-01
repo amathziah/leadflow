@@ -543,6 +543,9 @@ model JobQueueItem {
   status         JobStatus @default(WAITING)
   attempts       Int       @default(0)
   maxAttempts    Int       @default(3)
+  // Times the job was put back because a dependency was down (no network,
+  // model API unavailable). Not attempts: an outage says nothing about the job.
+  deferrals      Int       @default(0)
   lastError      String?
   idempotencyKey String?   @unique
   scheduledAt    DateTime  @default(now())

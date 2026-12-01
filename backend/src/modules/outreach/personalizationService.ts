@@ -8,6 +8,7 @@ import { VERIFIER_VERSION } from './claimVerifier.js';
 import { statusAfterPipelineStage } from '../leads/leadStatus.js';
 import logger from '../../shared/logger.js';
 import { OutreachChannel, OutreachState } from '@prisma/client';
+import { throwIfDependencyDown } from '../../shared/dependencyErrors.js';
 
 export interface GeneratedOutreach {
   /** null for a dry run: nothing was stored. */
@@ -117,6 +118,7 @@ export class PersonalizationService {
       draft = assembleDraft(JSON.parse(text.match(/\{[\s\S]*\}/)?.[0] ?? text), facts);
       if (draft.problems.length > 0) logger.warn(`Draft for ${company.name} repaired: ${draft.problems.join('; ')}`);
     } catch (err: any) {
+      throwIfDependencyDown(err, 'Outreach drafting model');
       generatedBy = 'fallback';
       fallbackReason = err.message;
       logger.warn(`AI personalization failed (${err.message}). Using the cited fallback template.`);

@@ -4,6 +4,7 @@ import { Prisma } from '@prisma/client';
 import { JobStatus } from '@prisma/client';
 import { prisma } from '../../db/prisma.js';
 import logger from '../../shared/logger.js';
+import { DependencyUnavailableError } from '../../shared/dependencyErrors.js';
 
 /**
  * Lease-based worker for the Postgres-backed job queue.
@@ -36,6 +37,8 @@ export interface ClaimedJob {
   /** Attempts including the one now running. */
   attempts: number;
   maxAttempts: number;
+  /** Times this job was put back because a dependency was down. */
+  deferrals: number;
 }
 
 export type JobHandler = (job: ClaimedJob) => Promise<void>;
@@ -44,6 +47,7 @@ export type JobOutcome =
   | { type: 'completed'; job: ClaimedJob; durationMs: number }
   | { type: 'retry'; job: ClaimedJob; durationMs: number; error: string; retryInMs: number }
   | { type: 'dead-letter'; job: ClaimedJob; durationMs: number; error: string }
+  | { type: 'deferred'; job: ClaimedJob; durationMs: number; error: string; retryInMs: number }
   | { type: 'lease-lost'; job: ClaimedJob; durationMs: number };
 
 export interface QueueWorkerOptions {
@@ -68,6 +72,14 @@ export interface QueueWorkerOptions {
 const UTC_NOW = Prisma.raw(`(now() AT TIME ZONE 'UTC')`);
 
 const backoffMs = (attempt: number) => Math.min(30000, 1500 * Math.pow(2, attempt) + Math.random() * 500);
+
+/**
+ * A job that failed because a dependency was down waits 1, 2, 4 ... minutes,
+ * up to 30, and does not use an attempt. After MAX_DEFERRALS (about three
+ * hours in all) it goes to the dead-letter queue.
+ */
+export const MAX_DEFERRALS = 10;
+export const deferralMs = (deferrals: number) => Math.min(30 * 60000, 60000 * Math.pow(2, deferrals));
 
 export class QueueWorker {
   readonly id: string;
@@ -197,7 +209,7 @@ export class QueueWorker {
         LIMIT 1
         FOR UPDATE SKIP LOCKED
       )
-      RETURNING id, "orgId", "queueName", "jobType", payload, attempts, "maxAttempts"`;
+      RETURNING id, "orgId", "queueName", "jobType", payload, attempts, "maxAttempts", deferrals`;
 
     return rows[0] ?? null;
   }
@@ -226,11 +238,13 @@ export class QueueWorker {
 
     let error: string | null = null;
     let stack: string | undefined;
+    let outage = false;
     try {
       await this.handler(job);
     } catch (err: any) {
       error = err?.message || String(err);
       stack = err?.stack;
+      outage = err instanceof DependencyUnavailableError;
     }
     const durationMs = Date.now() - startedAt;
     // Only the current lease holder may record the outcome.
@@ -245,6 +259,41 @@ export class QueueWorker {
       if (count === 0) return this.leaseLost(job, durationMs);
       logger.info(`✅ [${this.id}] Job ${job.id} completed in ${durationMs}ms.`);
       this.onOutcome?.({ type: 'completed', job, durationMs });
+      return;
+    }
+
+    if (outage && job.deferrals < MAX_DEFERRALS) {
+      // Not the job's fault: put it back for later without using an attempt.
+      const retryInMs = deferralMs(job.deferrals);
+      const { count } = await prisma.jobQueueItem.updateMany({
+        where: fence,
+        data: {
+          ...release,
+          status: JobStatus.WAITING,
+          attempts: { decrement: 1 },
+          deferrals: { increment: 1 },
+          scheduledAt: new Date(Date.now() + retryInMs),
+          lastError: `Deferred (${job.deferrals + 1} of ${MAX_DEFERRALS}): ${error}`,
+        },
+      });
+      if (count === 0) return this.leaseLost(job, durationMs);
+      logger.warn(`⏸️ [${this.id}] Job ${job.id} deferred ${Math.round(retryInMs / 60000)} min: ${error}`);
+      this.onOutcome?.({ type: 'deferred', job, durationMs, error, retryInMs });
+      return;
+    }
+    if (outage) {
+      const { count } = await prisma.jobQueueItem.updateMany({
+        where: fence,
+        data: {
+          ...release,
+          status: JobStatus.DLQ,
+          lastError: `DEAD-LETTER QUEUE: a dependency stayed unavailable through ${MAX_DEFERRALS} deferrals. Error: ${error}`,
+          processedAt: new Date(),
+        },
+      });
+      if (count === 0) return this.leaseLost(job, durationMs);
+      logger.error(`💀 [DLQ] Job ${job.id}: dependency still unavailable after ${MAX_DEFERRALS} deferrals.`);
+      this.onOutcome?.({ type: 'dead-letter', job, durationMs, error });
       return;
     }
 

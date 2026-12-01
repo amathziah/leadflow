@@ -10,6 +10,7 @@ import {
   type EvidenceExcerpt,
   type RejectedSignal,
 } from './signalEvidence.js';
+import { throwIfDependencyDown } from '../../shared/dependencyErrors.js';
 
 export interface DetectedSignal {
   type: SignalType;
@@ -242,6 +243,7 @@ export class SignalEngine {
         })),
       };
     } catch (err: any) {
+      throwIfDependencyDown(err, 'Signal model');
       logger.warn(`Evidence-based signal detection failed for ${domain}: ${err.message}. Returning no signals.`);
       return { signals: [], generatedBy: 'fallback', fallbackReason: err.message || String(err), evidence: summary };
     }
@@ -325,6 +327,7 @@ Return ONLY a JSON array of up to 5 signals. Only include signals you have speci
           verification: SignalVerification.UNVERIFIED,
         })), generatedBy: 'llm' };
     } catch (err: any) {
+      throwIfDependencyDown(err, 'Signal model');
       logger.warn(`Signal detection failed for ${domain}: ${err.message}. Returning no signals.`);
       return { signals: [], generatedBy: 'fallback', fallbackReason: err.message || String(err) };
     }

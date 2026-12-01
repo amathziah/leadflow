@@ -3,6 +3,7 @@ import { createLlmClient, MODELS } from './llmClient.js';
 import { prisma } from '../../db/prisma.js';
 import logger from '../../shared/logger.js';
 import { z } from 'zod';
+import { throwIfDependencyDown } from '../../shared/dependencyErrors.js';
 
 // Output validation schema
 export const ResearchOutputSchema = z.object({
@@ -80,6 +81,7 @@ Return only verifiable facts. Use null for unknown fields.`;
       const result = jsonMatch ? JSON.parse(jsonMatch[0]) : JSON.parse(text);
       return { ...result, _agent: { generatedBy: 'llm' } };
     } catch (err: any) {
+      throwIfDependencyDown(err, 'Research model (search_company)');
       logger.warn(`[search_company] Web search failed for ${domain}: ${err.message}`);
       return {
         domain,
@@ -230,6 +232,7 @@ CRITICAL RULES:
       const text = response.response.text();
       rawJson = this.extractAndCleanJson(text);
     } catch (err: any) {
+      throwIfDependencyDown(err, 'Research model');
       logger.warn(`AI model generation failed (${err.message}). Utilizing deterministic evidence synthesis.`);
       rawJson = this.generateDeterministicFallback(profile, signals);
       generatedBy = 'fallback';

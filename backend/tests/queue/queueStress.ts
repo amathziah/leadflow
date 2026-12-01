@@ -14,6 +14,10 @@
  *      with SIGKILL while it holds jobs. Its leases must lapse and other
  *      workers must finish its jobs.
  *
+ * Then a deferral check: a job that fails because a dependency is down is
+ * put back later without using an attempt, and goes to the dead-letter
+ * queue once it has been deferred MAX_DEFERRALS times.
+ *
  * Every phase must end with every job COMPLETED, no job ever running in two
  * places at once, and no job run more than once unless the worker running it
  * was killed. The process exits non-zero on any violation.
@@ -25,6 +29,8 @@ import { JobStatus } from '@prisma/client';
 import { prisma } from '../../src/db/prisma.js';
 import logger from '../../src/shared/logger.js';
 import { STRESS_QUEUE } from './stressShared.js';
+import { deferralMs, MAX_DEFERRALS, QueueWorker, type JobOutcome } from '../../src/modules/jobs/queueWorker.js';
+import { DependencyUnavailableError } from '../../src/shared/dependencyErrors.js';
 
 logger.silent = true;
 
@@ -286,6 +292,48 @@ const runPhase = async (orgId: string, phase: Phase): Promise<PhaseResult> => {
   };
 };
 
+/** One in-process worker run until `until` sees the outcome it waits for. */
+const runOnce = async (until: (o: JobOutcome) => boolean, handler: () => Promise<void>) => {
+  let resolve!: (o: JobOutcome) => void;
+  const seen = new Promise<JobOutcome>((r) => (resolve = r));
+  const worker = new QueueWorker({
+    handler, queueNames: [STRESS_QUEUE], pollIntervalMs: 100, leaseMs: LEASE_MS, workerId: 'deferral-check',
+    onOutcome: (o) => { if (until(o)) resolve(o); },
+  });
+  worker.start();
+  const outcome = await Promise.race([seen, new Promise<null>((r) => setTimeout(() => r(null), 10000))]);
+  await worker.stop();
+  return outcome;
+};
+
+const checkDeferrals = async (orgId: string): Promise<string[]> => {
+  const failures: string[] = [];
+  const job = await prisma.jobQueueItem.create({ data: { orgId, queueName: STRESS_QUEUE, jobType: 'DEFERRAL_CHECK', payload: {} } });
+  const outage = () => Promise.reject(new DependencyUnavailableError('Signal model unavailable: fetch failed'));
+
+  // 1. An outage defers the job: same attempts, one deferral, about a minute later.
+  const first = await runOnce((o) => o.job.id === job.id, outage);
+  const [row] = await prisma.$queryRaw<Array<{ status: string; attempts: number; deferrals: number; waitMs: number }>>`
+    SELECT status::text, attempts, deferrals,
+           (EXTRACT(EPOCH FROM ("scheduledAt" - (now() AT TIME ZONE 'UTC'))) * 1000)::int AS "waitMs"
+    FROM job_queue_items WHERE id = ${job.id}`;
+  if (first?.type !== 'deferred') failures.push(`outage outcome was ${first?.type ?? 'nothing'}, expected deferred`);
+  if (row.status !== JobStatus.WAITING) failures.push(`deferred job is ${row.status}, expected WAITING`);
+  if (row.attempts !== 0) failures.push(`deferral used an attempt (attempts ${row.attempts})`);
+  if (row.deferrals !== 1) failures.push(`deferrals ${row.deferrals}, expected 1`);
+  if (Math.abs(row.waitMs - deferralMs(0)) > 5000) failures.push(`deferred ${row.waitMs} ms, expected about ${deferralMs(0)}`);
+
+  // 2. Out of deferrals: dead-letter, with the reason.
+  await prisma.jobQueueItem.update({ where: { id: job.id }, data: { deferrals: MAX_DEFERRALS, scheduledAt: new Date() } });
+  const last = await runOnce((o) => o.job.id === job.id, outage);
+  const final = await prisma.jobQueueItem.findUniqueOrThrow({ where: { id: job.id } });
+  if (last?.type !== 'dead-letter' || final.status !== JobStatus.DLQ) failures.push(`after ${MAX_DEFERRALS} deferrals: ${last?.type}/${final.status}, expected dead-letter`);
+  if (!final.lastError?.includes('stayed unavailable')) failures.push(`dead-letter reason missing: ${final.lastError}`);
+
+  await prisma.jobQueueItem.delete({ where: { id: job.id } });
+  return failures;
+};
+
 const main = async () => {
   assertDisposableDatabase();
   // Applies to connections opened after this, i.e. every worker process.
@@ -330,6 +378,11 @@ const main = async () => {
   }
 
   await prisma.jobQueueItem.deleteMany({ where: { queueName: STRESS_QUEUE } });
+
+  console.log('\n▶ deferral: an outage puts a job back without using an attempt');
+  const deferral = await checkDeferrals(org.id);
+  console.log(deferral.length ? deferral.map((f) => `  ✗ ${f}`).join('\n') : `  deferred, then dead-lettered after ${MAX_DEFERRALS} deferrals`);
+  if (deferral.length) results.push({ ...results[0], name: 'deferral', failures: deferral });
 
   const base = results[0];
   const scaled = results[1];

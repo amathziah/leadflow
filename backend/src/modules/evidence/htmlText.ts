@@ -57,10 +57,90 @@ const parseDate = (value: string | null | undefined): Date | null => {
   return Number.isNaN(d.getTime()) || d.getTime() > Date.now() + 86400000 || d.getFullYear() < 1995 ? null : d;
 };
 
+/** What the page says about itself in JSON-LD (schema.org), for its main item. */
+export interface StructuredData {
+  /** schema.org type of the page's main item, e.g. NewsArticle, BlogPosting, JobPosting. */
+  type: string;
+  headline: string | null;
+  datePublished: Date | null;
+  dateModified: Date | null;
+}
+
+/** Item types that describe a page's own content, most specific first. */
+const MAIN_TYPES = ['JobPosting', 'NewsArticle', 'PressRelease', 'BlogPosting', 'Report', 'TechArticle', 'Article', 'AboutPage', 'WebPage'];
+
+const typesOf = (node: any): string[] => (Array.isArray(node?.['@type']) ? node['@type'] : [node?.['@type']]).filter((t: unknown): t is string => typeof t === 'string');
+
+/**
+ * The page's main JSON-LD item. Blocks are parsed, `@graph` and arrays are
+ * flattened one level, and nested items (an index page's list of articles)
+ * are not considered: their dates belong to other pages. An item whose `url`
+ * or `mainEntityOfPage` names another page is skipped for the same reason.
+ */
+export const structuredDataOf = (html: string, pageUrl: string): StructuredData | null => {
+  const nodes: any[] = [];
+  for (const m of html.matchAll(/<script\b[^>]*type\s*=\s*["']?application\/ld\+json["']?[^>]*>([\s\S]*?)<\/script\s*>/gi)) {
+    try {
+      const parsed = JSON.parse(m[1].trim());
+      for (const item of Array.isArray(parsed) ? parsed : [parsed]) {
+        if (Array.isArray(item?.['@graph'])) nodes.push(...item['@graph']);
+        else nodes.push(item);
+      }
+    } catch {
+      /* malformed block: ignored */
+    }
+  }
+  const samePage = (value: unknown) => {
+    const ref = typeof value === 'string' ? value : typeof (value as any)?.['@id'] === 'string' ? (value as any)['@id'] : null;
+    if (!ref) return true;
+    try {
+      const a = new URL(ref, pageUrl);
+      const b = new URL(pageUrl);
+      return a.host === b.host && a.pathname.replace(/\/$/, '') === b.pathname.replace(/\/$/, '');
+    } catch {
+      return true;
+    }
+  };
+  for (const type of MAIN_TYPES) {
+    const node = nodes.find((n) => n && typeof n === 'object' && typesOf(n).includes(type) && samePage(n.url) && samePage(n.mainEntityOfPage));
+    if (!node) continue;
+    const text = (v: unknown) => (typeof v === 'string' && v.trim() ? decodeEntities(v.trim()).slice(0, 300) : null);
+    return {
+      type,
+      headline: text(node.headline) ?? text(node.title) ?? text(node.name),
+      datePublished: parseDate(typeof node.datePublished === 'string' ? node.datePublished : null),
+      dateModified: parseDate(typeof node.dateModified === 'string' ? node.dateModified : null),
+    };
+  }
+  return null;
+};
+
+/** `<link rel="canonical">`, as an absolute URL, or null. */
+export const canonicalOf = (html: string, pageUrl: string): string | null => {
+  for (const tag of html.match(/<link\b[^>]*>/gi) ?? []) {
+    const rel = (attr(tag, 'rel') ?? '').toLowerCase().split(/\s+/);
+    const href = attr(tag, 'href');
+    if (!rel.includes('canonical') || !href) continue;
+    try {
+      const url = new URL(href.trim(), pageUrl);
+      if (url.protocol !== 'http:' && url.protocol !== 'https:') return null;
+      url.hash = '';
+      return url.toString();
+    } catch {
+      return null;
+    }
+  }
+  return null;
+};
+
 export interface ExtractedPage {
   title: string | null;
   text: string;
   publishedAt: Date | null;
+  /** The page's main JSON-LD item, when it has one. */
+  structured: StructuredData | null;
+  /** The URL the page names as its canonical address, unvalidated. */
+  canonicalUrl: string | null;
   /** Absolute http(s) links found in the page body, de-duplicated. */
   links: Array<{ url: string; text: string }>;
 }
@@ -70,11 +150,13 @@ export const extractPage = (html: string, baseUrl: string): ExtractedPage => {
     metaContent(html, ['og:title']) ??
     (html.match(/<title[^>]*>([\s\S]*?)<\/title>/i)?.[1] ? decodeEntities(html.match(/<title[^>]*>([\s\S]*?)<\/title>/i)![1]).trim() : null);
 
-  const jsonLdDate = html.match(/"datePublished"\s*:\s*"([^"]+)"/)?.[1];
+  // The page's own JSON-LD item, not the first "datePublished" in the HTML:
+  // on an index page that belongs to the first article listed.
+  const structured = structuredDataOf(html, baseUrl);
   const timeTag = html.match(/<time\b[^>]*datetime\s*=\s*["']([^"']+)["']/i)?.[1];
   const publishedAt =
     parseDate(metaContent(html, ['article:published_time', 'datepublished', 'date', 'pubdate', 'publish_date'])) ??
-    parseDate(jsonLdDate) ??
+    structured?.datePublished ??
     parseDate(timeTag);
 
   let body = html.replace(/<!--[\s\S]*?-->/g, ' ');
@@ -108,5 +190,5 @@ export const extractPage = (html: string, baseUrl: string): ExtractedPage => {
     .join('\n')
     .replace(/\n{3,}/g, '\n\n');
 
-  return { title: title || null, text, publishedAt, links: [...links].map(([url, linkText]) => ({ url, text: linkText })) };
+  return { title: title || null, text, publishedAt, structured, canonicalUrl: canonicalOf(html, baseUrl), links: [...links].map(([url, linkText]) => ({ url, text: linkText })) };
 };

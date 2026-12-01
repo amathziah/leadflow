@@ -695,8 +695,14 @@ model EvidenceDocument {
   text        String             // extracted readable text; chunk offsets point into it
   contentHash String             // sha256 of text; unchanged pages are not re-chunked
   publishedAt DateTime?          // from page metadata, when the page states it
+  modifiedAt  DateTime?          // JSON-LD dateModified, when the page states it
+  structuredType String?         // schema.org type of the page's main JSON-LD item (NewsArticle, JobPosting, ...)
   fetchedAt   DateTime           @default(now())
   httpStatus  Int
+  // Set when the page is gone (404/410). Kept, not deleted, so signals that
+  // quote it keep their source; excluded from search, so nothing new cites it.
+  retiredAt     DateTime?
+  retiredReason String?
 
   company     Company            @relation(fields: [companyId], references: [id], onDelete: Cascade)
   chunks      EvidenceChunk[]

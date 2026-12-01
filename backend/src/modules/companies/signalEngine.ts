@@ -164,7 +164,7 @@ export class SignalEngine {
    * most relevant first, most recent breaking ties.
    */
   static async gatherEvidence(companyId: string): Promise<{ excerpts: EvidenceExcerpt[]; reason?: string }> {
-    const newest = await prisma.evidenceDocument.findFirst({ where: { companyId }, orderBy: { fetchedAt: 'desc' } });
+    const newest = await prisma.evidenceDocument.findFirst({ where: { companyId, retiredAt: null }, orderBy: { fetchedAt: 'desc' } });
     const stale = !newest || Date.now() - newest.fetchedAt.getTime() > EVIDENCE_MAX_AGE_DAYS * 86400000;
     let collectError: string | undefined;
     if (stale) {

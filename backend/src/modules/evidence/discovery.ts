@@ -259,3 +259,61 @@ export const recrawlAfterMs = (sourceType: EvidenceSourceType, lastmod: Date | n
           : 30 * day;
   return Math.min(30 * day, base * 2 ** Math.min(failures, 5));
 };
+
+/**
+ * The URL to store a page under: its canonical URL when that is trustworthy,
+ * else the URL it was fetched from. Copies of one page (tracking parameters,
+ * trailing slashes, locale mirrors that point home) become one document.
+ * Trusted only on the same host, and never when an inner page names the
+ * homepage, a common misconfiguration that would merge every page into one.
+ */
+export const acceptCanonical = (fetchedUrl: string, canonical: string | null): string => {
+  if (!canonical) return fetchedUrl;
+  try {
+    const from = new URL(fetchedUrl);
+    const to = new URL(canonical);
+    if (to.protocol !== 'http:' && to.protocol !== 'https:') return fetchedUrl;
+    if (to.host.replace(/^www\./, '') !== from.host.replace(/^www\./, '')) return fetchedUrl;
+    const isHome = (u: URL) => u.pathname === '/' || u.pathname === '';
+    if (isHome(to) && !isHome(from)) return fetchedUrl;
+    to.hash = '';
+    return to.toString();
+  } catch {
+    return fetchedUrl;
+  }
+};
+
+/** schema.org types that say what kind of page this is. */
+const STRUCTURED_SOURCE: Record<string, EvidenceSourceType> = {
+  JobPosting: EvidenceSourceType.JOB_POSTING,
+  PressRelease: EvidenceSourceType.PRESS_RELEASE,
+  NewsArticle: EvidenceSourceType.NEWS,
+  BlogPosting: EvidenceSourceType.NEWS,
+  Article: EvidenceSourceType.NEWS,
+  Report: EvidenceSourceType.NEWS,
+  TechArticle: EvidenceSourceType.NEWS,
+};
+
+/**
+ * A page's label: from its URL section ("/press/", "/blog/", "/careers"),
+ * which sites keep deliberately; where the URL names no section, from the
+ * page's JSON-LD type. A JobPosting is a job posting wherever it lives.
+ */
+export const sourceTypeOf = (url: string, structuredType?: string | null): EvidenceSourceType => {
+  if (structuredType === 'JobPosting') return EvidenceSourceType.JOB_POSTING;
+  const path = new URL(url).pathname.replace(/[_/]+/g, ' ');
+  const byUrl = PAGE_KEYWORDS.find(([pattern]) => pattern.test(path))?.[1];
+  return byUrl ?? (structuredType ? STRUCTURED_SOURCE[structuredType] : undefined) ?? EvidenceSourceType.COMPANY_WEBSITE;
+};
+
+/**
+ * Stored pages the sitemaps no longer list, to re-check. Only meaningful when
+ * every sitemap file was read in full: a page missing from a file we cut or
+ * never opened is not missing. Dropping out of a sitemap does not prove a
+ * page is gone (sitemaps rotate), so these are fetched again, not removed.
+ */
+export const droppedFromSitemap = <T extends { url: string; discoveredVia: string; documentUrl: string | null }>(
+  targets: T[],
+  listed: Set<string>,
+  sitemapsComplete: boolean
+): T[] => (sitemapsComplete ? targets.filter((t) => t.discoveredVia === 'sitemap' && t.documentUrl && !listed.has(t.url)) : []);

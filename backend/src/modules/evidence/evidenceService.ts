@@ -1,10 +1,10 @@
 import crypto from 'crypto';
-import { CrawlStatus, EvidenceSourceType } from '@prisma/client';
+import { CrawlStatus, EvidenceSourceType, type CrawlTarget } from '@prisma/client';
 import { prisma } from '../../db/prisma.js';
 import logger from '../../shared/logger.js';
 import { chunkText } from './chunker.js';
-import { extractPage } from './htmlText.js';
-import { dropUninformativeDates, feedLinksIn, PAGE_KEYWORDS, parseFeed, parseSitemap, rankCandidates, rankChildSitemaps, recrawlAfterMs, type Candidate } from './discovery.js';
+import { extractPage, type StructuredData } from './htmlText.js';
+import { acceptCanonical, droppedFromSitemap, dropUninformativeDates, feedLinksIn, parseFeed, parseSitemap, rankCandidates, rankChildSitemaps, recrawlAfterMs, sourceTypeOf, type Candidate } from './discovery.js';
 import { fetchPage, RateLimitedError, robotsForUrl, type FetchedPage } from './fetcher.js';
 import { renderPage, RenderUnavailableError } from './renderer.js';
 import { env } from '../../config/env.js';
@@ -29,11 +29,11 @@ const MAX_TARGETS = 40;
 const MAX_SITEMAP_ENTRIES = 50000;
 /** Pages rendered in a browser per run: slow (seconds each), so few. */
 const MAX_RENDERS = 3;
+/** Stored pages that dropped out of the sitemap, re-checked per run. */
+const MAX_RECHECKS = 3;
 
-export const sourceTypeFor = (url: string): EvidenceSourceType => {
-  const path = new URL(url).pathname.replace(/[_/]+/g, ' ');
-  return PAGE_KEYWORDS.find(([pattern]) => pattern.test(path))?.[1] ?? EvidenceSourceType.COMPANY_WEBSITE;
-};
+/** A page's label, from its URL section, else its JSON-LD type (discovery.ts). */
+export const sourceTypeFor = (url: string, structuredType?: string | null): EvidenceSourceType => sourceTypeOf(url, structuredType);
 
 /** Pick up to `limit` same-site links worth fetching, by keyword priority (homepage links only). */
 export const selectEvidenceLinks = (homeUrl: string, links: Array<{ url: string; text: string }>, limit: number) =>
@@ -43,7 +43,11 @@ export interface CollectResult {
   companyId: string;
   startUrl: string;
   /** Where candidate pages came from this run. */
-  discovered: { sitemap: number; feed: number; link: number; sitemapFiles: number; feeds: number; truncatedFiles: number };
+  discovered: {
+    sitemap: number; feed: number; link: number; sitemapFiles: number; feeds: number; truncatedFiles: number;
+    /** Every sitemap file was read in full, so a page they omit is really not listed. */
+    sitemapsComplete: boolean;
+  };
   /** Pages kept as crawl targets, and how many of them were due. */
   targets: number;
   due: number;
@@ -57,6 +61,10 @@ export interface CollectResult {
   /** Set when the site asked us to wait (429/503); the rest of the run was skipped. */
   rateLimited?: { until: string; reason: string };
   chunks: number;
+  /** Stored pages no longer in the sitemaps, fetched again to see if they still exist. */
+  rechecked: number;
+  /** Stored pages found gone (404/410) this run: kept for existing citations, out of search. */
+  retired: number;
   /** Pages run in a browser because they had too little text without JavaScript. */
   rendered: { tried: number; helped: number; unavailable?: string };
   skipped: Array<{ url: string; reason: string }>;
@@ -77,9 +85,9 @@ export class EvidenceService {
 
     const result: CollectResult = {
       companyId, startUrl,
-      discovered: { sitemap: 0, feed: 0, link: 0, sitemapFiles: 0, feeds: 0, truncatedFiles: 0 },
+      discovered: { sitemap: 0, feed: 0, link: 0, sitemapFiles: 0, feeds: 0, truncatedFiles: 0, sitemapsComplete: false },
       targets: 0, due: 0, fetched: 0, stored: 0, unchanged: 0, notModified: 0, bytes: 0, chunks: 0,
-      rendered: { tried: 0, helped: 0 }, skipped: [],
+      rechecked: 0, retired: 0, rendered: { tried: 0, helped: 0 }, skipped: [],
     };
 
     // 1. The homepage: stored like any page, and the source of links and feeds.
@@ -109,7 +117,8 @@ export class EvidenceService {
     }
 
     // 2. Sitemaps: from robots.txt, else the conventional location.
-    candidates.push(...(await this.readSitemaps(homeUrl, result)));
+    const fromSitemaps = await this.readSitemaps(homeUrl, result);
+    candidates.push(...fromSitemaps);
 
     // 3. Rank everything found; keep the best as crawl targets.
     const ranked = rankCandidates(homeUrl, candidates, MAX_TARGETS);
@@ -132,62 +141,33 @@ export class EvidenceService {
     })).filter((t) => !t.nextCrawlAt || t.nextCrawlAt <= now || (t.lastmod && t.lastFetchedAt && t.lastmod > t.lastFetchedAt));
     result.due = due.length;
 
+    const fetchedIds = new Set<string>();
     for (const target of due.slice(0, Math.max(0, maxPages - 1))) {
       if (result.rateLimited) break;
-      // Validators only when the last fetch stored the page's text. Not after
-      // a failure, and not for a page skipped for too little text: a 304
-      // would keep it from ever being rendered. A page whose text comes from
-      // JavaScript can change while its HTML does not, so it is never
-      // revalidated either.
-      const revalidate = !target.rendered && (target.status === CrawlStatus.STORED || target.status === CrawlStatus.UNCHANGED);
-      try {
-        const page = await fetchPage(target.url, { validators: revalidate ? { etag: target.etag, lastModified: target.lastModified } : undefined });
-        result.fetched++;
-        result.bytes += page.bytes;
-        if (page.notModified) {
-          result.unchanged++;
-          result.notModified++;
-          // Unchanged: the stored copy is current as of now.
-          if (target.documentUrl) {
-            await prisma.evidenceDocument.updateMany({ where: { companyId, url: target.documentUrl }, data: { fetchedAt: new Date() } });
-          }
-          await this.finishTarget(target, target.status === CrawlStatus.SKIPPED ? CrawlStatus.SKIPPED : CrawlStatus.UNCHANGED, null, {
-            etag: page.etag, lastModified: page.lastModified,
-          });
-          continue;
-        }
-        if (page.status === 404 || page.status === 410) {
-          await this.finishTarget(target, CrawlStatus.GONE, `HTTP ${page.status}`);
-          result.skipped.push({ url: target.url, reason: `HTTP ${page.status}` });
-          continue;
-        }
-        if (page.status >= 400) throw new Error(`HTTP ${page.status}`);
-        const { extracted, rendered, tried } = await this.readPage(page, result);
-        const status = await this.storeFetched(companyId, page.finalUrl, page.status, extracted, result, tried);
-        await this.finishTarget(target, status, null, {
-          etag: page.etag, lastModified: page.lastModified,
-          documentUrl: status === CrawlStatus.SKIPPED ? null : page.finalUrl,
-          rendered,
-        });
-      } catch (err: any) {
-        const reason = String(err?.message || err).slice(0, 300);
-        result.skipped.push({ url: target.url, reason });
-        if (err instanceof RateLimitedError) {
-          // The site asked us to wait: stop for this run, and do not count it
-          // against the page; it is due again once the wait is over.
-          const until = new Date(Date.now() + err.retryAfterMs);
-          result.rateLimited = { until: until.toISOString(), reason };
-          await prisma.crawlTarget.update({ where: { id: target.id }, data: { nextCrawlAt: until, lastError: reason } });
-          continue;
-        }
-        await this.finishTarget(target, CrawlStatus.FAILED, reason);
-      }
+      fetchedIds.add(target.id);
+      await this.fetchTarget(companyId, target, result);
     }
 
-    // Labels depend only on the URL; keep earlier pages consistent with the
-    // current rules even when this run did not re-fetch them.
-    for (const doc of await prisma.evidenceDocument.findMany({ where: { companyId }, select: { id: true, url: true, sourceType: true } })) {
-      const sourceType = sourceTypeFor(doc.url);
+    // 5. Stored pages the sitemaps stopped listing: fetched again when due,
+    //    a few per run. A 404 or 410 retires the stored copy; a page that is
+    //    still there stays.
+    const listed = new Set(fromSitemaps.map((c) => c.url));
+    const stored = await prisma.crawlTarget.findMany({
+      where: { companyId, status: { in: [CrawlStatus.STORED, CrawlStatus.UNCHANGED] }, priority: { gte: 1000 } },
+    });
+    const recheck = droppedFromSitemap(stored, listed, result.discovered.sitemapsComplete)
+      .filter((t) => !fetchedIds.has(t.id) && (!t.nextCrawlAt || t.nextCrawlAt <= now))
+      .slice(0, MAX_RECHECKS);
+    for (const target of recheck) {
+      if (result.rateLimited) break;
+      result.rechecked++;
+      await this.fetchTarget(companyId, target, result);
+    }
+
+    // Labels depend only on the URL and the stored JSON-LD type; keep earlier
+    // pages consistent with the current rules even when not re-fetched.
+    for (const doc of await prisma.evidenceDocument.findMany({ where: { companyId }, select: { id: true, url: true, sourceType: true, structuredType: true } })) {
+      const sourceType = sourceTypeFor(doc.url, doc.structuredType);
       if (sourceType !== doc.sourceType) await prisma.evidenceDocument.update({ where: { id: doc.id }, data: { sourceType } });
     }
 
@@ -195,10 +175,79 @@ export class EvidenceService {
       `📚 Evidence for ${company.name}: ${result.discovered.sitemap} from sitemaps, ${result.discovered.feed} from feeds, ` +
         `${result.targets} targets (${result.due} due); ${result.stored} stored, ${result.unchanged} unchanged ` +
         `(${result.notModified} not modified), ${result.skipped.length} skipped, ${(result.bytes / 1024).toFixed(0)} KB` +
+        (result.rechecked ? `; ${result.rechecked} dropped from the sitemap re-checked` : '') +
+        (result.retired ? `; ${result.retired} gone, retired` : '') +
         (result.rendered.tried ? `; rendered ${result.rendered.helped}/${result.rendered.tried} in a browser` : '') +
         (result.rateLimited ? `; paused by the site until ${result.rateLimited.until}` : '') + '.'
     );
     return result;
+  }
+
+  /** Fetch one crawl target and record the outcome; never throws. */
+  private static async fetchTarget(companyId: string, target: CrawlTarget, result: CollectResult) {
+    // Validators only when the last fetch stored the page's text. Not after
+    // a failure, and not for a page skipped for too little text: a 304
+    // would keep it from ever being rendered. A page whose text comes from
+    // JavaScript can change while its HTML does not, so it is never
+    // revalidated either.
+    const revalidate = !target.rendered && (target.status === CrawlStatus.STORED || target.status === CrawlStatus.UNCHANGED);
+    try {
+      const page = await fetchPage(target.url, { validators: revalidate ? { etag: target.etag, lastModified: target.lastModified } : undefined });
+      result.fetched++;
+      result.bytes += page.bytes;
+      if (page.notModified) {
+        result.unchanged++;
+        result.notModified++;
+        // Unchanged: the stored copy is current as of now.
+        if (target.documentUrl) {
+          await prisma.evidenceDocument.updateMany({ where: { companyId, url: target.documentUrl }, data: { fetchedAt: new Date() } });
+        }
+        await this.finishTarget(target, target.status === CrawlStatus.SKIPPED ? CrawlStatus.SKIPPED : CrawlStatus.UNCHANGED, null, {
+          etag: page.etag, lastModified: page.lastModified,
+        });
+        return;
+      }
+      if (page.status === 404 || page.status === 410) {
+        result.retired += await this.retire(companyId, [target.url, target.documentUrl], `HTTP ${page.status} on ${new Date().toISOString().slice(0, 10)}`);
+        await this.finishTarget(target, CrawlStatus.GONE, `HTTP ${page.status}`);
+        result.skipped.push({ url: target.url, reason: `HTTP ${page.status}` });
+        return;
+      }
+      if (page.status >= 400) throw new Error(`HTTP ${page.status}`);
+      const { extracted, rendered, tried } = await this.readPage(page, result);
+      const { status, url } = await this.storeFetched(companyId, page.finalUrl, page.status, extracted, result, tried);
+      await this.finishTarget(target, status, null, {
+        etag: page.etag, lastModified: page.lastModified,
+        documentUrl: status === CrawlStatus.SKIPPED ? null : url,
+        rendered,
+      });
+    } catch (err: any) {
+      const reason = String(err?.message || err).slice(0, 300);
+      result.skipped.push({ url: target.url, reason });
+      if (err instanceof RateLimitedError) {
+        // The site asked us to wait: stop for this run, and do not count it
+        // against the page; it is due again once the wait is over.
+        const until = new Date(Date.now() + err.retryAfterMs);
+        result.rateLimited = { until: until.toISOString(), reason };
+        await prisma.crawlTarget.update({ where: { id: target.id }, data: { nextCrawlAt: until, lastError: reason } });
+        return;
+      }
+      await this.finishTarget(target, CrawlStatus.FAILED, reason);
+    }
+  }
+
+  /**
+   * Mark stored copies of a page as gone. They stay (signals that quote them
+   * keep their source) but leave search, so nothing new is drawn from them.
+   */
+  private static async retire(companyId: string, urls: Array<string | null>, reason: string): Promise<number> {
+    const list = [...new Set(urls.filter((u): u is string => Boolean(u)))];
+    if (list.length === 0) return 0;
+    const { count } = await prisma.evidenceDocument.updateMany({
+      where: { companyId, url: { in: list }, retiredAt: null },
+      data: { retiredAt: new Date(), retiredReason: reason },
+    });
+    return count;
   }
 
   /**
@@ -234,20 +283,23 @@ export class EvidenceService {
   private static async storeFetched(
     companyId: string, url: string, httpStatus: number,
     extracted: ReturnType<typeof extractPage>, result: CollectResult, renderTried = false
-  ): Promise<CrawlStatus> {
+  ): Promise<{ status: CrawlStatus; url: string }> {
+    // Stored under the page's canonical URL when that is trustworthy, so
+    // copies of one page (tracking parameters, mirrors) are one document.
+    url = acceptCanonical(url, extracted.canonicalUrl);
     if (extracted.text.length < MIN_TEXT_CHARS) {
       const why = renderTried ? 'navigation only, even with its scripts run' : 'navigation only, or rendered by JavaScript we did not run';
       result.skipped.push({ url, reason: `only ${extracted.text.length} characters of text (${why})` });
-      return CrawlStatus.SKIPPED;
+      return { status: CrawlStatus.SKIPPED, url };
     }
     const outcome = await this.storeDocument(companyId, url, httpStatus, extracted);
     if (outcome.changed) {
       result.stored++;
       result.chunks += outcome.chunks;
-      return CrawlStatus.STORED;
+      return { status: CrawlStatus.STORED, url };
     }
     result.unchanged++;
-    return CrawlStatus.UNCHANGED;
+    return { status: CrawlStatus.UNCHANGED, url };
   }
 
   /** Record a fetch outcome and schedule the next one. */
@@ -313,6 +365,8 @@ export class EvidenceService {
     }
     const found: Candidate[] = [];
     const read = new Set<string>();
+    // Complete only if every file was read, whole, without error or cut.
+    let complete = true;
     while (queue.length > 0 && read.size < MAX_SITEMAP_FILES && found.length < MAX_SITEMAP_ENTRIES) {
       const url = queue.shift()!;
       if (read.has(url)) continue;
@@ -323,19 +377,29 @@ export class EvidenceService {
         if (doc.status >= 400) throw new Error(`HTTP ${doc.status}`);
         result.discovered.sitemapFiles++;
         result.bytes += doc.bytes;
-        if (doc.truncated) result.discovered.truncatedFiles++;
+        if (doc.truncated) {
+          result.discovered.truncatedFiles++;
+          complete = false;
+        }
         const parsed = parseSitemap(doc.html);
+        if (parsed.kind === 'unknown') complete = false;
         if (parsed.kind === 'index') {
           // Relevant children first, ahead of sitemaps robots.txt listed later.
           queue = [...rankChildSitemaps(parsed.entries).map((e) => e.url), ...queue];
         } else {
-          const entries = dropUninformativeDates(parsed.entries).slice(0, MAX_SITEMAP_ENTRIES - found.length);
+          const all = dropUninformativeDates(parsed.entries);
+          const entries = all.slice(0, MAX_SITEMAP_ENTRIES - found.length);
+          if (entries.length < all.length) complete = false;
           found.push(...entries.map((e) => ({ url: e.url, text: '', lastmod: e.lastmod, via: 'sitemap' as const })));
         }
       } catch (err: any) {
         result.skipped.push({ url, reason: `sitemap: ${String(err?.message || err).slice(0, 200)}` });
+        complete = false;
       }
     }
+    // Files left unread (over the budget) leave pages we never saw.
+    if ([...queue].some((u) => !read.has(u))) complete = false;
+    result.discovered.sitemapsComplete = complete && found.length > 0;
     result.discovered.sitemap = found.length;
     return found;
   }
@@ -350,14 +414,17 @@ export class EvidenceService {
     companyId: string,
     url: string,
     httpStatus: number,
-    page: { title: string | null; text: string; publishedAt: Date | null }
+    page: { title: string | null; text: string; publishedAt: Date | null; structured?: StructuredData | null }
   ): Promise<{ changed: boolean; chunks: number; documentId: string }> {
+    const structuredType = page.structured?.type ?? null;
+    // A page that answers again is no longer gone.
+    const current = { retiredAt: null, retiredReason: null, structuredType, modifiedAt: page.structured?.dateModified ?? null };
     const contentHash = crypto.createHash('sha256').update(page.text).digest('hex');
     const existing = await prisma.evidenceDocument.findUnique({ where: { companyId_url: { companyId, url } } });
     if (existing && existing.contentHash === contentHash) {
       await prisma.evidenceDocument.update({
         where: { id: existing.id },
-        data: { fetchedAt: new Date(), httpStatus, sourceType: sourceTypeFor(url), title: page.title },
+        data: { fetchedAt: new Date(), httpStatus, sourceType: sourceTypeFor(url, structuredType), title: page.title, publishedAt: page.publishedAt, ...current },
       });
       return { changed: false, chunks: 0, documentId: existing.id };
     }
@@ -365,7 +432,8 @@ export class EvidenceService {
     const chunks = chunkText(page.text);
     const data = {
       title: page.title,
-      sourceType: sourceTypeFor(url),
+      sourceType: sourceTypeFor(url, structuredType),
+      ...current,
       text: page.text,
       contentHash,
       publishedAt: page.publishedAt,
@@ -402,7 +470,7 @@ export class EvidenceService {
       FROM evidence_chunks c
       JOIN evidence_documents d ON d.id = c."documentId",
            to_tsquery('english', ${tsquery}) AS q
-      WHERE c."companyId" = ${companyId} AND to_tsvector('english', c.text) @@ q
+      WHERE c."companyId" = ${companyId} AND d."retiredAt" IS NULL AND to_tsvector('english', c.text) @@ q
       ORDER BY rank DESC
       LIMIT ${Math.min(Math.max(limit, 1), 50)}`;
   }
@@ -431,7 +499,7 @@ export class EvidenceService {
   static async listDocuments(companyId: string) {
     return prisma.evidenceDocument.findMany({
       where: { companyId },
-      select: { id: true, url: true, title: true, sourceType: true, publishedAt: true, fetchedAt: true, httpStatus: true, _count: { select: { chunks: true } } },
+      select: { id: true, url: true, title: true, sourceType: true, structuredType: true, publishedAt: true, modifiedAt: true, fetchedAt: true, httpStatus: true, retiredAt: true, retiredReason: true, _count: { select: { chunks: true } } },
       orderBy: { fetchedAt: 'desc' },
     });
   }

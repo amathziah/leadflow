@@ -4,6 +4,11 @@ import { prisma } from '../../db/prisma.js';
 import logger from '../../shared/logger.js';
 import { z } from 'zod';
 import { throwIfDependencyDown } from '../../shared/dependencyErrors.js';
+import { generate, type ModelCallSpec } from '../runtime/modelGateway.js';
+
+/** Prompt versions: bump when a prompt changes, so outputs stay comparable. */
+export const SEARCH_COMPANY_PROMPT_VERSION = 'search-company-v1';
+export const RESEARCH_PROMPT_VERSION = 'research-brief-v1';
 
 // Output validation schema
 export const ResearchOutputSchema = z.object({
@@ -53,13 +58,15 @@ export class ResearchAgentService {
   static async search_company(domain: string) {
     logger.info(`🔍 [Agent Tool: search_company] Querying web profile for domain: ${domain}`);
     try {
-      const model = createLlmClient().getGenerativeModel({
+      const callSpec: ModelCallSpec = {
+        purpose: 'research.search_company',
+        promptVersion: SEARCH_COMPANY_PROMPT_VERSION,
         model: MODELS.fast,
         generationConfig: {
           responseMimeType: 'application/json',
           temperature: 0.1,
         },
-      });
+      };
 
       const prompt = `Research the company at domain "${domain}" using publicly available information.
 
@@ -75,8 +82,8 @@ Return a JSON object with real, factual information:
 
 Return only verifiable facts. Use null for unknown fields.`;
 
-      const response = await model.generateContent(prompt);
-      const text = response.response.text().trim();
+      const response = await generate(callSpec, prompt);
+      const text = response.text().trim();
       const jsonMatch = text.match(/\{[\s\S]*\}/);
       const result = jsonMatch ? JSON.parse(jsonMatch[0]) : JSON.parse(text);
       return { ...result, _agent: { generatedBy: 'llm' } };
@@ -184,13 +191,15 @@ Return only verifiable facts. Use null for unknown fields.`;
     let fallbackReason: string | undefined;
 
     try {
-      const model = createLlmClient().getGenerativeModel({
+      const callSpec: ModelCallSpec = {
+        purpose: 'research',
+        promptVersion: RESEARCH_PROMPT_VERSION,
         model: MODELS.fast,
         generationConfig: {
           responseMimeType: 'application/json',
           temperature: 0.2,
         },
-      });
+      };
 
       const prompt = `You are an elite Senior Sales Research Agent for LeadFlow AI.
 Investigate the company below using the tool-gathered evidence.
@@ -228,8 +237,8 @@ CRITICAL RULES:
 }
 `;
 
-      const response = await model.generateContent(prompt);
-      const text = response.response.text();
+      const response = await generate(callSpec, prompt);
+      const text = response.text();
       rawJson = this.extractAndCleanJson(text);
     } catch (err: any) {
       throwIfDependencyDown(err, 'Research model');

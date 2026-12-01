@@ -253,12 +253,15 @@ export class QueueWorker {
     let error: string | null = null;
     let stack: string | undefined;
     let outage = false;
+    let overBudget = false;
     try {
       await this.handler(job);
     } catch (err: any) {
       error = err?.message || String(err);
       stack = err?.stack;
       outage = err instanceof DependencyUnavailableError;
+      // A spent budget is final: retrying would only hit the same cap.
+      overBudget = err?.name === 'BudgetExceededError';
     }
     const durationMs = Date.now() - startedAt;
     // Only the current lease holder may record the outcome.
@@ -273,6 +276,17 @@ export class QueueWorker {
       if (count === 0) return this.leaseLost(job, durationMs);
       logger.info(`✅ [${this.id}] Job ${job.id} completed in ${durationMs}ms.`);
       this.onOutcome?.({ type: 'completed', job, durationMs });
+      return;
+    }
+
+    if (overBudget) {
+      const { count } = await prisma.jobQueueItem.updateMany({
+        where: fence,
+        data: { ...release, status: JobStatus.DLQ, lastError: `DEAD-LETTER QUEUE: over budget. ${error}`, processedAt: new Date() },
+      });
+      if (count === 0) return this.leaseLost(job, durationMs);
+      logger.error(`💀 [DLQ] Job ${job.id} stopped: ${error}`);
+      this.onOutcome?.({ type: 'dead-letter', job, durationMs, error });
       return;
     }
 

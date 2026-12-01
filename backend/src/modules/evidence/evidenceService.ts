@@ -10,6 +10,7 @@ import { renderPage, RenderUnavailableError } from './renderer.js';
 import { newsProvider, NewsSearchUnavailableError } from './newsSearch.js';
 import { bareDomain, isAboutCompany } from './newsRelevance.js';
 import { env } from '../../config/env.js';
+import { withSpan } from '../../shared/telemetry.js';
 
 /**
  * Evidence store (G2, piece 1): a company's own web pages, fetched, reduced to
@@ -287,7 +288,7 @@ export class EvidenceService {
     }
     result.rendered.tried++;
     try {
-      const out = await renderPage(page.finalUrl, page.html);
+      const out = await withSpan('execute_tool', 'web.render', { 'gen_ai.tool.name': 'web.render' }, () => renderPage(page.finalUrl, page.html));
       result.bytes += out.bytes;
       const after = extractPage(out.html, page.finalUrl);
       if (after.text.length > extracted.text.length) {
@@ -449,7 +450,11 @@ export class EvidenceService {
     const domain = bareDomain(company.domain ?? company.website);
     let hits;
     try {
-      hits = await provider.search({ companyName: company.name, domain, days: NEWS_DAYS, limit: NEWS_HITS });
+      hits = await withSpan('execute_tool', 'news.search', { 'gen_ai.tool.name': 'news.search', 'leadflow.provider': provider.name }, async (span) => {
+        const found = await provider.search({ companyName: company.name, domain, days: NEWS_DAYS, limit: NEWS_HITS });
+        span.setAttribute('leadflow.hits', found.length);
+        return found;
+      });
     } catch (err: any) {
       if (err instanceof NewsSearchUnavailableError) return { ...result, unavailable: err.message };
       throw err;

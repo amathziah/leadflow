@@ -55,6 +55,9 @@ const envSchema = z.object({
   // Where news about a company beyond its own site comes from: 'gemini'
   // (Google Search grounding with the Gemini key), 'gdelt' (free, no key) or
   // 'none'. Grounded searches are capped per day per process.
+  // Most a pipeline job may spend on model calls, in USD, across its
+  // attempts; the next call past it stops the run (0 = no cap).
+  PIPELINE_RUN_BUDGET_USD: z.string().transform((v) => Math.max(0, Number(v) || 0)).default('0.25'),
   NEWS_SEARCH_PROVIDER: z.enum(['gemini', 'gdelt', 'none']).default('gemini'),
   NEWS_SEARCH_DAILY_LIMIT: z.string().transform((v) => Math.max(0, parseInt(v, 10) || 0)).default('100'),
   EVIDENCE_RENDER_JS: z.string().transform((v) => v !== 'false').default('true'),

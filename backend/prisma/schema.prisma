@@ -770,3 +770,61 @@ model EvidenceChunk {
   @@index([documentId])
   @@map("evidence_chunks")
 }
+
+/// One row per model call (Phase 0, G7): what was asked of which model, what
+/// it cost, and the trace it belongs to. Written by the model gateway only.
+model ModelCall {
+  id             String   @id @default(uuid())
+  createdAt      DateTime @default(now())
+  purpose        String   // what the call was for: signals, draft, verifier, research, enrichment, news, health
+  promptVersion  String?
+  requestedModel String   // the alias asked for, e.g. gemini-flash-latest
+  model          String?  // the model the API says answered, e.g. gemini-3.8-flash
+  ok             Boolean
+  error          String?
+  inputTokens    Int?
+  outputTokens   Int?     // visible output; thinking tokens are counted separately
+  thoughtsTokens Int?
+  cachedTokens   Int?
+  searchQueries  Int?     // Google searches run by grounding
+  costUsd        Float?   // null when no price is known for the model: the call is "uncosted"
+  priceVersion   String?  // which price table entry was used
+  durationMs     Int
+  traceId        String?
+  spanId         String?
+  jobId          String?
+  runId          String?
+  stage          String?
+  leadId         String?
+  companyId      String?
+
+  @@index([createdAt])
+  @@index([runId])
+  @@index([jobId])
+  @@index([leadId])
+  @@map("model_calls")
+}
+
+/// Per-stage journal of a pipeline job (Phase 0, G5). A retry of the same job
+/// skips stages already completed, so a run resumes at the failed stage.
+model StepJournal {
+  id         String    @id @default(uuid())
+  jobId      String
+  stage      String
+  status     String    // RUNNING | COMPLETED | FAILED
+  attempt    Int       // the attempt that last ran (or completed) this stage
+  runId      String
+  leadId     String?
+  companyId  String?
+  output     Json?     // the stage's recorded result (what the trace shows)
+  versions   Json?     // prompt, model and rule versions that produced it
+  usage      Json?     // model calls, tokens and cost during the stage
+  error      String?
+  traceId    String?
+  startedAt  DateTime  @default(now())
+  finishedAt DateTime?
+
+  @@unique([jobId, stage])
+  @@index([leadId])
+  @@map("step_journal")
+}

@@ -2,6 +2,7 @@ import { prisma } from '../../db/prisma.js';
 import { env } from '../../config/env.js';
 import logger from '../../shared/logger.js';
 import { createLlmClient, hasUsableGeminiKey, MODELS } from '../research/llmClient.js';
+import { generate } from '../runtime/modelGateway.js';
 
 /**
  * Notices when the model stops working.
@@ -96,14 +97,12 @@ export class ModelHealthService {
 
     const startedAt = Date.now();
     try {
-      const call = createLlmClient()
-        .getGenerativeModel({ model })
-        .generateContent('Reply with the single word OK.');
+      const call = generate({ purpose: 'health', promptVersion: 'health-check-v1', model }, 'Reply with the single word OK.');
       const timeout = new Promise<never>((_, reject) =>
         setTimeout(() => reject(new Error(`no response within ${this.STARTUP_TIMEOUT_MS} ms`)), this.STARTUP_TIMEOUT_MS).unref()
       );
       const result = await Promise.race([call, timeout]);
-      const text = result.response.text().trim();
+      const text = result.text().trim();
       if (!text) throw new Error('the model returned an empty response');
       this.startup = { status: 'ok', model, checkedAt: new Date().toISOString(), latencyMs: Date.now() - startedAt };
       logger.info(`Model health: startup call to ${model} succeeded in ${this.startup.latencyMs} ms.`);

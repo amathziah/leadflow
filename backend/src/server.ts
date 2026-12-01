@@ -8,6 +8,9 @@ import { errorHandler } from './http/middleware/errorHandler.js';
 import { connectDatabase, disconnectDatabase } from './db/prisma.js';
 import path from 'path';
 import apiRouter from './http/routes/index.js';
+import { initTelemetry, shutdownTelemetry } from './shared/telemetry.js';
+
+initTelemetry();
 
 const app = express();
 
@@ -93,6 +96,7 @@ const gracefulShutdown = async (exitCode = 0) => {
   logger.info('🔌 Initiating graceful shutdown...');
   const { QueueService } = await import('./modules/jobs/queueService.js');
   await QueueService.stopWorker();
+  await shutdownTelemetry();
   const { ModelHealthService } = await import('./modules/health/modelHealthService.js');
   ModelHealthService.stop();
   if (server) server.close(() => logger.info('HTTP server closed.'));

@@ -3,6 +3,10 @@ import { createLlmClient, MODELS } from '../research/llmClient.js';
 import { prisma } from '../../db/prisma.js';
 import logger from '../../shared/logger.js';
 import { throwIfDependencyDown } from '../../shared/dependencyErrors.js';
+import { generate, type ModelCallSpec } from '../runtime/modelGateway.js';
+
+/** Bump when the enrichment prompt changes. */
+export const ENRICHMENT_PROMPT_VERSION = 'enrichment-v1';
 
 export interface EnrichedAttribute<T = any> {
   field: string;
@@ -217,13 +221,15 @@ export class EnrichmentService {
     };
 
     try {
-      const model = createLlmClient().getGenerativeModel({
+      const callSpec: ModelCallSpec = {
+        purpose: 'enrichment',
+        promptVersion: ENRICHMENT_PROMPT_VERSION,
         model: MODELS.fast,
         generationConfig: {
           responseMimeType: 'application/json',
           temperature: 0.1,
         },
-      });
+      };
 
       const prompt = `You are a B2B company intelligence analyst. Research the company below using publicly available information.
 
@@ -243,8 +249,8 @@ Return ONLY a JSON object with your best-effort findings. Use null for fields yo
   "confidence": "number between 0.0 and 1.0 indicating your overall confidence"
 }`;
 
-      const response = await model.generateContent(prompt);
-      const text = response.response.text().trim();
+      const response = await generate(callSpec, prompt);
+      const text = response.text().trim();
 
       let parsed: any;
       const jsonMatch = text.match(/\{[\s\S]*\}/);

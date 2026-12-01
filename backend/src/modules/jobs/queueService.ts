@@ -12,6 +12,9 @@ import { env } from '../../config/env.js';
 import logger from '../../shared/logger.js';
 import { QueueWorker, type ClaimedJob } from './queueWorker.js';
 import { whileDependenciesRequired } from '../../shared/dependencyErrors.js';
+import { withSpan } from '../../shared/telemetry.js';
+import { withRunContext } from '../runtime/runContext.js';
+import { runJournaledStep } from '../runtime/stepJournal.js';
 
 export interface EnqueueJobOptions {
   queueName?: string;
@@ -60,23 +63,34 @@ export class QueueService {
     }
   }
 
+  /**
+   * Run one pipeline stage through the step journal (runtime/stepJournal.ts):
+   * skipped when an earlier attempt of this job completed it, otherwise run
+   * inside an `invoke_agent` span with its model calls attributed. Trace
+   * events record the outcome, with usage and versions, for the lead panel.
+   */
   private static async runTracedStage<T>(
+    job: ClaimedJob,
     leadId: string,
     companyId: string,
     runId: string,
     stage: string,
     action: () => Promise<T>,
     describe: (result: T) => Record<string, unknown> = () => ({})
-  ): Promise<T> {
+  ): Promise<Record<string, unknown>> {
     const startedAt = Date.now();
-    await this.recordAgentStage(leadId, companyId, runId, stage, 'RUNNING');
+    const key = { jobId: job.id, attempt: job.attempts, runId, leadId, companyId };
     try {
-      const result = await action();
+      const outcome = await runJournaledStep(key, stage, action, describe,
+        () => this.recordAgentStage(leadId, companyId, runId, stage, 'RUNNING'));
       await this.recordAgentStage(leadId, companyId, runId, stage, 'COMPLETED', {
-        durationMs: Date.now() - startedAt,
-        ...describe(result),
+        ...(outcome.resumed ? {} : { durationMs: Date.now() - startedAt }),
+        ...outcome.details,
+        ...(outcome.resumed ? { resumedFromAttempt: outcome.attempt } : {}),
+        ...(outcome.usage ? { usage: outcome.usage } : {}),
+        ...(outcome.versions ? { versions: outcome.versions } : {}),
       });
-      return result;
+      return outcome.details;
     } catch (error: any) {
       await this.recordAgentStage(leadId, companyId, runId, stage, 'FAILED', {
         durationMs: Date.now() - startedAt,
@@ -257,81 +271,85 @@ export class QueueService {
         const companyId = payload.companyId;
         // `attempts` already counts the attempt now running.
         const runId = `${job.id}:${job.attempts}`;
+        // Every model call below is attributed to this job, run, lead and
+        // company, and the whole run is one `invoke_workflow` trace.
+        await withRunContext({ jobId: job.id, runId, leadId, companyId }, () =>
+          withSpan('invoke_workflow', 'lead_pipeline', { 'leadflow.job_id': job.id, 'leadflow.attempt': job.attempts, 'leadflow.lead_id': leadId }, async () => {
 
-        // Stage 1: Deterministic Qualification Check
-        const qual = await this.runTracedStage(leadId, companyId, runId, 'ICP qualification',
-          () => QualificationService.evaluateLead(leadId),
-          (result) => ({
-            qualified: result.qualification.isQualified,
-            checks: result.qualification.checks,
-            reasons: result.qualification.reasons,
-            disqualificationReasons: result.qualification.disqualificationReasons,
-          })
-        );
-        if (!qual.qualification.isQualified) {
-          logger.info(`Lead ${leadId} disqualified deterministically. Pipeline stopped.`);
-          return;
-        }
+          // Stage 1: Deterministic Qualification Check
+          const qual = await this.runTracedStage(job, leadId, companyId, runId, 'ICP qualification',
+            () => QualificationService.evaluateLead(leadId),
+            (result) => ({
+              qualified: result.qualification.isQualified,
+              checks: result.qualification.checks,
+              reasons: result.qualification.reasons,
+              disqualificationReasons: result.qualification.disqualificationReasons,
+            })
+          );
+          if (qual.qualified !== true) {
+            logger.info(`Lead ${leadId} disqualified deterministically. Pipeline stopped.`);
+            return;
+          }
 
-        // Stage 2: Data Enrichment
-        await this.runTracedStage(leadId, companyId, runId, 'Company enrichment',
-          () => EnrichmentService.enrichCompany(companyId),
-          (result) => ({
-            generatedBy: result.generatedBy,
-            fallbackReason: result.fallbackReason,
-            fieldsUpdated: result.records.map((record) => ({ field: record.field, source: record.source, confidence: record.confidence })),
-            recordsCreated: result.records.length,
-          })
-        );
+          // Stage 2: Data Enrichment
+          await this.runTracedStage(job, leadId, companyId, runId, 'Company enrichment',
+            () => EnrichmentService.enrichCompany(companyId),
+            (result) => ({
+              generatedBy: result.generatedBy,
+              fallbackReason: result.fallbackReason,
+              fieldsUpdated: result.records.map((record) => ({ field: record.field, source: record.source, confidence: record.confidence })),
+              recordsCreated: result.records.length,
+            })
+          );
 
-        // Stage 3: Signal Detection
-        await this.runTracedStage(leadId, companyId, runId, 'Market signal detection',
-          () => SignalEngine.detectSignalsWithProvenance(companyId),
-          (result) => ({
-            generatedBy: result.generatedBy,
-            fallbackReason: result.fallbackReason,
-            signalCount: result.signals.length,
-            // How the signals were grounded: stored page excerpts, or model memory.
-            evidenceMode: result.evidence.mode,
-            excerptsShown: result.evidence.excerptsShown,
-            evidencedSignals: result.signals.filter((s) => s.verification === 'EVIDENCED').length,
-            refusedSignals: result.evidence.rejected,
-            noEvidenceReason: result.evidence.noEvidenceReason,
-            excerptsFrom: result.evidence.excerptsFrom,
-            collection: result.evidence.collection,
-          })
-        );
+          // Stage 3: Signal Detection
+          await this.runTracedStage(job, leadId, companyId, runId, 'Market signal detection',
+            () => SignalEngine.detectSignalsWithProvenance(companyId),
+            (result) => ({
+              generatedBy: result.generatedBy,
+              fallbackReason: result.fallbackReason,
+              signalCount: result.signals.length,
+              // How the signals were grounded: stored page excerpts, or model memory.
+              evidenceMode: result.evidence.mode,
+              excerptsShown: result.evidence.excerptsShown,
+              evidencedSignals: result.signals.filter((s) => s.verification === 'EVIDENCED').length,
+              refusedSignals: result.evidence.rejected,
+              noEvidenceReason: result.evidence.noEvidenceReason,
+              excerptsFrom: result.evidence.excerptsFrom,
+              collection: result.evidence.collection,
+            })
+          );
 
-        // Stage 4: Multi-Factor Lead Scoring
-        await this.runTracedStage(leadId, companyId, runId, 'Lead scoring',
-          () => ScoringService.scoreLead(leadId),
-          (result) => ({ totalScore: result.totalScore, formulaVersion: result.formulaVersion, explanation: result.explanation })
-        );
+          // Stage 4: Multi-Factor Lead Scoring
+          await this.runTracedStage(job, leadId, companyId, runId, 'Lead scoring',
+            () => ScoringService.scoreLead(leadId),
+            (result) => ({ totalScore: result.totalScore, formulaVersion: result.formulaVersion, explanation: result.explanation })
+          );
 
-        // Stage 5: AI Research Agent Dossier Synthesis
-        await this.runTracedStage(leadId, companyId, runId, 'Research synthesis',
-          () => ResearchAgentService.runResearch(companyId),
-          (result) => ({ generatedBy: result.generatedBy, fallbackReason: result.fallbackReason, model: result.model, tools: result.tools })
-        );
+          // Stage 5: AI Research Agent Dossier Synthesis
+          await this.runTracedStage(job, leadId, companyId, runId, 'Research synthesis',
+            () => ResearchAgentService.runResearch(companyId),
+            (result) => ({ generatedBy: result.generatedBy, fallbackReason: result.fallbackReason, model: result.model, tools: result.tools })
+          );
 
-        // Stage 6: Evidence-Grounded Outreach Personalization
-        await this.runTracedStage(leadId, companyId, runId, 'Outreach drafting',
-          () => PersonalizationService.generateOutreach(leadId),
-          (result) => ({
-            messageId: result.messageId,
-            generatedBy: result.generatedBy,
-            fallbackReason: result.fallbackReason,
-            usedSignals: result.usedSignals,
-            citationCoverage: result.citationCoverage,
-            uncitedClaims: result.claims.filter((c) => c.uncited).map((c) => c.text),
-            claimVerdicts: result.verification.summary,
-            ...(result.verification.error ? { verifierError: result.verification.error } : {}),
-            flaggedClaims: result.verification.checks
-              .filter((c) => c.verdict === 'UNSUPPORTED' || c.verdict === 'CONTRADICTED')
-              .map((c) => ({ text: c.text, verdict: c.verdict, reason: c.reason })),
-          })
-        );
-
+          // Stage 6: Evidence-Grounded Outreach Personalization
+          await this.runTracedStage(job, leadId, companyId, runId, 'Outreach drafting',
+            () => PersonalizationService.generateOutreach(leadId),
+            (result) => ({
+              messageId: result.messageId,
+              generatedBy: result.generatedBy,
+              fallbackReason: result.fallbackReason,
+              usedSignals: result.usedSignals,
+              citationCoverage: result.citationCoverage,
+              uncitedClaims: result.claims.filter((c) => c.uncited).map((c) => c.text),
+              claimVerdicts: result.verification.summary,
+              ...(result.verification.error ? { verifierError: result.verification.error } : {}),
+              flaggedClaims: result.verification.checks
+                .filter((c) => c.verdict === 'UNSUPPORTED' || c.verdict === 'CONTRADICTED')
+                .map((c) => ({ text: c.text, verdict: c.verdict, reason: c.reason })),
+            })
+          );
+          }));
         break;
       }
 

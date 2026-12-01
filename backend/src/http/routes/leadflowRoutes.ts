@@ -18,6 +18,7 @@ import { prisma } from '../../db/prisma.js';
 import { resolveStatusFilter } from '../../modules/leads/leadStatus.js';
 import { ModelHealthService } from '../../modules/health/modelHealthService.js';
 import { EvidenceService } from '../../modules/evidence/evidenceService.js';
+import { runtimeMetrics } from '../../modules/analytics/runtimeMetrics.js';
 import { parseRejectionReason, REJECTION_REASONS } from '../../modules/outreach/reviewMetrics.js';
 import logger from '../../shared/logger.js';
 
@@ -413,6 +414,15 @@ router.get('/companies/:id/evidence/search', async (req: Request, res: Response)
     const q = String(req.query.q ?? '');
     const limit = Number(req.query.limit) || 8;
     res.json({ success: true, data: await EvidenceService.search(req.params.id, q, limit) });
+  } catch (error: any) {
+    res.status(500).json({ success: false, error: error.message });
+  }
+});
+
+router.get('/analytics/runtime', async (req: Request, res: Response) => {
+  try {
+    const days = Math.min(365, Math.max(1, Number(req.query.days) || 7));
+    res.json({ success: true, data: await runtimeMetrics(days) });
   } catch (error: any) {
     res.status(500).json({ success: false, error: error.message });
   }

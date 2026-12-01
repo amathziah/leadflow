@@ -1,4 +1,5 @@
 import { env } from '../../config/env.js';
+import { withSpan } from '../../shared/telemetry.js';
 import { assertPublicUrl, UnsafeUrlError } from './urlSafety.js';
 import { ALLOW_ALL, DISALLOW_ALL, isAllowed, parseRobots, type RobotsRules } from './robots.js';
 
@@ -177,7 +178,7 @@ const ACCEPT = {
  * Fetch a page politely and safely, following up to MAX_REDIRECTS checked
  * redirects. `accept: 'xml'` is for sitemaps and feeds.
  */
-export const fetchPage = async (
+const fetchPageUntraced = async (
   rawUrl: string,
   options: { accept?: keyof typeof ACCEPT; validators?: Validators } = {}
 ): Promise<FetchedPage> => {
@@ -232,4 +233,22 @@ export const fetchPage = async (
     return { requestedUrl: rawUrl, finalUrl: url.toString(), status: response.status, contentType, html: body, truncated, notModified: false, ...meta };
   }
   throw new FetchRefusedError(`${rawUrl} redirected more than ${MAX_REDIRECTS} times`);
+};
+
+/**
+ * Fetch a page politely and safely (see fetchPageUntraced), inside an
+ * `execute_tool web.fetch` span.
+ */
+export const fetchPage = (rawUrl: string, options: { accept?: keyof typeof ACCEPT; validators?: Validators } = {}): Promise<FetchedPage> => {
+  let host = '';
+  try {
+    host = new URL(rawUrl).host;
+  } catch {
+    /* reported by the fetch itself */
+  }
+  return withSpan('execute_tool', 'web.fetch', { 'gen_ai.tool.name': 'web.fetch', 'server.address': host, 'leadflow.accept': options.accept ?? 'html' }, async (span) => {
+    const page = await fetchPageUntraced(rawUrl, options);
+    span.setAttributes({ 'http.response.status_code': page.status, 'leadflow.bytes': page.bytes, 'leadflow.not_modified': page.notModified });
+    return page;
+  });
 };

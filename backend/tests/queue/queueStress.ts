@@ -14,7 +14,9 @@
  *      with SIGKILL while it holds jobs. Its leases must lapse and other
  *      workers must finish its jobs.
  *
- * Then a deferral check: a job that fails because a dependency is down is
+ * Then a resume check (a retried job skips the stages an earlier attempt
+ * completed), a budget check (a spent budget stops a run before any model
+ * call, and the worker does not retry it), and a deferral check: a job that fails because a dependency is down is
  * put back later without using an attempt, and goes to the dead-letter
  * queue once it has been deferred MAX_DEFERRALS times.
  *
@@ -31,6 +33,9 @@ import logger from '../../src/shared/logger.js';
 import { STRESS_QUEUE } from './stressShared.js';
 import { deferralMs, MAX_DEFERRALS, QueueWorker, type JobOutcome } from '../../src/modules/jobs/queueWorker.js';
 import { DependencyUnavailableError } from '../../src/shared/dependencyErrors.js';
+import { runJournaledStep } from '../../src/modules/runtime/stepJournal.js';
+import { BudgetExceededError, generate } from '../../src/modules/runtime/modelGateway.js';
+import { withRunContext } from '../../src/modules/runtime/runContext.js';
 
 logger.silent = true;
 
@@ -334,6 +339,56 @@ const checkDeferrals = async (orgId: string): Promise<string[]> => {
   return failures;
 };
 
+/** Fault injection: stage 2 fails on attempt 1; attempt 2 must skip stage 1 and resume at stage 2. */
+const checkResume = async (): Promise<string[]> => {
+  const failures: string[] = [];
+  const jobId = `resume-check-${Date.now()}`;
+  const runs: Record<string, number> = { qualify: 0, enrich: 0, score: 0 };
+  const pipeline = async (attempt: number, failAt?: string) => {
+    for (const stage of ['qualify', 'enrich', 'score']) {
+      await runJournaledStep({ jobId, attempt, runId: `${jobId}:${attempt}` }, stage, async () => {
+        runs[stage]++;
+        if (stage === failAt) throw new Error(`injected failure in ${stage}`);
+        return { stage, attempt };
+      }, (r) => ({ ...r }));
+    }
+  };
+  await pipeline(1, 'enrich').catch(() => {});
+  await pipeline(2);
+  if (runs.qualify !== 1) failures.push(`stage 1 ran ${runs.qualify} times; a retry must resume, not restart`);
+  if (runs.enrich !== 2) failures.push(`failed stage ran ${runs.enrich} times, expected 2 (failure + retry)`);
+  if (runs.score !== 1) failures.push(`stage 3 ran ${runs.score} times, expected 1`);
+  const rows = await prisma.stepJournal.findMany({ where: { jobId }, orderBy: { stage: 'asc' } });
+  const byStage = Object.fromEntries(rows.map((r) => [r.stage, r]));
+  if (byStage.qualify?.attempt !== 1 || byStage.enrich?.attempt !== 2 || rows.some((r) => r.status !== 'COMPLETED')) {
+    failures.push(`journal: ${rows.map((r) => `${r.stage}=${r.status}@${r.attempt}`).join(', ')}`);
+  }
+  await prisma.stepJournal.deleteMany({ where: { jobId } });
+  return failures;
+};
+
+/** A job that has spent its budget cannot call a model, and the worker dead-letters it at once. */
+const checkBudget = async (orgId: string): Promise<string[]> => {
+  const failures: string[] = [];
+  const jobId = `budget-check-${Date.now()}`;
+  await prisma.modelCall.create({ data: { purpose: 'test', requestedModel: 'none', ok: true, costUsd: 1000, durationMs: 0, jobId } });
+  const outcome = await withRunContext({ jobId }, () => generate({ purpose: 'test', promptVersion: 'test-v0' }, 'never sent'))
+    .then(() => 'called', (err) => err);
+  if (!(outcome instanceof BudgetExceededError)) failures.push(`a spent budget did not stop the call (${outcome})`);
+  const calls = await prisma.modelCall.count({ where: { jobId } });
+  if (calls !== 1) failures.push(`a model call was recorded past the budget (${calls} rows)`);
+  await prisma.modelCall.deleteMany({ where: { jobId } });
+
+  const job = await prisma.jobQueueItem.create({ data: { orgId, queueName: STRESS_QUEUE, jobType: 'BUDGET_CHECK', payload: {} } });
+  const done = await runOnce((o) => o.job.id === job.id, () => Promise.reject(new BudgetExceededError('run budget spent')));
+  const row = await prisma.jobQueueItem.findUniqueOrThrow({ where: { id: job.id } });
+  if (done?.type !== 'dead-letter' || row.status !== JobStatus.DLQ || row.attempts !== 1) {
+    failures.push(`over-budget job: ${done?.type}/${row.status} after ${row.attempts} attempt(s), expected dead-letter after 1`);
+  }
+  await prisma.jobQueueItem.delete({ where: { id: job.id } });
+  return failures;
+};
+
 const main = async () => {
   assertDisposableDatabase();
   // Applies to connections opened after this, i.e. every worker process.
@@ -378,6 +433,13 @@ const main = async () => {
   }
 
   await prisma.jobQueueItem.deleteMany({ where: { queueName: STRESS_QUEUE } });
+
+  for (const [name, check] of [['resume: a retry skips completed stages', checkResume], ['budget: a spent budget stops the run', () => checkBudget(org.id)]] as const) {
+    console.log(`\n▶ ${name}`);
+    const found = await check();
+    console.log(found.length ? found.map((f) => `  ✗ ${f}`).join('\n') : '  ok');
+    if (found.length) results.push({ ...results[0], name, failures: found });
+  }
 
   console.log('\n▶ deferral: an outage puts a job back without using an attempt');
   const deferral = await checkDeferrals(org.id);

@@ -1,6 +1,6 @@
 # LeadFlow AI — Agentic Architecture
 
-**Version:** 3.0 · **Updated:** 1 December 2026 · **Applies to:** the `phase-2-research` branch: Phase 1 (rules, scoring formula `v2.0.0`, the leased multi-worker queue) plus Phase 2 (review data, the evidence store, cited drafts and the claim verifier)
+**Version:** 3.1 · **Updated:** 2 December 2026 · **Applies to:** the `phase-2-research` branch: the foundation (rules, scoring formula `v2.0.0`, the leased multi-worker queue), Phase 2 (review data, the evidence store, cited drafts, the claim verifier) and Phase 0 of the adopted multi-agent plan (step journal and resume, cost ledger and budget, OpenTelemetry tracing, version stamps)
 
 This document describes how LeadFlow is built today and where it is going. Where the code and an earlier design differ, this document follows the code. Limits are stated next to the feature they affect and collected in [section 11](#11-boundaries-and-known-limits). [Section 12](#12-lessons-and-audit-history) records what went wrong and what changed. [Section 13](#13-open-questions-and-next-steps) gives the state of the current phase and what comes next. [Section 14](#14-target-architecture-proposed) is the target: an autonomous, multi-step agent that earns its autonomy, with the phases that lead there ([14.15](#1415-migration-path-from-today)).
 
@@ -351,10 +351,12 @@ The queue is a PostgreSQL table (`job_queue_items`). Each API process runs a `Qu
 | Outages | Queued jobs run with dependencies required (`shared/dependencyErrors.ts`). When a model call fails with a network error, `429` or `5xx`, the stage does not fall back; the job is **deferred** 1, 2, 4 … minutes (up to 30) without using an attempt (`deferrals`), and dead-lettered after 10 deferrals, about 3 hours. A bad answer still falls back, as does any manual action outside the queue. The lead panel shows a deferred job's reason and retry time. |
 | Crash recovery | Any worker re-queues `ACTIVE` jobs whose lease lapsed; a job lapsing on its final attempt goes to `DLQ`, so a job that kills its worker cannot loop forever. |
 | Shutdown | `stop()` waits for any claim already in flight, hands running jobs back at once, and releases a job claimed after stopping without counting an attempt. |
+| Step journal (resume) | Each stage of a job is journaled in `step_journal` (`runtime/stepJournal.ts`): status, output, the prompt and model versions behind it, its model calls, tokens and cost, and its trace id. A retry of the same job, after a failure, an outage deferral, a lost lease or a shutdown, **skips the stages already completed and resumes at the one that did not finish**. The trace marks reused stages. Tested by fault injection in CI, and live: the backend was restarted while Ramp's stage 3 ran; the job came back, reused stages 1–2 and resumed at stage 3. |
+| Budget | Each pipeline job may spend at most `PIPELINE_RUN_BUDGET_USD` (default $0.25) on model calls, across its attempts. The model gateway checks before every call; a call past the budget throws `BudgetExceededError`, which no stage turns into a fallback and the worker dead-letters at once, without retries. |
 
-Delivery is **at-least-once**; stages are written to be re-runnable. Stage writes are not yet one transaction per stage, and a retry restarts the pipeline from stage 1 ([G5](#13-open-questions-and-next-steps)).
+Delivery is **at-least-once**; stages are written to be re-runnable. A stage's own writes and its journal row are separate transactions, so a crash between them repeats that one stage; it cannot repeat earlier ones.
 
-`npm run test:queue` checks this in CI against a real Postgres with separate worker processes: a single-worker baseline; 4 processes × 4 slots with one joining mid-run; the same with injected failures and a worker killed with `SIGKILL`; and a deferral check (an outage defers without using an attempt and dead-letters after 10 deferrals). It fails if any job runs twice (other than after a kill), runs in two places at once, or never completes. The scaled phase runs about 8–13× the single-worker throughput.
+`npm run test:queue` checks this in CI against a real Postgres with separate worker processes: a single-worker baseline; 4 processes × 4 slots with one joining mid-run; the same with injected failures and a worker killed with `SIGKILL`; a resume check (fault injection at stage 2; the retry must skip stage 1); a budget check (a spent budget stops the call before the model, and the worker dead-letters without retrying); and a deferral check (an outage defers without using an attempt and dead-letters after 10 deferrals). It fails if any job runs twice (other than after a kill), runs in two places at once, or never completes. The scaled phase runs about 8–13× the single-worker throughput.
 
 ---
 
@@ -397,6 +399,8 @@ erDiagram
 | `inbound_responses` | Reply text, classification, reasoning |
 | `lead_memory_items` | Event log: stage trace, qualification, drafts, sends, replies, score changes |
 | `job_queue_items` | Queue: status, attempts, deferrals, lease, retry time, last error, idempotency key |
+| `step_journal` | One row per job and stage: status, attempt, output, versions, usage, trace id; used to resume |
+| `model_calls` | The cost ledger: one row per model call with purpose, prompt version, requested and answering model, tokens (input, output, thinking, cached), grounded searches, cost, price version, duration, trace and span ids, and the job, run, stage, lead and company |
 | `audit_logs` | Company discovery and draft approval |
 
 `campaigns`, `chat_messages`, `workflows`, `execution_logs` and `evidence_sources` remain from earlier versions and are not used by the pipeline.
@@ -415,8 +419,13 @@ erDiagram
 | Queue | `GET /analytics/queue` | Waiting / active / completed / DLQ counts, retries, latency (from the jobs table, the same on every instance) |
 | Config | `GET /config/status` | Database reachable, Gemini key present and working, SMTP configured |
 | Model health | `GET /health/model` | Startup model check; fallback share of the last 50 AI stage results (24 h); alert state |
+| Runtime and cost | `GET /analytics/runtime?days=7` | The Phase 0 exit gate (restarts from stage 1; share of calls costed; share traced), model calls, tokens, grounded searches and cost in total and by purpose, cost per run, retried jobs and resumed stages |
 
-**Model-failure alerting.** At startup the backend makes one real model call, so a bad key or retired model is caught before any lead is processed. Every 5 minutes it checks the share of recent AI stage results that fell back; above 20% (at least 5 results) it raises an alert, logged, shown as a banner and posted to `ALERT_WEBHOOK_URL` if set. Token usage and cost are not tracked yet ([G7](#13-open-questions-and-next-steps)).
+**Model-failure alerting.** At startup the backend makes one real model call, so a bad key or retired model is caught before any lead is processed. Every 5 minutes it checks the share of recent AI stage results that fell back; above 20% (at least 5 results) it raises an alert, logged, shown as a banner and posted to `ALERT_WEBHOOK_URL` if set. 
+
+**The model gateway and cost ledger.** Every model call goes through `runtime/modelGateway.ts` (a unit test fails on any direct `generateContent` call). It checks the run's budget, opens a `chat` span, and writes a `model_calls` row whether the call succeeds or fails. Cost comes from a dated price table (`runtime/modelPrices.ts`) keyed by the model the API reports answering (`gemini-flash-latest` resolves to `gemini-3.8-flash`); thinking tokens bill as output; a model with no price is recorded as *uncosted*, never guessed. Prices come from third-party aggregators, checked 2 December 2026 ($0.75 / $3.75 per million input / output tokens to 31 December 2026, then $1.50 / $7.50); `MODEL_PRICES_JSON` overrides them. Grounded searches are priced at the list rate without netting the plan's free allowance, so their cost is an upper bound. A full Ramp run cost about $0.04–0.05; the claim verifier was its most expensive call (about 5,500 output tokens, almost all thinking, for a one-claim draft), which is the first saving to make.
+
+**Tracing.** Spans follow the OpenTelemetry GenAI conventions, version pinned to the installed `@opentelemetry/semantic-conventions` 1.45.0 because they are still at Development stability: `invoke_workflow lead_pipeline` per run, `invoke_agent <stage>` per stage, `chat <model>` per model call with token usage, and `execute_tool` for `web.fetch`, `web.render` and `news.search`. A tracer provider is always registered, so every ledger and journal row carries a real trace id; spans are exported when `OTEL_EXPORTER_OTLP_ENDPOINT` (OTLP over HTTP) or `OTEL_TRACES_EXPORTER=console` is set. The lead panel shows each stage's model calls, tokens, cost, prompt versions and model, and each run's total.
 
 ---
 
@@ -424,8 +433,8 @@ erDiagram
 
 | Suite | Command | What it checks | Where it runs |
 | :--- | :--- | :--- | :--- |
-| Unit tests | `npm run test:unit` | 89 tests: qualification helpers, crawler discovery and ranking, robots, conditional fetch and backoff, rendering safety (a real browser locally), JSON-LD and canonical rules, news relevance and grounding-link resolution, signal quote checks, draft citations, claim verifier rules, outage detection | CI and locally |
-| Queue stress | `npm run test:queue` | Concurrency, crashes, leases, deferral ([section 7](#7-queue-and-reliability)) | CI, real Postgres |
+| Unit tests | `npm run test:unit` | 93 tests: price and cost rules (thinking tokens, cached input, dated prices, uncosted models), a guard that every model call goes through the gateway, qualification helpers, crawler discovery and ranking, robots, conditional fetch and backoff, rendering safety (a real browser locally), JSON-LD and canonical rules, news relevance and grounding-link resolution, signal quote checks, draft citations, claim verifier rules, outage detection | CI and locally |
+| Queue stress | `npm run test:queue` | Concurrency, crashes, leases, resume at the failed stage, the run budget, deferral ([section 7](#7-queue-and-reliability)) | CI, real Postgres |
 | Tier 1 — qualification | `npm run evals` | A frozen 20-case baseline (5 adversarial) and a 69-case extended suite (22 adversarial) against the pure `qualify` function; CI fails if any F1 drops below 1.0 | CI |
 | Tier 2 — outreach | `npm run evals` | With a database and key: fallback rate, lexical grounding, filler, placeholders, length, citation coverage, on model output only; drafts generated as a dry run. Without them, the last real measurement is carried forward with its date | Locally |
 | Claim verifier | `npm run evals:verifier` | 200 claim–source pairs from 40 fictional companies: agreement, false-"supported" rate, and what the number rule adds | Locally (needs a key) |
@@ -449,8 +458,8 @@ The qualification and verifier labels are the author's own; they guard against r
 | Autonomy | The model never chooses actions or recipients; the pipeline order is fixed in code. |
 | Reply handling | Keyword rules; replies are submitted via API, not read from an inbox; no labelled reply set yet. |
 | Delivery | SMTP acceptance is a server handoff, not proof of delivery. Email only. No global suppression list yet. |
-| Data consistency | Stage writes are not wrapped in a transaction, and a retry restarts at stage 1 rather than the failed stage. |
-| Cost | Tokens and grounded searches are not metered per lead or campaign. |
+| Data consistency | A retry resumes at the failed stage, but a stage's own writes are not one transaction with its journal row, so a crash inside a stage repeats that stage. |
+| Cost | Metered per call, stage and run, with a per-run cap. Prices are from third-party aggregators until checked against Google's page; grounding cost ignores the free allowance; there is no per-campaign or per-day budget yet (no campaigns exist). |
 
 ---
 
@@ -507,7 +516,7 @@ A full read of the backend found defects no test covered, because each looked pl
 
 > The [research report](docs/RESEARCH-REPORT.md) lists every known open problem with its severity and the measurable goals G1–G8.
 
-### Where Phase 2 stands
+### Where the goals stand
 
 | Goal | Status | Evidence |
 | :-: | :--- | :--- |
@@ -515,21 +524,22 @@ A full read of the backend found defects no test covered, because each looked pl
 | G2 Store evidence | **Mostly done** | Crawler, news search and evidence store built; 57% of all signals and 75% of recent ones quote a stored page (target 80%). Left: vector search, near-duplicate signals, cheaper discovery |
 | G3 Verify claims | **Done** | Cited sentences, per-claim verdicts in the review screen; 96.5% / 95.5% agreement on 200 pairs, 0 false "supported" of 118. Left: an independent second labeller |
 | G4 Research with tools | Not started | — |
-| G5 Resumable pipeline | Partly: outages now defer | Per-stage checkpoints and transactions not built |
+| G5 Resumable pipeline | **Done** (Phase 0) | Step journal; retries resume at the failed stage (fault-injection test, live restart test); outages defer. Left: one transaction per stage |
 | G6 Policy engine and suppression | Not started | — |
-| G7 Meter cost | Not started | Grounded searches are capped, not metered |
+| G7 Meter cost | **Done** (Phase 0) | Every model call costed and traced (16 of 16 in the first window); per-run budget cap that stops a run; cost shown per stage and run. Left: per-campaign budgets with campaigns |
 | G8 Stronger evaluation | Partly | Verifier set built; Tier 2 still small; no confidence intervals; no reply set |
 
 ### Next, in order
 
-| # | Change | Why now | How it is measured |
-| :-: | :--- | :--- | :--- |
-| 1 | Finish G2: merge near-duplicate signals; read sitemaps less often or conditionally; `pgvector` hybrid retrieval | Duplicates inflate signal counts; discovery dominates crawl bandwidth | Evidenced share ≥ 80% on recent signals; bytes per refresh; retrieval recall on a labelled query set |
-| 2 | G7: meter tokens and grounded searches per stage, lead and run; a budget cap | Grounding and verification now cost money per lead | Cost per lead visible; a cap stops a run |
-| 3 | G5: checkpoint each stage; one transaction per stage; resume at the failed stage | Retries redo crawling and model calls | Fault-injection test: no partial records, resume at the failed stage |
-| 4 | G6: global suppression list and opt-out handling before every send; kill switch | Required before any follow-up or autonomy | Red-team suite with zero violations |
-| 5 | G8: confidence intervals on every rate; Tier 2 on ≥ 50 fixed companies; a 300-reply labelled set; an independent verifier labeller | Single numbers on small sets mislead | Every reported rate carries its interval and sample size |
-| 6 | G4: a budgeted research loop that stops on a fact checklist and reports gaps | Replaces model-memory `search_company` | Fact recall on a hand-checked set; cost per lead |
+The order follows the adopted plan's roadmap ([14.15](#1415-migration-path-from-today)): harden the runtime first; autonomy comes last, behind measured gates.
+
+| # | Change | Phase | How it is measured |
+| :-: | :--- | :-: | :--- |
+| 1 | Hold the Phase 0 gate for 7 days of normal use; cap the verifier's thinking budget | 0 | 0 restarts from stage 1; 100% of calls costed and traced (`GET /analytics/runtime`); verifier cost per claim |
+| 2 | G4: a bounded research worker (≤ 8 steps, parallel read calls, **quarantined page reading**: page text is read only by a tool-less call that returns typed fields and code-checked quotes), replacing model-memory `search_company`; effort scaled by lead score | 1 | Fact recall on a hand-checked set; cost per lead within budget |
+| 3 | Finish G2: `pgvector` + full-text hybrid retrieval with reranking and contextual chunk headers; merge near-duplicate signals; cheaper discovery | 1 | Evidenced share from 57% to ≥ 80%; verifier false-"supported" ≤ 1% |
+| 4 | G6: policy engine (versioned TypeScript rules, decision log) with email compliance rules (Gmail and Yahoo sender rules, CAN-SPAM, UK PECR), a global suppression list, one-click unsubscribe; two weeks in shadow, then enforced | 2 | Every send has a policy decision row; unsubscribes honoured within 48 h at p99 |
+| 5 | G8 and the provenance reviewer study: confidence intervals; Tier 2 on ≥ 50 fixed companies; a labelled reply set; trajectory evals with MAST failure labels; journal replay as a regression harness | 4 | Pre-registered study effect reported; every rate with its interval |
 
 ### The central research question
 
@@ -541,7 +551,41 @@ LeadFlow now has the whole apparatus: drafts whose claims cite stored sources, a
 
 ## 14. Target architecture (proposed)
 
-> **Status: design proposal, partly laid.** Sections 1–13 describe the running system: a fixed six-stage pipeline in which the model never chooses an action and a person approves every send. Phase 2 has already built pieces this design depends on (the evidence store, cited drafts, the claim verifier, review data and outage-safe execution); [14.15](#1415-migration-path-from-today) shows which phases are done and what remains. This section describes how LeadFlow becomes an **autonomous, goal-driven, multi-step agent**: one that plans a campaign, carries it out over days, reacts to what happens, and learns from the results. It also sets out the controls that make that autonomy safe to grant. Every component answers a gap recorded in [section 11](#11-boundaries-and-known-limits) or [section 13](#13-open-questions-and-next-steps).
+> **Status: adopted design (2 December 2026), being built in phases.** [14.0](#140-adopted-design-code-supervised-orchestratorworker) records the decision and how it changes the proposal below; [14.15](#1415-migration-path-from-today) is the phase plan and its status. The original proposal:
+>
+> **Design proposal, partly laid.** Sections 1–13 describe the running system: a fixed six-stage pipeline in which the model never chooses an action and a person approves every send. Phase 2 has already built pieces this design depends on (the evidence store, cited drafts, the claim verifier, review data and outage-safe execution); [14.15](#1415-migration-path-from-today) shows which phases are done and what remains. This section describes how LeadFlow becomes an **autonomous, goal-driven, multi-step agent**: one that plans a campaign, carries it out over days, reacts to what happens, and learns from the results. It also sets out the controls that make that autonomy safe to grant. Every component answers a gap recorded in [section 11](#11-boundaries-and-known-limits) or [section 13](#13-open-questions-and-next-steps).
+
+### 14.0 Adopted design: code-supervised orchestrator–worker
+
+**Decision.** LeadFlow uses a **code-supervised orchestrator–worker architecture**. The deterministic durable runtime is the supervisor; five narrow model workers do the text work; agents share state only through provenance-tracked Postgres tables that act as a blackboard. Campaigns run **plan-then-execute**, so web pages and replies can never change which actions run. Only the runtime can take an irreversible action, and only after a deterministic policy decision. This extends the existing rule (code decides; the model writes and cites) from one lead to a whole campaign.
+
+**Principles.**
+
+1. **The runtime is the supervisor.** Control flow lives in code and is replayable; no model chooses the next actor.
+2. **Models are bounded functions.** Each worker takes a typed input snapshot and returns typed output with citations and usage, under a step cap, a token cap and a schema.
+3. **Postgres is the blackboard.** Workers read inputs code assembles from tables and write outputs back; writes go through the runtime.
+4. **Untrusted text never steers.** Page and reply text reach only quarantined extraction calls; the Planner sees goals, configuration and aggregate numbers.
+5. **Irreversible actions are runtime-only.** `email.send` needs a policy decision, an autonomy grant or human approval, and an idempotency key.
+6. **Autonomy is earned per action class**, promoted on confidence-bounded evidence and shadow-mode agreement, and demoted automatically.
+7. **It cannot quietly pretend to work.** `generatedBy`, `fallbackReason`, outage deferral and fallback-rate alerts stay mandatory at every step.
+
+**Why this topology.** Published studies of multi-agent systems found errors amplify least under centralized coordination (4.4×, against 7.8× decentralized and 17.2× for independent agents, in Google's study of 180 configurations); multi-agent setups made sequential planning worse; and multi-agent works best when writes stay single-threaded and reviewers have a clean context. LeadFlow's pipeline is sequential and tool-heavy and its one side effect is irreversible, so central code control is the safe choice. These studies use coding, maths and planning benchmarks, and several figures are vendor-reported; they apply here by analogy.
+
+**Five model workers; the other roles become code.**
+
+| Worker | Pattern | Sees | Budget | Output |
+| :--- | :--- | :--- | :--- | :--- |
+| Campaign Planner | Plan-then-execute | Goal, ICP configuration, aggregate metrics, approved playbook; never page or reply text | 1 plan or revision per trigger, ≤ 1 an hour | Versioned plan of steps from the fixed vocabulary, with a rationale per step |
+| Research worker | Bounded ReAct with parallel read-only calls and quarantined reading | Lead record, the runtime's fact checklist, evidence ids | ≤ 8 steps; token cap scaled by lead score | Facts with evidence ids and verbatim quotes, and explicit gaps |
+| Writer | Evaluator–optimizer (generator) | Numbered facts, preference examples, approved angle | ≤ 2 revisions | Sentences with roles and fact ids, ≤ 120 words (today's `outreach-v3`) |
+| Verifier | Evaluator–optimizer (judge), clean context | Claims and cited fact text only, today's date | Single pass, temperature 0 | Per-claim verdict and reason; code may only lower it (today's `verifier-v1`) |
+| Reply extractor | Routing / action selector | One reply, after deterministic opt-out rules | Single pass | Intent, confidence, evidence span, structured fields; it can only add caution |
+
+Prospect discovery filters, the sequencer, the scheduler, memory consolidation, the reply keyword classifier, a Thompson-sampling bandit over pre-approved arms, and the post-campaign review job are deterministic code.
+
+**What changes from the proposal in 14.1–14.14.** Thirteen of its sixteen elements stay, most tightened. *Changed:* ten agents become five model workers and code services; re-planning happens only on code triggers using aggregate numbers, and reflection only proposes playbook changes for approval. *Deferred:* the temporal knowledge graph, replaced for now by bi-temporal `facts` columns in Postgres. *Tightened:* the Planner sees only trusted inputs; tools carry capability tokens with argument constraints and disallowed tools are hidden; the policy engine starts as TypeScript rules with a decision log and encodes email compliance; promotion gates use 95% confidence lower bounds and shadow agreement; durable execution extends the existing queue with a step journal (a DBOS spike is the alternative; Temporal only if needed); the campaign goal sets volume and budget, never targeting or claims. *Added before any autonomy:* compliance and deliverability rules, cost metering, authentication and multi-tenancy, version pinning of in-flight plans, and OpenTelemetry GenAI tracing. *Not added:* A2A, debate agents, role crews and group chat.
+
+**Shared state (new tables, one writer each).** `campaign_goals`, `campaign_plans`, `plan_steps` (Planner, via the validator); `step_journal` (runtime; **built in Phase 0**); `events` (webhooks, UI, metric jobs; they wake waiting steps); `facts` (runtime, after the quote check; bi-temporal); `claims` (Writer → Verifier → code); `policy_decisions` (policy engine); `autonomy_grants` (autonomy manager, with human acceptance); `tool_calls` and `cost_ledger` (tool gateway; `model_calls` is the model half, **built in Phase 0**); `bandit_arms` (bandit allocator).
 
 ### 14.1 The goal in one sentence
 
@@ -1052,32 +1096,35 @@ An agent that acts over weeks cannot be evaluated only on single outputs. It nee
 
 ### 14.15 Migration path from today
 
-The path runs in phases. Each phase is useful on its own, keeps every guarantee of the phases before it, and ends with a measured exit criterion. Autonomy above A1 appears only after the controls and the evaluation that justify it exist.
+The adopted plan: **harden the runtime first; autonomy comes last, behind measured gates.** Each phase ships behind a switch that can turn it off, and starts only when the previous phase's gate passes. Resumability and cost metering come before research with tools, so the new research loop ships with budgets and resume-at-step from day one. The provenance reviewer study in Phase 4 is the gate for autonomy: if per-claim sources do not measurably improve reviewers' catch rate, autonomy is promoted more slowly.
 
 ```mermaid
 flowchart LR
-    P1["Phase 1<br/>Foundation<br/>✓ done"] --> P2["Phase 2<br/>Trust: evidence<br/>and verification<br/>◐ finishing"]
-    P2 --> P3["Phase 3<br/>Hardening:<br/>resume, cost,<br/>policy, evals"]
-    P3 --> P4["Phase 4<br/>Research agent<br/>and conversations"]
-    P4 --> P5["Phase 5<br/>Simulation<br/>and shadow<br/>planning"]
-    P5 --> P6["Phase 6<br/>Autonomous<br/>campaigns at A1"]
-    P6 --> P7["Phase 7<br/>Earned autonomy<br/>A2, then A3"]
-    P7 --> Goal(["Final goal"])
+    P2["Built before the plan<br/>foundation + Phase 2 trust<br/>✓"] --> P0["Phase 0<br/>Harden the runtime<br/>G5, G7 · ✓ gate met"]
+    P0 --> P1["Phase 1<br/>Research and retrieval<br/>G4, G2"]
+    P1 --> Pp["Phase 2<br/>Policy and suppression<br/>G6"]
+    Pp --> P3["Phase 3<br/>Campaign runtime<br/>A0 and A1"]
+    P3 --> P4["Phase 4<br/>Evaluation<br/>G8 + reviewer study"]
+    P4 --> P5["Phase 5<br/>Earned autonomy A2<br/>narrow classes"]
+    P5 --> Goal(["Final goal"])
 ```
 
-| Phase | Status | Adds | Goals | Exit criterion |
-| :-- | :--- | :--- | :--- | :--- |
-| **1 · Foundation** | **Done** | Six-stage pipeline; deterministic qualification and scoring; leased multi-worker queue; review and send state machine; fallback provenance and alerting; qualification suites | — | 89 qualification cases pass; no duplicate runs under the stress test; a model outage alerts within minutes |
-| **2 · Trust: evidence and verification** | **Finishing** | Review data; website crawler (sitemaps, feeds, conditional fetch, backoff, rendering, JSON-LD, retirement); news via Google Search grounding; evidenced signals; cited drafts; claim verifier; outage deferral; lead panel and run trace showing all of it | G1, G2, G3 | Left: ≥ 80% of recent signals evidenced (75% today); near-duplicate signals merged; hybrid retrieval with `pgvector`; an independent verifier labeller |
-| **3 · Hardening** | Next | Per-stage checkpoints and transactions, resume at the failed stage; cost metering and budget caps; global suppression list, opt-out handling before every send, kill switch; tool gateway around every external call; confidence intervals and larger fixed evaluation sets | G5, G6, G7, G8 | Fault-injection test with no partial records; cost per lead visible and a cap that stops a run; red-team suite (suppressed contacts, opt-outs, injected instructions) at zero violations; every reported rate with its interval |
-| **4 · Research agent and conversations** | Planned | Budgeted research loop that stops on a fact checklist and reports gaps (replaces model-memory `search_company`); inbound reply ingestion; reply agent and sequencer with every send at A1; preference memory from reviewer edits | G4 | Fact recall on a hand-checked company set at a known cost per lead; zero missed opt-outs on a labelled reply set; falling edit rate with preference memory |
-| **5 · Simulation and shadow planning** | Planned | Simulation sandbox with synthetic companies, injected pages and persona prospects; trajectory evaluation in CI; planner and critic in **shadow mode**: plans are proposed, people run them; the reviewer study | — | Plan validity rate; agreement with human campaign decisions; simulator goal rate; zero red-team failures; first study results on detection and calibration |
-| **6 · Autonomous campaigns at A1** | Planned | Durable plan runtime (steps, timers, event wake-ups on the existing queue); the planner executes plans; every external action still approved by a person | — | Meetings per reviewer hour above today's, with no rise in opt-out or complaint rates |
-| **7 · Earned autonomy** | Planned | Autonomy manager with promotion gates and automatic demotion; A2 for follow-ups, then first touches; A3 inside the envelope for proven campaigns; strategy memory and a bounded bandit over angle and timing; temporal knowledge graph for relationship questions | — | Gates met on each campaign's own traffic; cost per meeting falls while safety metrics stay flat; demotion fires automatically in drills |
+| Phase | Status | Builds | Exit gate |
+| :-- | :--- | :--- | :--- |
+| Before the plan | **Done** | Six-stage pipeline, rules and scoring, leased queue, review data (G1), crawler and news evidence store (G2, most of it), cited drafts and the claim verifier (G3), outage deferral, the lead panel and run trace | — |
+| **0 · Harden the runtime** (G5, G7) | **Built; gate met so far** (7-day window running) | Step journal with resume at the failed step; a cost row for every model call and a per-run budget; OpenTelemetry GenAI spans; prompt, model and price versions stamped on every output | 0 restarts from stage 1 in 7 days; 100% of calls costed and traced (`GET /analytics/runtime`) |
+| **1 · Research and retrieval** (G4, G2) | Next | Bounded ReAct research worker with quarantined page reading; `pgvector` + full-text + rerank; contextual chunk headers | Evidenced signals from 57% to 80%; verifier false-"supported" 1% or less |
+| **2 · Policy and suppression** (G6) | Planned | Policy engine with email compliance rules (Gmail, Yahoo, CAN-SPAM, PECR), global suppression list, one-click unsubscribe; two weeks in shadow, then enforced | Every send has a policy decision row; unsubscribes honoured within 48 h at p99 |
+| **3 · Campaign runtime** (autonomy A0 and A1) | Planned | Plan DAG and validator; `WAIT` timers and event wake-ups; trusted-input Planner; reply routing; kill switches at global, campaign and action-class level | 0 duplicate sends in crash drills; 0 tool-flow changes in the red-team suite |
+| **4 · Evaluation** (G8) | Planned | Provenance reviewer study; trajectory evals with MAST failure labels; journal replay as the regression harness | Pre-registered effect reported; the verifier blocks release below 95% agreement |
+| **5 · Earned autonomy A2** | Planned | Shadow mode, then promotion for low-risk action classes first; bandit over approved arms | Gates met at a 95% lower bound; demotion tested in game days |
+| 6 · Optional | Only on measured need | DBOS or Temporal, MCP exposure, graph memory | — |
 
 ### 14.16 The final goal
 
 > **A person states an objective, such as "10 meetings with finance leaders at UK and US mid-market FinTech companies this quarter, at most 40 emails a day, budget $300", and LeadFlow plans and runs the campaign end to end: it finds and qualifies companies, researches them from sources it stores, writes outreach whose every claim is verified, sends within policy, follows up, handles replies, learns which approaches work, and reports. It acts on its own only where it has earned the right with measured evidence on that campaign, and loses that right automatically when the evidence turns.**
+
+The objective sets volume and budget only; it never sets targeting (a human decision) or what may be claimed (the verifier and policy decide), so the agent cannot game the goal at the expense of accuracy or reputation.
 
 The goal is reached when all of these hold on real traffic, not just in simulation:
 

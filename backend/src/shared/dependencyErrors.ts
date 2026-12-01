@@ -49,6 +49,8 @@ export const whileDependenciesRequired = <T>(fn: () => Promise<T>): Promise<T> =
 
 /** In a fallback catch block: rethrow outages when the caller requires real output. */
 export const throwIfDependencyDown = (err: unknown, what: string) => {
+  // A spent budget must stop the run everywhere, never turn into a template.
+  if ((err as any)?.name === 'BudgetExceededError') throw err;
   if (required.getStore() && isTransientDependencyError(err)) {
     const message = String((err as any)?.message || err).split('\n')[0].slice(0, 300);
     throw new DependencyUnavailableError(`${what} unavailable: ${message}`);

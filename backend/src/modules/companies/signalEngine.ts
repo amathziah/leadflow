@@ -11,6 +11,11 @@ import {
   type RejectedSignal,
 } from './signalEvidence.js';
 import { throwIfDependencyDown } from '../../shared/dependencyErrors.js';
+import { generate, type ModelCallSpec } from '../runtime/modelGateway.js';
+
+/** Prompt versions: from stored excerpts, and from model memory when there are none. */
+export const SIGNALS_EVIDENCE_PROMPT_VERSION = 'signals-evidence-v1';
+export const SIGNALS_MEMORY_PROMPT_VERSION = 'signals-memory-v1';
 
 export interface DetectedSignal {
   type: SignalType;
@@ -248,12 +253,14 @@ export class SignalEngine {
   ): Promise<{ signals: DetectedSignal[]; generatedBy: 'llm' | 'fallback'; fallbackReason?: string; evidence: SignalEvidenceSummary }> {
     const summary: SignalEvidenceSummary = { mode: 'evidence', excerptsShown: excerpts.length, accepted: 0, rejected: [] };
     try {
-      const model = createLlmClient().getGenerativeModel({
+      const callSpec: ModelCallSpec = {
+        purpose: 'signals',
+        promptVersion: SIGNALS_EVIDENCE_PROMPT_VERSION,
         model: MODELS.fast,
         generationConfig: { responseMimeType: 'application/json', temperature: 0.1 },
-      });
-      const response = await model.generateContent(buildEvidencePrompt({ name: companyName, domain }, excerpts, new Date()));
-      const text = response.response.text().trim();
+      };
+      const response = await generate(callSpec, buildEvidencePrompt({ name: companyName, domain }, excerpts, new Date()));
+      const text = response.text().trim();
       const parsed = JSON.parse(text.match(/\[[\s\S]*\]/)?.[0] ?? text);
       const { accepted, rejected } = validateEvidencedSignals(parsed, excerpts);
       summary.accepted = accepted.length;
@@ -303,13 +310,15 @@ export class SignalEngine {
     fallbackReason?: string;
   }> {
     try {
-      const model = createLlmClient().getGenerativeModel({
+      const callSpec: ModelCallSpec = {
+        purpose: 'signals.memory',
+        promptVersion: SIGNALS_MEMORY_PROMPT_VERSION,
         model: MODELS.fast,
         generationConfig: {
           responseMimeType: 'application/json',
           temperature: 0.1,
         },
-      });
+      };
 
       const prompt = `You are a B2B sales intelligence analyst. Research the company below and identify real, publicly verifiable business signals that indicate buying intent or company growth.
 
@@ -331,8 +340,8 @@ Return ONLY a JSON array of up to 5 signals. Only include signals you have speci
   }
 ]`;
 
-      const response = await model.generateContent(prompt);
-      const text = response.response.text().trim();
+      const response = await generate(callSpec, prompt);
+      const text = response.text().trim();
 
       let parsed: any[];
       const jsonMatch = text.match(/\[[\s\S]*\]/);

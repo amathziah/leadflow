@@ -2,6 +2,10 @@ import { env } from '../../config/env.js';
 import { createLlmClient, hasUsableGeminiKey, MODELS } from '../research/llmClient.js';
 import { USER_AGENT } from './fetcher.js';
 import { assertPublicUrl } from './urlSafety.js';
+import { generate, type ModelCallSpec } from '../runtime/modelGateway.js';
+
+/** Bump when the news-search prompt changes. */
+export const NEWS_PROMPT_VERSION = 'news-grounding-v1';
 
 /**
  * Finding news about a company beyond its own site (crawl step 5). A
@@ -170,13 +174,15 @@ export const geminiNewsProvider: NewsProvider = {
     groundedToday++;
     let response: any;
     try {
-      const model = createLlmClient().getGenerativeModel({
+      const callSpec: ModelCallSpec = {
+        purpose: 'news',
+        promptVersion: NEWS_PROMPT_VERSION,
         model: MODELS.fast,
         // The SDK predates this tool's typings; the API accepts it as is.
         tools: [{ googleSearch: {} } as any],
         generationConfig: { temperature: 0 },
-      });
-      response = (await model.generateContent(buildNewsPrompt(companyName, domain, days))).response;
+      };
+      response = await generate(callSpec, buildNewsPrompt(companyName, domain, days));
     } catch (err: any) {
       throw new NewsSearchUnavailableError(`Gemini search grounding failed: ${String(err?.message || err).slice(0, 200)}`);
     }

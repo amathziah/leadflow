@@ -8,11 +8,13 @@ import {
   combineVerdicts,
   summarizeChecks,
   uncheckedVerdicts,
+  VERIFIER_VERSION,
   type ClaimCheck,
   type ClaimToCheck,
   type VerifierFact,
 } from './claimVerifier.js';
 import { throwIfDependencyDown } from '../../shared/dependencyErrors.js';
+import { generate, type ModelCallSpec } from '../runtime/modelGateway.js';
 
 export interface DraftVerification {
   checks: ClaimCheck[];
@@ -54,12 +56,14 @@ export const verifyClaims = async (claims: ClaimToCheck[], facts: VerifierFact[]
     return { checks, summary: summarizeChecks(checks) };
   }
   try {
-    const model = createLlmClient().getGenerativeModel({
+    const callSpec: ModelCallSpec = {
+        purpose: 'verifier',
+        promptVersion: VERIFIER_VERSION,
       model: MODELS.fast,
       generationConfig: { temperature: 0, responseMimeType: 'application/json' },
-    });
-    const response = await model.generateContent(buildVerifierPrompt(needModel, facts, today));
-    const text = response.response.text().trim();
+    };
+    const response = await generate(callSpec, buildVerifierPrompt(needModel, facts, today));
+    const text = response.text().trim();
     const parsed = JSON.parse(text.match(/\[[\s\S]*\]/)?.[0] ?? text);
     const checks = combineVerdicts(claims, facts, parsed);
     return { checks, summary: summarizeChecks(checks) };

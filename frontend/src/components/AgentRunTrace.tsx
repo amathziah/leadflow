@@ -65,9 +65,9 @@ const stageOrder = (stage: string) => {
   return i === -1 ? PIPELINE.length : i;
 };
 
-type StripState = 'done' | 'failed' | 'running' | 'skipped' | 'pending' | 'not-reached';
+type StripState = 'done' | 'reused' | 'failed' | 'running' | 'skipped' | 'pending' | 'not-reached';
 const STRIP_LABELS: Record<StripState, string> = {
-  done: 'Done', failed: 'Failed', running: 'Running', skipped: 'Skipped', pending: 'Waiting', 'not-reached': 'Not reached',
+  done: 'Done', reused: 'Reused', failed: 'Failed', running: 'Running', skipped: 'Skipped', pending: 'Waiting', 'not-reached': 'Not reached',
 };
 
 /** Each pipeline stage's state in one run, including stages it never started. */
@@ -77,7 +77,7 @@ const stripFor = (run: RunView): Array<{ label: string; state: StripState }> => 
   const jobOpen = run.job && ['WAITING', 'ACTIVE'].includes(run.job.status);
   return PIPELINE.map(({ stage, label }) => {
     const seen = run.stages.find((s) => s.stage === stage);
-    if (seen) return { label, state: seen.status === 'COMPLETED' ? 'done' : seen.status === 'FAILED' ? 'failed' : jobOpen ? 'running' : 'failed' };
+    if (seen) return { label, state: seen.status === 'COMPLETED' ? (seen.details.resumedFromAttempt ? 'reused' : 'done') : seen.status === 'FAILED' ? 'failed' : jobOpen ? 'running' : 'failed' };
     if (disqualified) return { label, state: 'skipped' };
     return { label, state: jobOpen ? 'pending' : 'not-reached' };
   });
@@ -104,8 +104,25 @@ const jobState = (run: RunView): { label: string; note?: string } => {
   }
   if (job.status === 'WAITING') return { label: 'QUEUED' };
   if (job.status === 'ACTIVE') return { label: 'RUNNING' };
+  if (job.status === 'DLQ' && /over budget/i.test(job.lastError ?? '')) return { label: 'STOPPED', note: 'Stopped: the run spent its model budget (PIPELINE_RUN_BUDGET_USD).' };
   if (job.status === 'DLQ') return { label: 'FAILED', note: 'Gave up after its retries; it will not run again unless re-queued.' };
   return { label: job.status };
+};
+
+const usd = (v: number) => (v < 0.01 ? `$${v.toFixed(4)}` : `$${v.toFixed(3)}`);
+
+/** A stage's model calls, tokens and cost, as recorded by the model gateway. */
+const usageLine = (usage: any): string | null => {
+  if (!usage || !usage.modelCalls) return null;
+  const cost = usage.costUsd === null || usage.costUsd === undefined ? 'cost unknown (no price for the model)' : usd(usage.costUsd);
+  return `${usage.modelCalls} model call${usage.modelCalls === 1 ? '' : 's'} · ${(usage.inputTokens ?? 0).toLocaleString()} in / ${(usage.outputTokens ?? 0).toLocaleString()} out tokens · ${cost}`;
+};
+
+/** What a run's own stages cost (resumed stages were paid for by an earlier attempt); null if any cost is unknown. */
+const runCost = (run: RunView): { calls: number; cost: number } | null => {
+  const usages = run.stages.filter((s) => !s.details.resumedFromAttempt).map((s) => s.details.usage).filter((u) => u && u.modelCalls);
+  if (!usages.length || usages.some((u) => typeof u.costUsd !== 'number')) return null;
+  return { calls: usages.reduce((n, u) => n + u.modelCalls, 0), cost: usages.reduce((n, u) => n + u.costUsd, 0) };
 };
 
 const dateTime = (value?: string | null) => {
@@ -148,7 +165,11 @@ const runViews = (events: AgentStageTraceItem[], jobs: AgentPipelineRunItem[]): 
       stages: [],
     };
     const started = entries.find((entry) => entry.metadata.status === 'RUNNING');
-    const terminal = [...entries].reverse().find((entry) => entry.metadata.status !== 'RUNNING');
+    // Prefer the execution itself over a later "reused" record of it (a
+    // shutdown hand-back keeps the attempt number, so both share a run).
+    const terminal =
+      [...entries].reverse().find((entry) => entry.metadata.status !== 'RUNNING' && !entry.metadata.resumedFromAttempt) ??
+      [...entries].reverse().find((entry) => entry.metadata.status !== 'RUNNING');
     const last = terminal || entries[entries.length - 1];
     const status = (last.metadata.status || (view.job?.status === 'DLQ' ? 'FAILED' : 'RUNNING')) as StageView['status'];
     view.stages.push({
@@ -318,7 +339,7 @@ export default function AgentRunTrace({ events, runs, qualification, enrichment,
           {history.map((run, index) => (
             <details className="agent-trace-run" key={run.id} open={index === 0}>
               <summary>
-                <span><strong>{index === 0 ? 'Latest pipeline run' : 'Pipeline run'}</strong><small>Attempt {run.attempt} · {dateTime(run.job?.createdAt || run.stages[0]?.startedAt)}</small></span>
+                <span><strong>{index === 0 ? 'Latest pipeline run' : 'Pipeline run'}</strong><small>Attempt {run.attempt} · {dateTime(run.job?.createdAt || run.stages[0]?.startedAt)}{(() => { const c = runCost(run); return c ? ` · ${c.calls} model call${c.calls === 1 ? '' : 's'}, ${usd(c.cost)}` : ''; })()}</small></span>
                 <span className="agent-trace-job-state">{jobState(run).label}</span>
               </summary>
               <ol className="agent-trace-strip" aria-label="Pipeline stages">
@@ -345,7 +366,12 @@ export default function AgentRunTrace({ events, runs, qualification, enrichment,
                         {stage.status !== 'RUNNING' ? ` · Ended ${dateTime(stage.finishedAt)}` : ''}
                         {stage.durationMs !== undefined ? ` · ${duration(stage.durationMs)}` : ''}
                       </small>
+                      {stage.details.resumedFromAttempt && <p className="agent-trace-provenance">Reused from attempt {String(stage.details.resumedFromAttempt)}: completed before the retry, not run again.</p>}
                       <StageDetails stage={stage.stage} details={stage.details} />
+                      {!stage.details.resumedFromAttempt && usageLine(stage.details.usage) && <p className="agent-trace-provenance">{usageLine(stage.details.usage)}</p>}
+                      {stage.details.versions?.prompts && Object.keys(stage.details.versions.prompts).length > 0 && (
+                        <p className="agent-trace-provenance">Prompts {Object.entries(stage.details.versions.prompts).map(([k, v]) => `${k} ${v}`).join(' · ')}{stage.details.versions.models?.length ? ` · ${stage.details.versions.models.join(', ')}` : ''}</p>
+                      )}
                       {stage.details.generatedBy && (
                         <p className="agent-trace-provenance">
                           {stage.details.generatedBy === 'llm' ? 'Model generated' : stage.details.generatedBy === 'fallback' ? 'Fallback used' : 'No model call required'}
@@ -358,7 +384,7 @@ export default function AgentRunTrace({ events, runs, qualification, enrichment,
                   </li>
                 ))}
                 {run.job?.lastError && !jobState(run).note && !run.stages.some((stage) => stage.status === 'FAILED') && (
-                  <li className="agent-trace-job-error"><AlertCircle size={14} /><span>Queue error: {run.job.lastError}</span></li>
+                  <li className="agent-trace-job-error"><AlertCircle size={14} /><span>{/Released by worker .* on shutdown/.test(run.job.lastError) ? 'The server restarted during this run; the job was handed back and resumed from its step journal.' : `Queue error: ${run.job.lastError}`}</span></li>
                 )}
               </ol>
             </details>

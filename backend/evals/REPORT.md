@@ -1,6 +1,6 @@
 # LeadFlow — Evaluation Report
 
-Generated: 2026-11-30T17:17:05.856Z
+Generated: 2026-12-01T22:27:23.162Z
 
 Every number below is computed at run time by `npm run evals`. Metrics that
 could not be measured are reported as `n/a` or `skipped`, never estimated.
@@ -24,9 +24,9 @@ Pure function, no database, no network, no API key. Runs in CI on every push.
 | F1 | 1.000 | 1.000 | 1.000 |
 | True / false positives | 9 / 0 | 37 / 0 | 46 / 0 |
 | True / false negatives | 11 / 0 | 32 / 0 | 43 / 0 |
-| Latency p50 | 0.0262ms | 0.0134ms | 0.0096ms |
-| Latency p90 | 0.0779ms | 0.0209ms | 0.0155ms |
-| Latency p99 | 0.2541ms | 0.0350ms | 0.0274ms |
+| Latency p50 | 0.0282ms | 0.0130ms | 0.0091ms |
+| Latency p90 | 0.0958ms | 0.0228ms | 0.0147ms |
+| Latency p99 | 0.2762ms | 0.4291ms | 0.0312ms |
 
 Latency is one cold, single-threaded pass per case, so p99 is close to the
 slowest call and varies by machine and by run.
@@ -37,15 +37,15 @@ _No failing cases._
 
 Requires a database with signal-bearing leads and a real `GEMINI_API_KEY`.
 
-_Measured: 2026-11-30T17:17:05.856Z_
+_Measured: 2026-12-01T22:27:23.162Z_
 
 | Metric | Value |
 | :--- | :--- |
-| Drafts produced | 5 |
+| Drafts produced | 10 |
 | Fell back to deterministic template | 0.0% |
 | Hard failures | 0.0% |
 
-Quality metrics below cover genuine model output only (n=5).
+Quality metrics below cover genuine model output only (n=10).
 Scoring the fallback template would measure a hand-written string rather
 than the system generating anything.
 
@@ -54,7 +54,7 @@ than the system generating anything.
 | Signal grounding rate | 100.0% |
 | Fluff rate | 0.0% |
 | Placeholder leak rate | 0.0% |
-| Mean word count | 69.4 |
+| Mean word count | 69.6 |
 | Claims citing a fact (sentence level) | 100.0% |
 
 

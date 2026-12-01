@@ -9,6 +9,7 @@ import { statusAfterPipelineStage } from '../leads/leadStatus.js';
 import logger from '../../shared/logger.js';
 import { OutreachChannel, OutreachState } from '@prisma/client';
 import { throwIfDependencyDown } from '../../shared/dependencyErrors.js';
+import { generate, type ModelCallSpec } from '../runtime/modelGateway.js';
 
 export interface GeneratedOutreach {
   /** null for a dry run: nothing was stored. */
@@ -107,14 +108,16 @@ export class PersonalizationService {
     let fallbackReason: string | undefined;
 
     try {
-      const model = createLlmClient().getGenerativeModel({
+      const callSpec: ModelCallSpec = {
+        purpose: 'draft',
+        promptVersion: OUTREACH_PROMPT_VERSION,
         model: MODELS.fast,
         generationConfig: { temperature: 0.3, responseMimeType: 'application/json' },
-      });
+      };
       // Any change to this prompt must bump OUTREACH_PROMPT_VERSION (reviewMetrics.ts),
       // so review results stay comparable per prompt version.
-      const response = await model.generateContent(buildDraftPrompt(writerArgs));
-      const text = response.response.text().trim();
+      const response = await generate(callSpec, buildDraftPrompt(writerArgs));
+      const text = response.text().trim();
       draft = assembleDraft(JSON.parse(text.match(/\{[\s\S]*\}/)?.[0] ?? text), facts);
       if (draft.problems.length > 0) logger.warn(`Draft for ${company.name} repaired: ${draft.problems.join('; ')}`);
     } catch (err: any) {

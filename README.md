@@ -278,6 +278,7 @@ Backend configuration is parsed in `backend/src/config/env.ts`; the documented t
 | `BROWSER_MODE`, `CHROME_CDP_PORT`, `BROWSER_HEADLESS` | Browser helper configuration (headless by default) |
 | `WORKER_CONCURRENCY` | Jobs each API instance runs at once (default `1`) |
 | `EVIDENCE_USER_AGENT` | User agent sent when fetching evidence pages (default `LeadFlowEvidenceBot/1.0`); add a contact URL or email |
+| `EVIDENCE_RENDER_JS` | Render pages that show almost no text without JavaScript in a headless browser (default `true`; set `false` to turn off) |
 | `ALERT_WEBHOOK_URL` | Optional; model-health alerts are POSTed here as `{"text": ...}` (Slack-compatible). Alerts are always logged |
 | `QUEUE_LEASE_MS` | Lease on a running job (default `60000`); a crashed instance's jobs return to the queue within this time |
 

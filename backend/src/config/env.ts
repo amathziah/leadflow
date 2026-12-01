@@ -50,6 +50,9 @@ const envSchema = z.object({
   // Sent with every evidence fetch. Sites may want a way to reach you: e.g.
   // "LeadFlowEvidenceBot/1.0 (+https://example.com/bot; ops@example.com)".
   EVIDENCE_USER_AGENT: z.string().optional(),
+  // When a page has almost no text without JavaScript, run it in a headless
+  // browser (scripts and data requests only). Set to false to never do so.
+  EVIDENCE_RENDER_JS: z.string().transform((v) => v !== 'false').default('true'),
 
   ALERT_WEBHOOK_URL: z.string().url().optional().or(z.literal('').transform(() => undefined)),
 });

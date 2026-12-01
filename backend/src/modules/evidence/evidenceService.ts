@@ -5,7 +5,9 @@ import logger from '../../shared/logger.js';
 import { chunkText } from './chunker.js';
 import { extractPage } from './htmlText.js';
 import { dropUninformativeDates, feedLinksIn, PAGE_KEYWORDS, parseFeed, parseSitemap, rankCandidates, rankChildSitemaps, recrawlAfterMs, type Candidate } from './discovery.js';
-import { fetchPage, RateLimitedError, robotsForUrl } from './fetcher.js';
+import { fetchPage, RateLimitedError, robotsForUrl, type FetchedPage } from './fetcher.js';
+import { renderPage, RenderUnavailableError } from './renderer.js';
+import { env } from '../../config/env.js';
 
 /**
  * Evidence store (G2, piece 1): a company's own web pages, fetched, reduced to
@@ -25,6 +27,8 @@ const MAX_FEEDS = 2;
 const MAX_TARGETS = 40;
 /** Sitemap entries considered; huge sitemaps are cut, not refused. */
 const MAX_SITEMAP_ENTRIES = 50000;
+/** Pages rendered in a browser per run: slow (seconds each), so few. */
+const MAX_RENDERS = 3;
 
 export const sourceTypeFor = (url: string): EvidenceSourceType => {
   const path = new URL(url).pathname.replace(/[_/]+/g, ' ');
@@ -53,6 +57,8 @@ export interface CollectResult {
   /** Set when the site asked us to wait (429/503); the rest of the run was skipped. */
   rateLimited?: { until: string; reason: string };
   chunks: number;
+  /** Pages run in a browser because they had too little text without JavaScript. */
+  rendered: { tried: number; helped: number; unavailable?: string };
   skipped: Array<{ url: string; reason: string }>;
 }
 
@@ -72,7 +78,8 @@ export class EvidenceService {
     const result: CollectResult = {
       companyId, startUrl,
       discovered: { sitemap: 0, feed: 0, link: 0, sitemapFiles: 0, feeds: 0, truncatedFiles: 0 },
-      targets: 0, due: 0, fetched: 0, stored: 0, unchanged: 0, notModified: 0, bytes: 0, chunks: 0, skipped: [],
+      targets: 0, due: 0, fetched: 0, stored: 0, unchanged: 0, notModified: 0, bytes: 0, chunks: 0,
+      rendered: { tried: 0, helped: 0 }, skipped: [],
     };
 
     // 1. The homepage: stored like any page, and the source of links and feeds.
@@ -86,13 +93,13 @@ export class EvidenceService {
       if (page.status >= 400) {
         result.skipped.push({ url: startUrl, reason: `HTTP ${page.status}` });
       } else {
-        const extracted = extractPage(page.html, page.finalUrl);
+        const { extracted, tried } = await this.readPage(page, result);
         candidates.push(...extracted.links.map((l) => ({ ...l, lastmod: null, via: 'link' as const })));
         result.discovered.link = extracted.links.length;
         for (const feed of feedLinksIn(page.html, page.finalUrl).slice(0, MAX_FEEDS)) {
           candidates.push(...(await this.readFeed(feed, result)));
         }
-        await this.storeFetched(companyId, page.finalUrl, page.status, extracted, result);
+        await this.storeFetched(companyId, page.finalUrl, page.status, extracted, result, tried);
         // The homepage is always fetched in full: its links and feeds drive discovery.
         await this.recordTarget(companyId, page.finalUrl, 'home', EvidenceSourceType.COMPANY_WEBSITE, null,
           extracted.text.length < MIN_TEXT_CHARS ? CrawlStatus.SKIPPED : CrawlStatus.STORED);
@@ -127,9 +134,12 @@ export class EvidenceService {
 
     for (const target of due.slice(0, Math.max(0, maxPages - 1))) {
       if (result.rateLimited) break;
-      // Validators only when the last fetch produced a usable result; after a
-      // failure, fetch in full.
-      const revalidate = target.status === CrawlStatus.STORED || target.status === CrawlStatus.UNCHANGED || target.status === CrawlStatus.SKIPPED;
+      // Validators only when the last fetch stored the page's text. Not after
+      // a failure, and not for a page skipped for too little text: a 304
+      // would keep it from ever being rendered. A page whose text comes from
+      // JavaScript can change while its HTML does not, so it is never
+      // revalidated either.
+      const revalidate = !target.rendered && (target.status === CrawlStatus.STORED || target.status === CrawlStatus.UNCHANGED);
       try {
         const page = await fetchPage(target.url, { validators: revalidate ? { etag: target.etag, lastModified: target.lastModified } : undefined });
         result.fetched++;
@@ -152,11 +162,12 @@ export class EvidenceService {
           continue;
         }
         if (page.status >= 400) throw new Error(`HTTP ${page.status}`);
-        const extracted = extractPage(page.html, page.finalUrl);
-        const status = await this.storeFetched(companyId, page.finalUrl, page.status, extracted, result);
+        const { extracted, rendered, tried } = await this.readPage(page, result);
+        const status = await this.storeFetched(companyId, page.finalUrl, page.status, extracted, result, tried);
         await this.finishTarget(target, status, null, {
           etag: page.etag, lastModified: page.lastModified,
           documentUrl: status === CrawlStatus.SKIPPED ? null : page.finalUrl,
+          rendered,
         });
       } catch (err: any) {
         const reason = String(err?.message || err).slice(0, 300);
@@ -184,18 +195,49 @@ export class EvidenceService {
       `📚 Evidence for ${company.name}: ${result.discovered.sitemap} from sitemaps, ${result.discovered.feed} from feeds, ` +
         `${result.targets} targets (${result.due} due); ${result.stored} stored, ${result.unchanged} unchanged ` +
         `(${result.notModified} not modified), ${result.skipped.length} skipped, ${(result.bytes / 1024).toFixed(0)} KB` +
+        (result.rendered.tried ? `; rendered ${result.rendered.helped}/${result.rendered.tried} in a browser` : '') +
         (result.rateLimited ? `; paused by the site until ${result.rateLimited.until}` : '') + '.'
     );
     return result;
   }
 
+  /**
+   * A fetched page's text. When the HTML alone has too little, the page is
+   * run in a headless browser (renderer.ts) and the result used if it has
+   * more text. `rendered` says which one was used.
+   */
+  private static async readPage(page: FetchedPage, result: CollectResult): Promise<{ extracted: ReturnType<typeof extractPage>; rendered: boolean; tried: boolean }> {
+    const extracted = extractPage(page.html, page.finalUrl);
+    if (extracted.text.length >= MIN_TEXT_CHARS || !env.EVIDENCE_RENDER_JS || result.rendered.unavailable || result.rendered.tried >= MAX_RENDERS) {
+      return { extracted, rendered: false, tried: false };
+    }
+    result.rendered.tried++;
+    try {
+      const out = await renderPage(page.finalUrl, page.html);
+      result.bytes += out.bytes;
+      const after = extractPage(out.html, page.finalUrl);
+      if (after.text.length > extracted.text.length) {
+        result.rendered.helped++;
+        // The date and links can be in either version.
+        return { extracted: { ...after, publishedAt: after.publishedAt ?? extracted.publishedAt, links: [...extracted.links, ...after.links] }, rendered: true, tried: true };
+      }
+    } catch (err: any) {
+      const reason = String(err?.message || err).split('\n')[0].slice(0, 200);
+      // No browser here (not installed, cannot launch): stop trying this run.
+      if (err instanceof RenderUnavailableError) result.rendered.unavailable = reason;
+      else result.skipped.push({ url: page.finalUrl, reason: `render: ${reason}` });
+    }
+    return { extracted, rendered: false, tried: true };
+  }
+
   /** Store a fetched page if it has enough text; returns the target status. */
   private static async storeFetched(
     companyId: string, url: string, httpStatus: number,
-    extracted: ReturnType<typeof extractPage>, result: CollectResult
+    extracted: ReturnType<typeof extractPage>, result: CollectResult, renderTried = false
   ): Promise<CrawlStatus> {
     if (extracted.text.length < MIN_TEXT_CHARS) {
-      result.skipped.push({ url, reason: `only ${extracted.text.length} characters of text (navigation only, or rendered by JavaScript)` });
+      const why = renderTried ? 'navigation only, even with its scripts run' : 'navigation only, or rendered by JavaScript we did not run';
+      result.skipped.push({ url, reason: `only ${extracted.text.length} characters of text (${why})` });
       return CrawlStatus.SKIPPED;
     }
     const outcome = await this.storeDocument(companyId, url, httpStatus, extracted);
@@ -212,7 +254,7 @@ export class EvidenceService {
   private static async finishTarget(
     target: { id: string; sourceType: EvidenceSourceType; lastmod: Date | null; failures: number },
     status: CrawlStatus, error: string | null,
-    seen: { etag?: string | null; lastModified?: string | null; documentUrl?: string | null } = {}
+    seen: { etag?: string | null; lastModified?: string | null; documentUrl?: string | null; rendered?: boolean } = {}
   ) {
     const failures = status === CrawlStatus.FAILED ? target.failures + 1 : 0;
     const now = new Date();
@@ -227,6 +269,7 @@ export class EvidenceService {
         // A failed fetch keeps the last validators; anything else replaces them.
         ...(status === CrawlStatus.FAILED ? {} : { etag: seen.etag ?? null, lastModified: seen.lastModified ?? null }),
         ...(seen.documentUrl !== undefined ? { documentUrl: seen.documentUrl } : {}),
+        ...(seen.rendered !== undefined ? { rendered: seen.rendered } : {}),
         ...(status === CrawlStatus.GONE ? { etag: null, lastModified: null } : {}),
       },
     });

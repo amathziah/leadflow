@@ -722,6 +722,7 @@ model CrawlTarget {
   etag          String?
   lastModified  String?
   documentUrl   String?            // the stored EvidenceDocument (final URL after redirects)
+  rendered      Boolean            @default(false) // its text needed JavaScript: rendered in a browser, never revalidated with a 304
   lastError     String?
   discoveredAt  DateTime           @default(now())
   updatedAt     DateTime           @updatedAt

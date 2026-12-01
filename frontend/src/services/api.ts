@@ -233,6 +233,21 @@ export interface LeadItem {
   createdAt: string;
 }
 
+export interface EvidenceDocumentItem {
+  id: string;
+  url: string;
+  title: string | null;
+  sourceType: 'COMPANY_WEBSITE' | 'NEWS' | 'PRESS_RELEASE' | 'JOB_POSTING' | 'OTHER';
+  /** schema.org type of the page's main JSON-LD item, when it has one. */
+  structuredType: string | null;
+  publishedAt: string | null;
+  fetchedAt: string;
+  /** Set when the page is gone (404/410): kept for existing citations, out of search. */
+  retiredAt: string | null;
+  retiredReason: string | null;
+  chunks: number;
+}
+
 export interface Lead360Data {
   lead: {
     id: string;
@@ -259,6 +274,16 @@ export interface Lead360Data {
   research: ResearchDossierItem | null;
   outreach: OutreachMessageItem[];
   history: any[];
+  /** The company's stored web pages and crawl state. */
+  evidence?: {
+    documents: EvidenceDocumentItem[];
+    crawl: {
+      targetsByStatus: Partial<Record<'PENDING' | 'STORED' | 'UNCHANGED' | 'SKIPPED' | 'FAILED' | 'GONE', number>>;
+      rendered: number;
+      lastCrawledAt: string | null;
+      nextCrawlAt: string | null;
+    };
+  };
   agentTrace: {
     events: AgentStageTraceItem[];
     runs: AgentPipelineRunItem[];

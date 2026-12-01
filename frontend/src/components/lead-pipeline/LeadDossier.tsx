@@ -1,11 +1,13 @@
 import AgentRunTrace from '../AgentRunTrace';
-import type { Lead360Data } from '../../services/api';
+import type { EvidenceDocumentItem, Lead360Data } from '../../services/api';
 import type { LucideIcon } from 'lucide-react';
 import type { ReactNode } from 'react';
 import {
   ArrowUpRight,
   Building2,
+  Ban,
   Cpu,
+  FileText,
   Globe2,
   Mail,
   MapPin,
@@ -42,15 +44,60 @@ const safeSourceUrl = (value: string) => {
   }
 };
 
+const SOURCE_LABELS: Record<EvidenceDocumentItem['sourceType'], string> = {
+  COMPANY_WEBSITE: 'Company page',
+  NEWS: 'News / blog',
+  PRESS_RELEASE: 'Press',
+  JOB_POSTING: 'Careers',
+  OTHER: 'Other',
+};
+
+const pagePath = (url: string) => {
+  try {
+    const u = new URL(url);
+    return u.pathname === '/' ? u.host : u.pathname.replace(/\/$/, '');
+  } catch {
+    return url;
+  }
+};
+
+const dateText = (value: string | null | undefined) => (value ? new Date(value).toLocaleDateString() : null);
+
+/** ICP checks the lead failed, from the latest qualification snapshot. */
+const failedChecks = (qualification: Lead360Data['agentTrace']['qualification']): string[] => {
+  const checks = qualification?.metadata?.checks;
+  if (!checks || typeof checks !== 'object') return [];
+  return Object.values(checks as Record<string, { passed?: boolean; reason?: string }>)
+    .filter((c) => c && c.passed === false && c.reason)
+    .map((c) => c.reason as string);
+};
+
+/** Why the last signal stage had no pages to work from, if it said. */
+const noEvidenceReason = (events: Lead360Data['agentTrace']['events']): string | null => {
+  const latest = events.find((e) => e.metadata?.stage === 'Market signal detection' && e.metadata?.status === 'COMPLETED');
+  return typeof latest?.metadata?.noEvidenceReason === 'string' ? latest.metadata.noEvidenceReason : null;
+};
+
 const painPointText = (point: string | { area?: string; description?: string }, index: number) => {
   if (typeof point === 'string') return point;
   return [point.area || `Insight ${index + 1}`, point.description].filter(Boolean).join(' — ');
 };
 
 export default function LeadDossier({ data, processing, pipelineBusy, onRunPipeline, onOpenOutreachReview }: Props) {
-  const { lead, score, signals, research, outreach, agentTrace } = data;
+  const { lead, score, signals, research, outreach, agentTrace, evidence } = data;
   const website = lead.website ? externalWebsite(lead.website) : null;
   const latestDraft = outreach[0];
+  // The pipeline stops at qualification for leads outside the ICP; later
+  // sections are "not run", not "not run yet".
+  const disqualified = lead.status === 'DISQUALIFIED';
+  const failed = failedChecks(agentTrace.qualification);
+  const stopped = disqualified
+    ? { title: 'Not run: lead is outside the ICP', detail: 'The pipeline stops after qualification for disqualified leads.' }
+    : null;
+  const documents = evidence?.documents ?? [];
+  const livePages = documents.filter((d) => !d.retiredAt).length;
+  const crawl = evidence?.crawl;
+  const crawlNote = noEvidenceReason(agentTrace.events);
 
   return (
     <div className="li-dossier">
@@ -69,7 +116,7 @@ export default function LeadDossier({ data, processing, pipelineBusy, onRunPipel
             <small>{score.formulaVersion ? `Formula ${score.formulaVersion}` : 'Not scored yet'}</small>
           </div>
           <button type="button" className="btn btn-primary li-run-primary" onClick={onRunPipeline} disabled={pipelineBusy}>
-            {processing ? <><RefreshCw size={15} className="animate-spin" /> Running pipeline</> : <><Cpu size={15} /> Run pipeline</>}
+            {processing ? <><RefreshCw size={15} className="animate-spin" /> Running pipeline</> : <><Cpu size={15} /> {disqualified ? 'Re-check fit' : 'Run pipeline'}</>}
           </button>
         </div>
         <div className="li-profile-meta">
@@ -81,6 +128,19 @@ export default function LeadDossier({ data, processing, pipelineBusy, onRunPipel
           {lead.email && <a href={`mailto:${lead.email}`}><Mail size={13} />{lead.email}</a>}
         </div>
       </section>
+
+      {disqualified && (
+        <section className="li-stop-banner" role="status">
+          <span><Ban size={16} /></span>
+          <div>
+            <strong>Stopped at ICP qualification</strong>
+            {failed.length > 0
+              ? <ul>{failed.map((reason) => <li key={reason}>{reason}</li>)}</ul>
+              : <p>This lead does not match the ideal customer profile.</p>}
+            <p>Scoring, signals, research and drafting do not run for disqualified leads. Running the pipeline again only repeats this check; to change the outcome, update the ICP or the lead's details.</p>
+          </div>
+        </section>
+      )}
 
       <AgentRunTrace
         events={agentTrace.events}
@@ -107,7 +167,7 @@ export default function LeadDossier({ data, processing, pipelineBusy, onRunPipel
               </article>
             ))}
           </div>
-        ) : <EmptyInline icon={ShieldCheck} title="Scoring details are not available" detail="Run the pipeline to evaluate and explain this lead's score." onAction={onRunPipeline} actionLabel={processing ? 'Running…' : 'Run pipeline'} disabled={pipelineBusy} />}
+        ) : stopped ? <EmptyInline icon={ShieldCheck} {...stopped} /> : <EmptyInline icon={ShieldCheck} title="Scoring details are not available" detail="Run the pipeline to evaluate and explain this lead's score." onAction={onRunPipeline} actionLabel={processing ? 'Running…' : 'Run pipeline'} disabled={pipelineBusy} />}
       </section>
 
       <section className="li-dossier-card">
@@ -138,7 +198,51 @@ export default function LeadDossier({ data, processing, pipelineBusy, onRunPipel
               </article>
             ))}
           </div>
-        ) : <EmptyInline icon={Zap} title="No signals recorded" detail="Signals will appear here after the pipeline checks this company." onAction={onRunPipeline} actionLabel={processing ? 'Running…' : 'Run signal research'} disabled={pipelineBusy} />}
+        ) : stopped ? <EmptyInline icon={Zap} {...stopped} /> : <EmptyInline icon={Zap} title="No signals recorded" detail={crawlNote ? `The last check found no usable source: ${crawlNote}.` : 'Signals will appear here after the pipeline checks this company.'} onAction={onRunPipeline} actionLabel={processing ? 'Running…' : 'Run signal research'} disabled={pipelineBusy} />}
+      </section>
+
+      <section className="li-dossier-card">
+        <SectionHeading
+          icon={FileText}
+          title="Website evidence"
+          description="Pages stored from the company's own site. Signals must quote one of these word for word."
+          meta={documents.length ? `${livePages} ${livePages === 1 ? 'page' : 'pages'}${documents.length > livePages ? ` · ${documents.length - livePages} gone` : ''}` : crawlNote ? 'No usable pages' : 'Not crawled'}
+        />
+        {crawl && (crawl.lastCrawledAt || Object.keys(crawl.targetsByStatus).length > 0) && (
+          <p className="li-crawl-summary">
+            {[
+              crawl.lastCrawledAt && `Last crawled ${dateText(crawl.lastCrawledAt)}`,
+              crawl.nextCrawlAt && `next check due ${dateText(crawl.nextCrawlAt)}`,
+              `${Object.values(crawl.targetsByStatus).reduce((n, c) => n + (c ?? 0), 0)} pages tracked`,
+              crawl.targetsByStatus.FAILED && `${crawl.targetsByStatus.FAILED} failing`,
+              crawl.targetsByStatus.SKIPPED && `${crawl.targetsByStatus.SKIPPED} without enough text`,
+              crawl.rendered > 0 && `${crawl.rendered} needed a browser to render`,
+            ].filter(Boolean).join(' · ')}
+          </p>
+        )}
+        {documents.length ? (
+          <div className="li-signal-list">
+            {documents.map((doc) => (
+              <article className={`li-signal li-evidence-page${doc.retiredAt ? ' is-retired' : ''}`} key={doc.id}>
+                <div className="li-signal-top">
+                  <strong>{doc.title || pagePath(doc.url)}</strong>
+                  <span>{doc.retiredAt ? `Gone · ${doc.retiredReason ?? 'removed'}` : SOURCE_LABELS[doc.sourceType]}</span>
+                </div>
+                <div className="li-signal-meta">
+                  <span>{pagePath(doc.url)}</span>
+                  {doc.structuredType && <span title="The page's own schema.org description">{doc.structuredType}</span>}
+                  {doc.publishedAt && <span>published {dateText(doc.publishedAt)}</span>}
+                  <span>fetched {dateText(doc.fetchedAt)}</span>
+                  <span>{doc.chunks} {doc.chunks === 1 ? 'passage' : 'passages'}</span>
+                  {safeSourceUrl(doc.url) && <a href={safeSourceUrl(doc.url)!} target="_blank" rel="noreferrer">Open page <ArrowUpRight size={12} /></a>}
+                </div>
+                {doc.retiredAt && <p>No longer used for new signals; kept so existing citations still resolve.</p>}
+              </article>
+            ))}
+          </div>
+        ) : stopped
+          ? <EmptyInline icon={FileText} title="Not crawled: lead is outside the ICP" detail="The website is only crawled for qualified leads." />
+          : <EmptyInline icon={FileText} title="No pages stored" detail={crawlNote ? `Last attempt: ${crawlNote}.` : "Pages are fetched from the company's site when the pipeline looks for signals."} />}
       </section>
 
       <section className="li-dossier-card">
@@ -154,7 +258,7 @@ export default function LeadDossier({ data, processing, pipelineBusy, onRunPipel
             )}
             <p className="li-research-footnote">Treat model-synthesized context as a research lead and verify claims against the linked evidence.</p>
           </div>
-        ) : <EmptyInline icon={Globe2} title="Research has not been generated" detail="Run the pipeline to collect context and produce a structured company dossier." onAction={onRunPipeline} actionLabel={processing ? 'Running…' : 'Run research'} disabled={pipelineBusy} />}
+) : stopped ? <EmptyInline icon={Globe2} {...stopped} /> : <EmptyInline icon={Globe2} title="Research has not been generated" detail="Run the pipeline to collect context and produce a structured company dossier." onAction={onRunPipeline} actionLabel={processing ? 'Running…' : 'Run research'} disabled={pipelineBusy} />}
       </section>
 
       <section className="li-dossier-card">
@@ -171,7 +275,7 @@ export default function LeadDossier({ data, processing, pipelineBusy, onRunPipel
             <p>{latestDraft.body}</p>
             {latestDraft.generation?.generatedBy && <small>Generated by {latestDraft.generation.generatedBy === 'llm' ? 'model' : 'fallback'}{latestDraft.generation.model ? ` · ${latestDraft.generation.model}` : ''}</small>}
           </div>
-        ) : <EmptyInline icon={Send} title="No outreach draft yet" detail="Run the pipeline to generate a draft grounded in the research and signals." onAction={onRunPipeline} actionLabel={processing ? 'Running…' : 'Generate outreach'} disabled={pipelineBusy} />}
+) : stopped ? <EmptyInline icon={Send} {...stopped} /> : <EmptyInline icon={Send} title="No outreach draft yet" detail="Run the pipeline to generate a draft grounded in the research and signals." onAction={onRunPipeline} actionLabel={processing ? 'Running…' : 'Generate outreach'} disabled={pipelineBusy} />}
       </section>
     </div>
   );
@@ -211,14 +315,14 @@ function EmptyInline({
   icon: LucideIcon;
   title: string;
   detail: string;
-  onAction: () => void;
-  actionLabel: string;
+  onAction?: () => void;
+  actionLabel?: string;
   disabled?: boolean;
 }) {
   return (
     <div className="li-inline-empty">
       <span><Icon size={16} /></span><div><strong>{title}</strong><p>{detail}</p></div>
-      <button type="button" className="btn btn-secondary" onClick={onAction} disabled={disabled}><Cpu size={14} />{actionLabel}</button>
+      {onAction && actionLabel && <button type="button" className="btn btn-secondary" onClick={onAction} disabled={disabled}><Cpu size={14} />{actionLabel}</button>}
     </div>
   );
 }

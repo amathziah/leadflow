@@ -254,6 +254,25 @@ export class AnalyticsService {
       }));
     const qualificationSnapshot = lead.memoryItems.find((item) => item.eventType === 'QUALIFICATION_EVALUATED');
 
+    // The company's stored web pages and crawl state, for the evidence panel.
+    const companyId = lead.companyId;
+    const [documents, targetCounts, crawlTimes, renderedTargets] = companyId
+      ? await Promise.all([
+          prisma.evidenceDocument.findMany({
+            where: { companyId },
+            select: {
+              id: true, url: true, title: true, sourceType: true, structuredType: true, publishedAt: true,
+              fetchedAt: true, retiredAt: true, retiredReason: true, _count: { select: { chunks: true } },
+            },
+            orderBy: { fetchedAt: 'desc' },
+            take: 40,
+          }),
+          prisma.crawlTarget.groupBy({ by: ['status'], where: { companyId }, _count: { id: true } }),
+          prisma.crawlTarget.aggregate({ where: { companyId }, _max: { lastFetchedAt: true }, _min: { nextCrawlAt: true } }),
+          prisma.crawlTarget.count({ where: { companyId, rendered: true } }),
+        ])
+      : [[], [], null, 0];
+
     return {
       lead: {
         id: lead.id,
@@ -309,6 +328,15 @@ export class AnalyticsService {
         responses: m.responses,
       })),
       history: lead.memoryItems,
+      evidence: {
+        documents: documents.map(({ _count, ...doc }) => ({ ...doc, chunks: _count.chunks })),
+        crawl: {
+          targetsByStatus: Object.fromEntries(targetCounts.map((t) => [t.status, t._count.id])),
+          rendered: renderedTargets,
+          lastCrawledAt: crawlTimes?._max.lastFetchedAt ?? null,
+          nextCrawlAt: crawlTimes?._min.nextCrawlAt ?? null,
+        },
+      },
       agentTrace: {
         events: agentStageEvents,
         runs: leadPipelineJobs,

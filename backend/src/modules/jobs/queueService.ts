@@ -297,6 +297,8 @@ export class QueueService {
             evidencedSignals: result.signals.filter((s) => s.verification === 'EVIDENCED').length,
             refusedSignals: result.evidence.rejected,
             noEvidenceReason: result.evidence.noEvidenceReason,
+            excerptsFrom: result.evidence.excerptsFrom,
+            collection: result.evidence.collection,
           })
         );
 

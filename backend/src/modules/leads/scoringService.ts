@@ -230,7 +230,15 @@ export class ScoringService {
         technologies: company.technologies,
         fundingStage: company.fundingStage,
       },
-      signals: company.signals,
+      // Each growth factor uses the first signal of its type: make that the
+      // best one. A signal quoted from a stored page before one from model
+      // memory; then one whose source is dated, newest first. Detection time
+      // says when we looked, not when it happened, so undated signals go last.
+      signals: [...company.signals].sort((a, b) =>
+        Number(b.verification === 'EVIDENCED') - Number(a.verification === 'EVIDENCED') ||
+        Number(Boolean(b.evidenceDate)) - Number(Boolean(a.evidenceDate)) ||
+        (b.evidenceDate?.getTime() ?? 0) - (a.evidenceDate?.getTime() ?? 0) ||
+        b.detectedAt.getTime() - a.detectedAt.getTime()),
       lead: { role: lead.role || lead.contactRole, conversationStage: lead.conversationStage },
       icp,
     });

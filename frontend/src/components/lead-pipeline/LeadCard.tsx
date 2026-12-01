@@ -38,7 +38,8 @@ const statusLabel = (status: string) => {
 const scoreLabel = (score: number | null) => score === null ? 'Unscored' : `${score} / 100`;
 
 export default function LeadCard({ lead, selected, processing, disabled, onSelect, onRun }: Props) {
-  const signalCount = lead.company?.signals?.length || 0;
+  // The list loads only the latest few signals; the count covers all of them.
+  const signalCount = (lead.company as { _count?: { signals?: number } } | undefined)?._count?.signals ?? lead.company?.signals?.length ?? 0;
 
   return (
     <article className={`li-lead-card ${selected ? 'is-selected' : ''}`}>

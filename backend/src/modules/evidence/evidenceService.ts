@@ -567,10 +567,10 @@ export class EvidenceService {
     if (terms.length === 0) return [];
     const tsquery = terms.join(' | ');
     return prisma.$queryRaw<
-      Array<{ chunkId: string; text: string; charStart: number; charEnd: number; documentId: string; url: string; title: string | null; sourceType: string; publishedAt: Date | null; fetchedAt: Date; rank: number }>
+      Array<{ chunkId: string; text: string; charStart: number; charEnd: number; documentId: string; url: string; title: string | null; sourceType: string; publisher: string | null; publishedAt: Date | null; fetchedAt: Date; rank: number }>
     >`
       SELECT c.id AS "chunkId", c.text, c."charStart", c."charEnd", d.id AS "documentId", d.url, d.title,
-             d."sourceType"::text AS "sourceType", d."publishedAt", d."fetchedAt",
+             d."sourceType"::text AS "sourceType", d.publisher, d."publishedAt", d."fetchedAt",
              ts_rank_cd(to_tsvector('english', c.text), q) AS rank
       FROM evidence_chunks c
       JOIN evidence_documents d ON d.id = c."documentId",

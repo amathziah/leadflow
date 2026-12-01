@@ -83,6 +83,11 @@ export interface AgentPipelineRunItem {
   attempts: number;
   maxAttempts: number;
   lastError: string | null;
+  /** Times the job was put back because the model API or network was down. */
+  deferrals?: number;
+  /** When a waiting job may run (its retry time, after a failure or deferral). */
+  scheduledAt?: string;
+  startedAt?: string | null;
   createdAt: string;
   updatedAt: string;
   processedAt: string | null;

@@ -34,6 +34,16 @@ export interface SignalEvidenceSummary {
   rejected: RejectedSignal[];
   /** Why the run fell back to model memory, when it did. */
   noEvidenceReason?: string;
+  /** Excerpts shown, by origin: the company's own pages, or news coverage. */
+  excerptsFrom?: { website: number; news: number };
+  /** What refreshing the evidence did this run (absent when it was fresh enough). */
+  collection?: EvidenceCollection;
+}
+
+/** The website crawl and news search run before detection, for the trace. */
+export interface EvidenceCollection {
+  website?: { fetched: number; stored: number; unchanged: number; notModified: number; rendered: number; retired: number; skipped: number; error?: string };
+  news?: { provider: string; hits: number; stored: number; offTopic: number; skipped: number; unavailable?: string; error?: string };
 }
 
 /** Topics searched in a company's evidence, one query per signal family. */
@@ -106,6 +116,13 @@ export class SignalEngine {
             },
           };
     const detected = detection.signals;
+    // For the trace: what the crawl and news search did, and where the
+    // excerpts the model saw came from.
+    detection.evidence.collection = gathered.collection;
+    detection.evidence.excerptsFrom = {
+      website: gathered.excerpts.filter((e) => !e.publisher).length,
+      news: gathered.excerpts.filter((e) => e.publisher).length,
+    };
 
     // Persist, de-duplicating by headline. An evidenced signal upgrades an
     // earlier unverified one with the same headline.
@@ -163,26 +180,35 @@ export class SignalEngine {
    * most likely to contain signals: the best chunks for each signal topic,
    * most relevant first, most recent breaking ties.
    */
-  static async gatherEvidence(companyId: string): Promise<{ excerpts: EvidenceExcerpt[]; reason?: string }> {
+  static async gatherEvidence(companyId: string): Promise<{ excerpts: EvidenceExcerpt[]; reason?: string; collection?: EvidenceCollection }> {
     const newest = await prisma.evidenceDocument.findFirst({ where: { companyId, retiredAt: null }, orderBy: { fetchedAt: 'desc' } });
     const stale = !newest || Date.now() - newest.fetchedAt.getTime() > EVIDENCE_MAX_AGE_DAYS * 86400000;
     let collectError: string | undefined;
+    let collection: EvidenceCollection | undefined;
     if (stale) {
+      collection = {};
       try {
         const result = await EvidenceService.collectCompanyWebsite(companyId);
+        collection.website = {
+          fetched: result.fetched, stored: result.stored, unchanged: result.unchanged, notModified: result.notModified,
+          rendered: result.rendered.helped, retired: result.retired, skipped: result.skipped.length,
+        };
         if (result.stored + result.unchanged === 0) {
           collectError = `no usable pages at ${result.startUrl}` +
             (result.skipped[0] ? ` (${result.skipped[0].reason})` : '');
         }
       } catch (err: any) {
         collectError = err?.message || String(err);
+        collection.website = { fetched: 0, stored: 0, unchanged: 0, notModified: 0, rendered: 0, retired: 0, skipped: 0, error: collectError };
       }
       // News beyond the company's own site. Optional: when the provider is
       // off or unavailable, signals come from the company's pages alone.
       try {
-        await EvidenceService.collectCompanyNews(companyId);
+        const news = await EvidenceService.collectCompanyNews(companyId);
+        collection.news = { provider: news.provider, hits: news.hits, stored: news.stored, offTopic: news.offTopic, skipped: news.skipped.length, unavailable: news.unavailable };
       } catch (err: any) {
         logger.warn(`News search failed for ${companyId}: ${err?.message || err}`);
+        collection.news = { provider: 'unknown', hits: 0, stored: 0, offTopic: 0, skipped: 0, error: String(err?.message || err).slice(0, 200) };
       }
     }
 
@@ -198,13 +224,15 @@ export class SignalEngine {
       .slice(0, MAX_EXCERPTS);
 
     if (picked.length === 0) {
-      return { excerpts: [], reason: collectError ?? 'stored pages contain nothing matching signal topics' };
+      return { excerpts: [], reason: collectError ?? 'stored pages contain nothing matching signal topics', collection };
     }
     return {
+      collection,
       excerpts: picked.map((hit, i) => ({
         ref: `E${i + 1}`,
         chunkId: hit.chunkId,
         url: hit.url,
+        publisher: hit.publisher,
         title: hit.title,
         publishedAt: hit.publishedAt,
         text: hit.text,
@@ -240,7 +268,7 @@ export class SignalEngine {
           type: sig.type,
           headline: sig.headline,
           detail: sig.detail,
-          source: `${sig.excerpt.title?.replace(/\s+/g, ' ').slice(0, 80) || new URL(sig.excerpt.url).hostname} (company website)`,
+          source: `${sig.excerpt.title?.replace(/\s+/g, ' ').slice(0, 80) || new URL(sig.excerpt.url).hostname} (${sig.excerpt.publisher ? sig.excerpt.publisher : 'company website'})`,
           sourceUrl: sig.excerpt.url,
           confidence: sig.confidence,
           verification: SignalVerification.EVIDENCED,

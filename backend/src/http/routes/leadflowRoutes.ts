@@ -153,6 +153,7 @@ router.get('/leads', async (req: Request, res: Response) => {
             fundingStage: true,
             technologies: true,
             signals: { take: 3, orderBy: { detectedAt: 'desc' } },
+            _count: { select: { signals: true } },
           },
         },
         scores: { take: 1, orderBy: { scoredAt: 'desc' } },

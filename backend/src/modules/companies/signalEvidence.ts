@@ -16,6 +16,8 @@ export interface EvidenceExcerpt {
   url: string;
   title: string | null;
   publishedAt: Date | null;
+  /** The news outlet, for third-party articles; absent for the company's own pages. */
+  publisher?: string | null;
   text: string;
 }
 

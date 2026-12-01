@@ -1,6 +1,8 @@
 # LeadFlow AI — Agentic Architecture
 
-**Version:** 2.2 · **Updated:** 30 November 2026 · **Applies to:** `main`, including the November 2026 audit fixes (scoring formula `v2.0.0`), the extended qualification suite, and the leased multi-worker queue
+**Version:** 2.3 · **Updated:** 2 December 2026 · **Applies to:** `main`, including the November 2026 audit fixes (scoring formula `v2.0.0`), the extended qualification suite, and the leased multi-worker queue
+
+> **Scope.** Sections 1–13 describe the code on `main`. Later work (an evidence store, quote-checked signals, a claim verifier, a hardened runtime and a research worker) is on the `phase-2-research` branch, built and tested but not merged; [13](#13-open-questions-and-next-steps) says which next steps it covers, and [14.0](#140-adopted-design-code-supervised-orchestratorworker) records the design it follows. An interview-oriented summary is in [docs/PROJECT-GUIDE.md](docs/PROJECT-GUIDE.md).
 
 This document describes how LeadFlow is built today. Where the code and an earlier design differ, this document follows the code. Limits are stated next to the feature they affect, and collected again in [section 11](#11-boundaries-and-known-limits). [Section 12](#12-lessons-and-audit-history) records what went wrong and what changed; [section 13](#13-open-questions-and-next-steps) sets out what comes next and how it would be measured; [section 14](#14-target-architecture-proposed) is the proposed target architecture, an autonomous multi-step agent with earned autonomy (not yet built).
 
@@ -421,6 +423,10 @@ Each item names the gap, the change, and how success would be measured. They are
 | 5 | Small evaluation sets reported as single numbers | Confidence intervals on every rate; a "would this metric fail if the model were absent?" check for each new metric | Every reported number carries its interval and sample size |
 | 6 | Outage detection depends on someone reading the report | Alert on fallback rate above a threshold; a startup check that makes one real model call | Time from model failure to alert |
 
+### Status on the research branch
+
+These next steps are being built on `phase-2-research` (not merged): **2** is done (original and final text, edit distance, review time and rejection reason codes, reported per prompt and model version); **6** is done (a startup model check and a fallback-rate alert, plus deferral of queued runs during outages); **1** is mostly done (a crawler and news search filling an evidence store, signals that must quote a stored page verbatim, cited draft sentences and a claim verifier that agreed with labels 96.5% of the time on 200 pairs and passed none of 118 bad claims as supported). Items 3–5 are not started.
+
 ### The central research question
 
 > **Does showing per-claim provenance help reviewers catch false AI claims, and at what cost in review time?**
@@ -437,7 +443,39 @@ The expected tension is that provenance improves detection but slows review, and
 
 ## 14. Target architecture (proposed)
 
-> **Status: design proposal, not built.** Sections 1–11 describe the running system: a fixed six-stage pipeline in which the model never chooses an action and a person approves every send. This section describes how LeadFlow becomes an **autonomous, goal-driven, multi-step agent**: one that plans a campaign, carries it out over days, reacts to what happens, and learns from the results. It also sets out the controls that make that autonomy safe to grant. Every component answers a gap recorded in [section 11](#11-boundaries-and-known-limits) or [section 13](#13-open-questions-and-next-steps).
+> **Status: proposal (14.1–14.14) refined into the adopted design in [14.0](#140-adopted-design-code-supervised-orchestratorworker); being built in phases on the research branch ([14.15](#1415-migration-path-from-today)).** Sections 1–11 describe the running system: a fixed six-stage pipeline in which the model never chooses an action and a person approves every send. This section describes how LeadFlow becomes an **autonomous, goal-driven, multi-step agent**: one that plans a campaign, carries it out over days, reacts to what happens, and learns from the results. It also sets out the controls that make that autonomy safe to grant. Every component answers a gap recorded in [section 11](#11-boundaries-and-known-limits) or [section 13](#13-open-questions-and-next-steps).
+
+### 14.0 Adopted design: code-supervised orchestrator–worker
+
+**Decision.** LeadFlow uses a **code-supervised orchestrator–worker architecture**. The deterministic durable runtime is the supervisor; five narrow model workers do the text work; agents share state only through provenance-tracked Postgres tables that act as a blackboard. Campaigns run **plan-then-execute**, so web pages and replies can never change which actions run. Only the runtime can take an irreversible action, and only after a deterministic policy decision. This extends the existing rule (code decides; the model writes and cites) from one lead to a whole campaign.
+
+**Principles.**
+
+1. **The runtime is the supervisor.** Control flow lives in code and is replayable; no model chooses the next actor.
+2. **Models are bounded functions.** Each worker takes a typed input snapshot and returns typed output with citations and usage, under a step cap, a token cap and a schema.
+3. **Postgres is the blackboard.** Workers read inputs code assembles from tables and write outputs back; writes go through the runtime.
+4. **Untrusted text never steers.** Page and reply text reach only quarantined extraction calls; the Planner sees goals, configuration and aggregate numbers.
+5. **Irreversible actions are runtime-only.** `email.send` needs a policy decision, an autonomy grant or human approval, and an idempotency key.
+6. **Autonomy is earned per action class**, promoted on confidence-bounded evidence and shadow-mode agreement, and demoted automatically.
+7. **It cannot quietly pretend to work.** `generatedBy`, `fallbackReason`, outage deferral and fallback-rate alerts stay mandatory at every step.
+
+**Why this topology.** Published studies of multi-agent systems found errors amplify least under centralized coordination (4.4×, against 7.8× decentralized and 17.2× for independent agents, in Google's study of 180 configurations); multi-agent setups made sequential planning worse; and multi-agent works best when writes stay single-threaded and reviewers have a clean context. LeadFlow's pipeline is sequential and tool-heavy and its one side effect is irreversible, so central code control is the safe choice. These studies use coding, maths and planning benchmarks, and several figures are vendor-reported; they apply here by analogy.
+
+**Five model workers; the other roles become code.**
+
+| Worker | Pattern | Sees | Budget | Output |
+| :--- | :--- | :--- | :--- | :--- |
+| Campaign Planner | Plan-then-execute | Goal, ICP configuration, aggregate metrics, approved playbook; never page or reply text | 1 plan or revision per trigger, ≤ 1 an hour | Versioned plan of steps from the fixed vocabulary, with a rationale per step |
+| Research worker | Bounded ReAct with parallel read-only calls and quarantined reading | Lead record, the runtime's fact checklist, evidence ids | ≤ 8 steps; token cap scaled by lead score | Facts with evidence ids and verbatim quotes, and explicit gaps |
+| Writer | Evaluator–optimizer (generator) | Numbered facts, preference examples, approved angle | ≤ 2 revisions | Sentences with roles and fact ids, ≤ 120 words (the research branch's `outreach-v3`) |
+| Verifier | Evaluator–optimizer (judge), clean context | Claims and cited fact text only, today's date | Single pass, temperature 0 | Per-claim verdict and reason; code may only lower it (the research branch's `verifier-v1`) |
+| Reply extractor | Routing / action selector | One reply, after deterministic opt-out rules | Single pass | Intent, confidence, evidence span, structured fields; it can only add caution |
+
+Prospect discovery filters, the sequencer, the scheduler, memory consolidation, the reply keyword classifier, a Thompson-sampling bandit over pre-approved arms, and the post-campaign review job are deterministic code.
+
+**What changes from the proposal in 14.1–14.14.** Thirteen of its sixteen elements stay, most tightened. *Changed:* ten agents become five model workers and code services; re-planning happens only on code triggers using aggregate numbers, and reflection only proposes playbook changes for approval. *Deferred:* the temporal knowledge graph, replaced for now by bi-temporal `facts` columns in Postgres. *Tightened:* the Planner sees only trusted inputs; tools carry capability tokens with argument constraints and disallowed tools are hidden; the policy engine starts as TypeScript rules with a decision log and encodes email compliance; promotion gates use 95% confidence lower bounds and shadow agreement; durable execution extends the existing queue with a step journal (a DBOS spike is the alternative; Temporal only if needed); the campaign goal sets volume and budget, never targeting or claims. *Added before any autonomy:* compliance and deliverability rules, cost metering, authentication and multi-tenancy, version pinning of in-flight plans, and OpenTelemetry GenAI tracing. *Not added:* A2A, debate agents, role crews and group chat.
+
+**Shared state (new tables, one writer each).** `campaign_goals`, `campaign_plans`, `plan_steps` (Planner, via the validator); `step_journal` (runtime; built on the research branch); `events` (webhooks, UI, metric jobs; they wake waiting steps); `facts` (runtime, after the quote check; bi-temporal); `claims` (Writer → Verifier → code); `policy_decisions` (policy engine); `autonomy_grants` (autonomy manager, with human acceptance); `tool_calls` and `cost_ledger` (tool gateway; `model_calls` is the model half, built on the research branch); `bandit_arms` (bandit allocator).
 
 ### 14.1 The goal in one sentence
 
@@ -946,23 +984,17 @@ An agent that acts over weeks cannot be evaluated only on single outputs. It nee
 
 ### 14.15 Migration path from today
 
-Each phase is useful on its own and keeps every current guarantee. Autonomy above A1 appears only after the controls and the evaluation that justify it exist.
+The adopted plan: **harden the runtime first; autonomy comes last, behind measured gates.** Each phase starts only when the previous phase's gate passes. Status is as of 2 December 2026; everything after `main` is on the `phase-2-research` branch.
 
-| Phase | Adds | Builds on | Success measure |
+| Phase | Status | Builds | Exit gate |
 | :-- | :--- | :--- | :--- |
-| 1 | Edit capture, rejection reasons, review-time metrics | Review screen, memory log | Edit rate and review time per prompt version |
-| 2 | Evidence store, fetch, hybrid retrieval | Unused `evidence_sources` table, Playwright helpers | Share of signals with a stored source |
-| 3 | Verifier and per-claim sources in the review UI | Phase 2 | Verifier agreement with human labels |
-| 4 | Research tool-use loop with budgets | Phases 2–3 | Fact recall and cost per lead |
-| 5 | Tool gateway, policy engine, global suppression list, kill switch | Existing dispatch claim and SMTP guard | Red-team suite: zero violations |
-| 6 | Step checkpoints, timers and event wake-ups on the existing queue | Leased `SKIP LOCKED` queue (section 7) | A retried pipeline resumes at the failed step |
-| 7 | Inbound reply ingestion, reply agent, sequencer (all at A1) | Phase 6; existing reply classifier | Reply-intent precision and recall; opt-out latency |
-| 8 | Simulation sandbox and trajectory evals in CI | Phases 4–7 | Simulator goal rate; zero red-team failures |
-| 9 | Planner and critic in **shadow mode**: plans proposed, people run them | Phases 6–8 | Plan validity rate; agreement with human campaign decisions |
-| 10 | Autonomous plan execution with every external action at A1 | Phase 9 | Meetings per reviewer hour, compared with today |
-| 11 | Autonomy manager; A2 for follow-ups, then first touches | Phase 10 data | Gates met with no rise in opt-out or complaint rate |
-| 12 | A3 inside the envelope for proven campaigns; strategy memory and bandit | Phase 11 | Cost per meeting falls; safety metrics flat |
-| 13 | Temporal knowledge graph for relationship queries | Phase 2 extraction | Questions answered that retrieval alone cannot |
-| 14 | Reviewer study | Phases 1–3 | Detection rate, review time, calibration |
+| Foundation | **On `main`** | Six-stage pipeline, rules and scoring, leased queue, review and send state machine, provenance, qualification suites | — |
+| Trust layer (G1–G3) | **Built on the research branch** | Review data; crawler and news evidence store; quote-checked signals; cited drafts; claim verifier; outage deferral | Verifier ≥ 90% agreement, ≤ 2% false "supported": met (96.5%, 0 of 118) |
+| 0 · Harden the runtime (G5, G7) | **Built on the research branch; gate met so far** | Step journal and resume at the failed step; cost ledger and per-run budget; OpenTelemetry GenAI tracing; version stamps | 0 restarts from stage 1 in 7 days; 100% of calls costed and traced |
+| 1 · Research and retrieval (G4, G2) | **In progress on the research branch** | Hybrid retrieval (keywords + embeddings, rank fusion); bounded research worker with quarantined reading | Evidenced signals from 77% (recent) to 80%; verifier false-"supported" ≤ 1% |
+| 2 · Policy and suppression (G6) | Planned | Policy engine with email compliance rules, global suppression list, one-click unsubscribe | Every send has a policy decision; unsubscribes honoured within 48 h |
+| 3 · Campaign runtime (A0, A1) | Planned | Plan DAG and validator; timers and event wake-ups; trusted-input Planner; reply routing; kill switches | 0 duplicate sends in crash drills; 0 tool-flow changes in red-team |
+| 4 · Evaluation (G8) | Planned | Provenance reviewer study; trajectory evals; replay as a regression harness | Pre-registered effect reported |
+| 5 · Earned autonomy A2 | Planned | Shadow mode, then promotion for low-risk classes; bandit over approved arms | Gates met at a 95% lower bound; demotion tested |
 
 **What does not change, at any phase:** qualification and scoring stay deterministic; opt-outs are handled by rules, immediately and globally; the policy engine and autonomy manager sit outside the model and have the last word; targeting changes are always a human decision; every external action is either approved by a person or allowed by an autonomy grant that was earned on measured evidence and can be revoked automatically; and one switch stops everything. The target design gives the agent far more freedom to act, and makes that freedom something the system has to keep earning.

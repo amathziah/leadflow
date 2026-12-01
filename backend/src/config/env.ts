@@ -52,6 +52,11 @@ const envSchema = z.object({
   EVIDENCE_USER_AGENT: z.string().optional(),
   // When a page has almost no text without JavaScript, run it in a headless
   // browser (scripts and data requests only). Set to false to never do so.
+  // Where news about a company beyond its own site comes from: 'gemini'
+  // (Google Search grounding with the Gemini key), 'gdelt' (free, no key) or
+  // 'none'. Grounded searches are capped per day per process.
+  NEWS_SEARCH_PROVIDER: z.enum(['gemini', 'gdelt', 'none']).default('gemini'),
+  NEWS_SEARCH_DAILY_LIMIT: z.string().transform((v) => Math.max(0, parseInt(v, 10) || 0)).default('100'),
   EVIDENCE_RENDER_JS: z.string().transform((v) => v !== 'false').default('true'),
 
   ALERT_WEBHOOK_URL: z.string().url().optional().or(z.literal('').transform(() => undefined)),

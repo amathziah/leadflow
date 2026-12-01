@@ -7,6 +7,8 @@ import { extractPage, type StructuredData } from './htmlText.js';
 import { acceptCanonical, droppedFromSitemap, dropUninformativeDates, feedLinksIn, parseFeed, parseSitemap, rankCandidates, rankChildSitemaps, recrawlAfterMs, sourceTypeOf, type Candidate } from './discovery.js';
 import { fetchPage, RateLimitedError, robotsForUrl, type FetchedPage } from './fetcher.js';
 import { renderPage, RenderUnavailableError } from './renderer.js';
+import { newsProvider, NewsSearchUnavailableError } from './newsSearch.js';
+import { bareDomain, isAboutCompany } from './newsRelevance.js';
 import { env } from '../../config/env.js';
 
 /**
@@ -31,6 +33,12 @@ const MAX_SITEMAP_ENTRIES = 50000;
 const MAX_RENDERS = 3;
 /** Stored pages that dropped out of the sitemap, re-checked per run. */
 const MAX_RECHECKS = 3;
+/** News search: how far back, how many hits to consider, how many new articles to fetch per run. */
+const NEWS_DAYS = 90;
+const NEWS_HITS = 25;
+const MAX_NEWS_FETCHES = 5;
+/** A company's news is searched at most this often (searches can cost money). */
+const NEWS_REFRESH_DAYS = 3;
 
 /** A page's label, from its URL section, else its JSON-LD type (discovery.ts). */
 export const sourceTypeFor = (url: string, structuredType?: string | null): EvidenceSourceType => sourceTypeOf(url, structuredType);
@@ -68,6 +76,23 @@ export interface CollectResult {
   /** Pages run in a browser because they had too little text without JavaScript. */
   rendered: { tried: number; helped: number; unavailable?: string };
   skipped: Array<{ url: string; reason: string }>;
+}
+
+export interface NewsResult {
+  companyId: string;
+  provider: string;
+  /** Articles the provider proposed, and how many were already known. */
+  hits: number;
+  known: number;
+  fetched: number;
+  stored: number;
+  unchanged: number;
+  /** Fetched but not about this company (a common word, a namesake). */
+  offTopic: number;
+  chunks: number;
+  skipped: Array<{ url: string; reason: string }>;
+  /** Set when the provider could not be asked (off, unreachable, rate-limited). */
+  unavailable?: string;
 }
 
 export class EvidenceService {
@@ -166,7 +191,7 @@ export class EvidenceService {
 
     // Labels depend only on the URL and the stored JSON-LD type; keep earlier
     // pages consistent with the current rules even when not re-fetched.
-    for (const doc of await prisma.evidenceDocument.findMany({ where: { companyId }, select: { id: true, url: true, sourceType: true, structuredType: true } })) {
+    for (const doc of await prisma.evidenceDocument.findMany({ where: { companyId, publisher: null }, select: { id: true, url: true, sourceType: true, structuredType: true } })) {
       const sourceType = sourceTypeFor(doc.url, doc.structuredType);
       if (sourceType !== doc.sourceType) await prisma.evidenceDocument.update({ where: { id: doc.id }, data: { sourceType } });
     }
@@ -404,6 +429,82 @@ export class EvidenceService {
     return found;
   }
 
+  /**
+   * News about the company beyond its own site (crawl step 5). A provider
+   * proposes article URLs; each new one is fetched like any page (robots.txt,
+   * address checks, limits), kept only if it is about this company
+   * (newsRelevance.ts), and stored as NEWS with its publisher. Articles
+   * already stored or already rejected are not fetched again.
+   */
+  static async collectCompanyNews(companyId: string, maxFetches = MAX_NEWS_FETCHES, options: { force?: boolean } = {}): Promise<NewsResult> {
+    const company = await prisma.company.findUnique({ where: { id: companyId } });
+    if (!company) throw new Error(`Company not found: ${companyId}`);
+    const provider = newsProvider();
+    const result: NewsResult = { companyId, provider: provider?.name ?? 'none', hits: 0, known: 0, fetched: 0, stored: 0, unchanged: 0, offTopic: 0, chunks: 0, skipped: [] };
+    if (!provider) return { ...result, unavailable: 'news search is turned off (NEWS_SEARCH_PROVIDER=none)' };
+    if (!options.force && company.newsCheckedAt && Date.now() - company.newsCheckedAt.getTime() < NEWS_REFRESH_DAYS * 86400000) {
+      return { ...result, unavailable: `searched ${company.newsCheckedAt.toISOString().slice(0, 10)}; next search after ${NEWS_REFRESH_DAYS} days` };
+    }
+
+    const domain = bareDomain(company.domain ?? company.website);
+    let hits;
+    try {
+      hits = await provider.search({ companyName: company.name, domain, days: NEWS_DAYS, limit: NEWS_HITS });
+    } catch (err: any) {
+      if (err instanceof NewsSearchUnavailableError) return { ...result, unavailable: err.message };
+      throw err;
+    }
+    result.hits = hits.length;
+    await prisma.company.update({ where: { id: companyId }, data: { newsCheckedAt: new Date() } });
+    const seen = new Set((await prisma.crawlTarget.findMany({ where: { companyId, url: { in: hits.map((h) => h.url) } }, select: { url: true } })).map((t) => t.url));
+    const fresh = hits.filter((h) => !seen.has(h.url) && !(domain && bareDomain(h.url)?.endsWith(domain)));
+    result.known = hits.length - fresh.length;
+
+    const scratch = { rendered: { tried: MAX_RENDERS, helped: 0 } } as CollectResult; // no browser rendering for news
+    for (const hit of fresh.slice(0, maxFetches)) {
+      const record = (status: CrawlStatus, error: string | null, documentUrl: string | null = null) =>
+        prisma.crawlTarget.upsert({
+          where: { companyId_url: { companyId, url: hit.url } },
+          create: { companyId, url: hit.url, discoveredVia: 'news', sourceType: EvidenceSourceType.NEWS, lastmod: hit.seenAt, status, lastError: error, lastFetchedAt: new Date(), documentUrl },
+          update: { status, lastError: error, lastFetchedAt: new Date(), documentUrl },
+        });
+      try {
+        const page = await fetchPage(hit.url);
+        result.fetched++;
+        if (page.status >= 400) throw new Error(`HTTP ${page.status}`);
+        const { extracted } = await this.readPage(page, scratch);
+        if (extracted.text.length < MIN_TEXT_CHARS) {
+          result.skipped.push({ url: hit.url, reason: `only ${extracted.text.length} characters of text (paywall or script-rendered)` });
+          await record(CrawlStatus.SKIPPED, 'too little text');
+          continue;
+        }
+        const verdict = isAboutCompany({ text: extracted.text, title: extracted.title, url: page.finalUrl }, { name: company.name, domain });
+        if (!verdict.relevant) {
+          result.offTopic++;
+          result.skipped.push({ url: hit.url, reason: `not about ${company.name}: ${verdict.reason}` });
+          await record(CrawlStatus.SKIPPED, `off topic: ${verdict.reason}`);
+          continue;
+        }
+        const url = acceptCanonical(page.finalUrl, extracted.canonicalUrl);
+        const outcome = await this.storeDocument(companyId, url, page.status,
+          { ...extracted, publishedAt: extracted.publishedAt ?? hit.seenAt },
+          { publisher: bareDomain(url) ?? hit.publisher });
+        if (outcome.changed) {
+          result.stored++;
+          result.chunks += outcome.chunks;
+        } else result.unchanged++;
+        await record(outcome.changed ? CrawlStatus.STORED : CrawlStatus.UNCHANGED, null, url);
+      } catch (err: any) {
+        const reason = String(err?.message || err).slice(0, 300);
+        result.skipped.push({ url: hit.url, reason });
+        await record(CrawlStatus.FAILED, reason);
+        if (err instanceof RateLimitedError) continue; // that outlet only
+      }
+    }
+    logger.info(`📰 News for ${company.name} via ${provider.name}: ${result.hits} hits, ${result.known} known, ${result.stored} stored, ${result.offTopic} off topic, ${result.skipped.length} skipped.`);
+    return result;
+  }
+
   /** Crawl targets for a company, best first. */
   static async listTargets(companyId: string) {
     return prisma.crawlTarget.findMany({ where: { companyId }, orderBy: [{ priority: 'asc' }, { discoveredAt: 'asc' }] });
@@ -414,9 +515,12 @@ export class EvidenceService {
     companyId: string,
     url: string,
     httpStatus: number,
-    page: { title: string | null; text: string; publishedAt: Date | null; structured?: StructuredData | null }
+    page: { title: string | null; text: string; publishedAt: Date | null; structured?: StructuredData | null },
+    /** Third-party news: the outlet, and the label to keep (not derived from the URL). */
+    news?: { publisher: string }
   ): Promise<{ changed: boolean; chunks: number; documentId: string }> {
     const structuredType = page.structured?.type ?? null;
+    const sourceType = news ? EvidenceSourceType.NEWS : sourceTypeFor(url, structuredType);
     // A page that answers again is no longer gone.
     const current = { retiredAt: null, retiredReason: null, structuredType, modifiedAt: page.structured?.dateModified ?? null };
     const contentHash = crypto.createHash('sha256').update(page.text).digest('hex');
@@ -424,7 +528,7 @@ export class EvidenceService {
     if (existing && existing.contentHash === contentHash) {
       await prisma.evidenceDocument.update({
         where: { id: existing.id },
-        data: { fetchedAt: new Date(), httpStatus, sourceType: sourceTypeFor(url, structuredType), title: page.title, publishedAt: page.publishedAt, ...current },
+        data: { fetchedAt: new Date(), httpStatus, sourceType, publisher: news?.publisher ?? null, title: page.title, publishedAt: page.publishedAt, ...current },
       });
       return { changed: false, chunks: 0, documentId: existing.id };
     }
@@ -432,7 +536,8 @@ export class EvidenceService {
     const chunks = chunkText(page.text);
     const data = {
       title: page.title,
-      sourceType: sourceTypeFor(url, structuredType),
+      sourceType,
+      publisher: news?.publisher ?? null,
       ...current,
       text: page.text,
       contentHash,
@@ -499,7 +604,7 @@ export class EvidenceService {
   static async listDocuments(companyId: string) {
     return prisma.evidenceDocument.findMany({
       where: { companyId },
-      select: { id: true, url: true, title: true, sourceType: true, structuredType: true, publishedAt: true, modifiedAt: true, fetchedAt: true, httpStatus: true, retiredAt: true, retiredReason: true, _count: { select: { chunks: true } } },
+      select: { id: true, url: true, title: true, sourceType: true, structuredType: true, publisher: true, publishedAt: true, modifiedAt: true, fetchedAt: true, httpStatus: true, retiredAt: true, retiredReason: true, _count: { select: { chunks: true } } },
       orderBy: { fetchedAt: 'desc' },
     });
   }

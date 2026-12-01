@@ -261,7 +261,7 @@ export class AnalyticsService {
           prisma.evidenceDocument.findMany({
             where: { companyId },
             select: {
-              id: true, url: true, title: true, sourceType: true, structuredType: true, publishedAt: true,
+              id: true, url: true, title: true, sourceType: true, structuredType: true, publisher: true, publishedAt: true,
               fetchedAt: true, retiredAt: true, retiredReason: true, _count: { select: { chunks: true } },
             },
             orderBy: { fetchedAt: 'desc' },

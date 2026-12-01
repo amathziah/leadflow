@@ -382,6 +382,15 @@ router.post('/companies/:id/evidence/collect', async (req: Request, res: Respons
   }
 });
 
+router.post('/companies/:id/evidence/news', async (req: Request, res: Response) => {
+  try {
+    const maxFetches = Math.min(10, Math.max(1, Number(req.body?.maxFetches) || 5));
+    res.json({ success: true, data: await EvidenceService.collectCompanyNews(req.params.id, maxFetches, { force: true }) });
+  } catch (error: any) {
+    res.status(400).json({ success: false, error: error.message });
+  }
+});
+
 router.get('/companies/:id/evidence', async (req: Request, res: Response) => {
   try {
     res.json({ success: true, data: await EvidenceService.listDocuments(req.params.id) });

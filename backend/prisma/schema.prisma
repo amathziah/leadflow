@@ -233,6 +233,7 @@ model Company {
   researchDossiers ResearchDossier[]
   evidenceDocuments EvidenceDocument[]
   crawlTargets    CrawlTarget[]
+  newsCheckedAt DateTime? // last news search beyond the company's own site
   leadScores      LeadScore[]
   memoryItems     LeadMemoryItem[]
 
@@ -697,6 +698,7 @@ model EvidenceDocument {
   publishedAt DateTime?          // from page metadata, when the page states it
   modifiedAt  DateTime?          // JSON-LD dateModified, when the page states it
   structuredType String?         // schema.org type of the page's main JSON-LD item (NewsArticle, JobPosting, ...)
+  publisher   String?            // set for third-party news (the outlet's host); null for the company's own pages
   fetchedAt   DateTime           @default(now())
   httpStatus  Int
   // Set when the page is gone (404/410). Kept, not deleted, so signals that
@@ -718,7 +720,7 @@ model CrawlTarget {
   id            String             @id @default(uuid())
   companyId     String
   url           String
-  discoveredVia String             // 'home' | 'feed' | 'sitemap' | 'link'
+  discoveredVia String             // 'home' | 'feed' | 'sitemap' | 'link' | 'news' (a third-party article from news search)
   sourceType    EvidenceSourceType @default(COMPANY_WEBSITE)
   lastmod       DateTime?          // when the sitemap or feed says the page changed
   priority      Int                @default(1000) // rank in the latest discovery, 0 = best

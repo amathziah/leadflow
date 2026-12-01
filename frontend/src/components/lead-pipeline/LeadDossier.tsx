@@ -205,7 +205,7 @@ export default function LeadDossier({ data, processing, pipelineBusy, onRunPipel
         <SectionHeading
           icon={FileText}
           title="Website evidence"
-          description="Pages stored from the company's own site. Signals must quote one of these word for word."
+          description="Pages stored from the company's site and from news coverage. Signals must quote one of these word for word."
           meta={documents.length ? `${livePages} ${livePages === 1 ? 'page' : 'pages'}${documents.length > livePages ? ` · ${documents.length - livePages} gone` : ''}` : crawlNote ? 'No usable pages' : 'Not crawled'}
         />
         {crawl && (crawl.lastCrawledAt || Object.keys(crawl.targetsByStatus).length > 0) && (
@@ -226,10 +226,10 @@ export default function LeadDossier({ data, processing, pipelineBusy, onRunPipel
               <article className={`li-signal li-evidence-page${doc.retiredAt ? ' is-retired' : ''}`} key={doc.id}>
                 <div className="li-signal-top">
                   <strong>{doc.title || pagePath(doc.url)}</strong>
-                  <span>{doc.retiredAt ? `Gone · ${doc.retiredReason ?? 'removed'}` : SOURCE_LABELS[doc.sourceType]}</span>
+                  <span>{doc.retiredAt ? `Gone · ${doc.retiredReason ?? 'removed'}` : doc.publisher ? `News · ${doc.publisher}` : SOURCE_LABELS[doc.sourceType]}</span>
                 </div>
                 <div className="li-signal-meta">
-                  <span>{pagePath(doc.url)}</span>
+                  <span>{doc.publisher ? doc.publisher : pagePath(doc.url)}</span>
                   {doc.structuredType && <span title="The page's own schema.org description">{doc.structuredType}</span>}
                   {doc.publishedAt && <span>published {dateText(doc.publishedAt)}</span>}
                   <span>fetched {dateText(doc.fetchedAt)}</span>

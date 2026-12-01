@@ -213,6 +213,7 @@ The API is mounted under `/api`. `backend/src/http/routes/index.ts` mounts the L
 | `POST` | `/api/outreach/:id/reject` | Reject draft with a `reasonCode` (fixed set) and optional `note` |
 | `POST` | `/api/companies/:id/evidence/collect` | Crawl the company's site: find pages from its feeds, sitemaps and homepage links, then fetch the homepage and the best 7 pages that are due into the evidence store |
 | `GET` | `/api/companies/:id/evidence/targets` | Pages the crawler knows about for the company, best first, with how each was found, its last outcome and next crawl time |
+| `POST` | `/api/companies/:id/evidence/news` | Search for news about the company beyond its own site now, and store the articles that are about it |
 | `GET` | `/api/companies/:id/evidence` | Stored evidence pages with source type, publish date and chunk count |
 | `GET` | `/api/companies/:id/evidence/search?q=` | Full-text search over the company's evidence chunks, best match first |
 | `GET` | `/api/analytics/evidence` | Share of signals that quote a stored page (target 80%), overall and for the last 30 days |
@@ -279,6 +280,8 @@ Backend configuration is parsed in `backend/src/config/env.ts`; the documented t
 | `WORKER_CONCURRENCY` | Jobs each API instance runs at once (default `1`) |
 | `EVIDENCE_USER_AGENT` | User agent sent when fetching evidence pages (default `LeadFlowEvidenceBot/1.0`); add a contact URL or email |
 | `EVIDENCE_RENDER_JS` | Render pages that show almost no text without JavaScript in a headless browser (default `true`; set `false` to turn off) |
+| `NEWS_SEARCH_PROVIDER` | Where news about a company beyond its own site comes from: `gemini` (Google Search grounding with your Gemini key, default), `gdelt` (free, no key) or `none` |
+| `NEWS_SEARCH_DAILY_LIMIT` | Grounded news searches allowed per day per process (default `100`); stays below the plan's grounding allowance |
 | `ALERT_WEBHOOK_URL` | Optional; model-health alerts are POSTed here as `{"text": ...}` (Slack-compatible). Alerts are always logged |
 | `QUEUE_LEASE_MS` | Lease on a running job (default `60000`); a crashed instance's jobs return to the queue within this time |
 

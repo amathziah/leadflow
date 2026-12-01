@@ -240,6 +240,8 @@ export interface EvidenceDocumentItem {
   sourceType: 'COMPANY_WEBSITE' | 'NEWS' | 'PRESS_RELEASE' | 'JOB_POSTING' | 'OTHER';
   /** schema.org type of the page's main JSON-LD item, when it has one. */
   structuredType: string | null;
+  /** Set for third-party news: the outlet's host. Null for the company's own pages. */
+  publisher: string | null;
   publishedAt: string | null;
   fetchedAt: string;
   /** Set when the page is gone (404/410): kept for existing citations, out of search. */

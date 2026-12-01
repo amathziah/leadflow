@@ -177,6 +177,13 @@ export class SignalEngine {
       } catch (err: any) {
         collectError = err?.message || String(err);
       }
+      // News beyond the company's own site. Optional: when the provider is
+      // off or unavailable, signals come from the company's pages alone.
+      try {
+        await EvidenceService.collectCompanyNews(companyId);
+      } catch (err: any) {
+        logger.warn(`News search failed for ${companyId}: ${err?.message || err}`);
+      }
     }
 
     const best = new Map<string, Awaited<ReturnType<typeof EvidenceService.search>>[number]>();

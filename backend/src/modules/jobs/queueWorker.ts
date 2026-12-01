@@ -93,6 +93,7 @@ export class QueueWorker {
   private timer: NodeJS.Timeout | null = null;
   private running = false;
   private ticking = false;
+  private currentTick: Promise<void> = Promise.resolve();
   private lastReclaimAt = 0;
   /** Running jobs, each with the timer that renews its lease. */
   private readonly inFlight = new Map<string, NodeJS.Timeout>();
@@ -130,8 +131,10 @@ export class QueueWorker {
   poke() {
     if (!this.running || this.ticking) return;
     this.ticking = true;
-    this.tick()
-      .catch((err) => logger.error(`Queue worker ${this.id} poll failed: ${err?.message || err}`))
+    this.currentTick = this.tick()
+      .catch((err) => {
+        logger.error(`Queue worker ${this.id} poll failed: ${err?.message || err}`);
+      })
       .finally(() => {
         this.ticking = false;
       });
@@ -147,6 +150,9 @@ export class QueueWorker {
     this.running = false;
     if (this.timer) clearInterval(this.timer);
     this.timer = null;
+    // A claim already sent may still return a job; wait for it, so a stopped
+    // worker never starts one (tick releases it instead).
+    await this.currentTick;
 
     const ids = [...this.inFlight.keys()];
     for (const heartbeat of this.inFlight.values()) clearInterval(heartbeat);
@@ -184,6 +190,14 @@ export class QueueWorker {
     while (this.running && this.inFlight.size < this.concurrency) {
       const job = await this.claim();
       if (!job) return;
+      if (!this.running) {
+        // Stopped while the claim was in flight: hand the job straight back.
+        await prisma.jobQueueItem.updateMany({
+          where: { id: job.id, lockedBy: this.id, status: JobStatus.ACTIVE },
+          data: { status: JobStatus.WAITING, attempts: { decrement: 1 }, lockedBy: null, lockedUntil: null, scheduledAt: new Date() },
+        });
+        return;
+      }
       this.run(job);
     }
   }

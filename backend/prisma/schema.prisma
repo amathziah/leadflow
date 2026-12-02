@@ -64,6 +64,7 @@ enum OutreachState {
   SENT
   REJECTED
   FAILED
+  SUPERSEDED // retired by the system: a newer draft replaced it, or the lead was disqualified
 }
 
 enum OutreachChannel {

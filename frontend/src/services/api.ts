@@ -95,7 +95,7 @@ export interface OutreachMessageItem {
   channel: 'EMAIL' | 'LINKEDIN';
   subject: string | null;
   body: string;
-  state: 'DRAFT' | 'REVIEW' | 'APPROVED' | 'SENT' | 'REJECTED';
+  state: 'DRAFT' | 'REVIEW' | 'APPROVED' | 'SENT' | 'REJECTED' | 'FAILED' | 'SUPERSEDED';
   usedSignals: any;
   createdAt?: string;
   approvedAt?: string | null;

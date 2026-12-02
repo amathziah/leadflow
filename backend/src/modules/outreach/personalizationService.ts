@@ -3,6 +3,7 @@ import { createLlmClient, MODELS } from '../research/llmClient.js';
 import { prisma } from '../../db/prisma.js';
 import logger from '../../shared/logger.js';
 import { SellerProfileService } from '../seller/sellerProfileService.js';
+import { ReviewService } from './reviewService.js';
 import { OutreachChannel, OutreachState } from '@prisma/client';
 
 export interface GeneratedOutreach {
@@ -154,6 +155,10 @@ ${seller ? `\n${seller.companyName}: ${seller.offer}\n` : ''}
 Would a brief 15-minute conversation next week be worthwhile?`;
       }
     }
+
+    // Only the newest draft stays open: older unsent drafts for this lead are
+    // retired so a reviewer cannot approve and send a stale one.
+    await ReviewService.supersedeOpenDrafts(lead.id, 'Replaced by a newer draft from a later pipeline run.');
 
     // Persist outreach message in DRAFT state — must be reviewed before sending
     const message = await prisma.outreachMessage.create({

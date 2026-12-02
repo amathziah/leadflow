@@ -184,7 +184,7 @@ export default function OutreachReviewPage() {
       <PageHeader
         eyebrow="Governance gate"
         title="Outreach review"
-        description={<>Review drafts before delivery. Every message moves through <strong>Draft → Review → Approved → Sent</strong>.</>}
+        description={<>Review drafts before delivery. Every message moves through <strong>Draft → Approved → Sent</strong>. Each lead has at most one open draft: a newer run or a disqualification retires the older one.</>}
         icon={ShieldAlert}
         actions={<div className="or-header-actions">
           <button

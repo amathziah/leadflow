@@ -6,6 +6,25 @@ import logger from '../../shared/logger.js';
 
 export class ReviewService {
   /**
+   * Retires a lead's open, unsent drafts so that only one can ever be approved
+   * and sent. Called when a newer draft is written (each pipeline run writes
+   * one) and when the lead is disqualified. SUPERSEDED, not REJECTED: no
+   * person rejected these, so they must not count as review rejections.
+   */
+  static async supersedeOpenDrafts(leadId: string, reason: string) {
+    const { count } = await prisma.outreachMessage.updateMany({
+      where: {
+        leadId,
+        sentAt: null,
+        state: { in: [OutreachState.DRAFT, OutreachState.REVIEW, OutreachState.APPROVED] },
+      },
+      data: { state: OutreachState.SUPERSEDED, reviewerNotes: reason },
+    });
+    if (count > 0) logger.info(`🗂️ Superseded ${count} open draft(s) for lead ${leadId}: ${reason}`);
+    return count;
+  }
+
+  /**
    * Submits a DRAFT message for review
    */
   static async submitForReview(messageId: string) {

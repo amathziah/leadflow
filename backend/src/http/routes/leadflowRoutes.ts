@@ -266,7 +266,8 @@ router.post('/leads/:id/pipeline', async (req: Request, res: Response) => {
 router.get('/outreach/pending', async (_req: Request, res: Response) => {
   try {
     const pending = await prisma.outreachMessage.findMany({
-      where: { state: { in: ['DRAFT', 'REVIEW'] } },
+      // Open drafts only, and never for a lead that has since been disqualified.
+      where: { state: { in: ['DRAFT', 'REVIEW'] }, lead: { status: { not: 'DISQUALIFIED' } } },
       include: {
         lead: {
           include: {

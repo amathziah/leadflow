@@ -122,9 +122,6 @@ export default function IcpSettingsPage() {
 
   return (
     <div className="icp-manager-page">
-      <nav className="icp-breadcrumb" aria-label="Breadcrumb">
-        <span>LeadFlow AI</span><span>/</span><span>Qualification</span><span>/</span><strong>ICP</strong>
-      </nav>
       <PageHeader
         eyebrow={<><span className="icp-status-dot" />Qualification Rules</>}
         title="Ideal Customer Profile"

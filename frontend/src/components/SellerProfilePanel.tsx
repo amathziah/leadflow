@@ -1,5 +1,5 @@
 import { useEffect, useState } from 'react';
-import { AlertCircle, CheckCircle2, Package, RefreshCw, Save } from 'lucide-react';
+import { AlertCircle, BadgeCheck, CheckCircle2, FileText, ListChecks, Package, RefreshCw, Save } from 'lucide-react';
 import { api } from '../services/api';
 import Panel from './ui/Panel';
 
@@ -57,15 +57,15 @@ export default function SellerProfilePanel() {
 
   return (
     <Panel className="icp-form-panel">
-      <div className="icp-section-heading">
+      <div className="icp-section-heading icp-offer-heading">
         <div>
-          <h2>Your offer</h2>
+          <h2>Your offer <span className={`icp-offer-state ${configured ? 'is-set' : ''}`}>{configured ? 'Configured' : 'Not configured'}</span></h2>
           <p>
             The profile above decides <strong>who</strong> you contact; this decides <strong>what you are reaching out about</strong>.
             Drafts describe your offer using only this text, so they never invent features, customers or results.
             Changes apply to new drafts: run the pipeline on a lead to refresh its draft.
+            {!configured && ' Until it is saved, drafts ask for a conversation but describe no product.'}
           </p>
-          <p>{configured ? '' : <strong>Not configured yet: drafts ask for a conversation but do not describe any product.</strong>}</p>
         </div>
         <button onClick={handleSave} disabled={saving || loading} className="btn btn-primary icp-save-button" type="button">
           {saving ? <RefreshCw size={15} className="animate-spin" /> : <Save size={15} />}
@@ -81,24 +81,24 @@ export default function SellerProfilePanel() {
       )}
 
       <div className="icp-form-grid">
-        <div className="icp-field">
+        <div className="icp-field full-width">
           <label htmlFor="seller-company"><Package size={14} />Company name</label>
           <input id="seller-company" className="form-input" type="text" placeholder="e.g. Northwind Finance" value={companyName} onChange={(event) => setCompanyName(event.target.value)} />
         </div>
 
         <div className="icp-field full-width">
-          <label htmlFor="seller-offer">What you sell</label>
+          <label htmlFor="seller-offer"><FileText size={14} />What you sell</label>
           <textarea id="seller-offer" className="form-textarea" rows={3} placeholder="One or two sentences describing your product and who it is for." value={offer} onChange={(event) => setOffer(event.target.value)} />
         </div>
 
         <div className="icp-field">
-          <label htmlFor="seller-value">Value propositions</label>
+          <label htmlFor="seller-value"><ListChecks size={14} />Value propositions</label>
           <textarea id="seller-value" className="form-textarea" rows={4} placeholder="One per line" value={valueProps} onChange={(event) => setValueProps(event.target.value)} />
           <span className="icp-field-help">One per line, up to 8.</span>
         </div>
 
         <div className="icp-field">
-          <label htmlFor="seller-proof">Proof points (optional)</label>
+          <label htmlFor="seller-proof"><BadgeCheck size={14} />Proof points (optional)</label>
           <textarea id="seller-proof" className="form-textarea" rows={4} placeholder="Customers or results you can cite, one per line" value={proofPoints} onChange={(event) => setProofPoints(event.target.value)} />
           <span className="icp-field-help">Only real, citable facts. Drafts may quote these.</span>
         </div>

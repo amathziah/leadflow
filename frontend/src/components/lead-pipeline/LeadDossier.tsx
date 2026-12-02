@@ -1,20 +1,33 @@
-import AgentRunTrace from '../AgentRunTrace';
-import type { Lead360Data } from '../../services/api';
 import type { LucideIcon } from 'lucide-react';
 import type { ReactNode } from 'react';
 import {
   ArrowUpRight,
   Building2,
   Cpu,
+  Database,
   Globe2,
   Mail,
   MapPin,
   RefreshCw,
   Send,
   ShieldCheck,
+  Target,
   Users,
+  Wrench,
   Zap,
 } from 'lucide-react';
+import type { Lead360Data } from '../../services/api';
+import { LatestRunSummary, RunHistory } from '../AgentRunTrace';
+import {
+  buildRunViews,
+  dateTime,
+  shortTime,
+  stageOf,
+  stoppedAtQualification,
+  type RunView,
+  type StageDetails,
+  type StageKey,
+} from '../runTrace';
 
 type Props = {
   data: Lead360Data;
@@ -24,33 +37,74 @@ type Props = {
   onOpenOutreachReview?: () => void;
 };
 
-const externalWebsite = (website: string) => {
+/** How a section's content relates to the latest run. */
+type Freshness = 'current' | 'updating' | 'stale' | 'none';
+
+const externalUrl = (value?: string | null) => {
+  if (!value) return null;
   try {
-    const url = new URL(website.includes('://') ? website : `https://${website}`);
+    const url = new URL(value.includes('://') ? value : `https://${value}`);
     return url.protocol === 'http:' || url.protocol === 'https:' ? url.toString() : null;
   } catch {
     return null;
   }
 };
 
-const safeSourceUrl = (value: string) => {
-  try {
-    const url = new URL(value);
-    return url.protocol === 'http:' || url.protocol === 'https:' ? url.toString() : null;
-  } catch {
-    return null;
-  }
+const painPointText = (point: string | { area?: string; description?: string }, index: number) =>
+  typeof point === 'string' ? point : [point.area || `Insight ${index + 1}`, point.description].filter(Boolean).join(' — ');
+
+const checkLabel = (key: string) => key.replace(/([A-Z])/g, ' $1').replace(/^./, (c) => c.toUpperCase());
+
+const fieldValue = (value: unknown): string => {
+  if (value && typeof value === 'object' && !Array.isArray(value) && 'val' in (value as Record<string, unknown>)) return fieldValue((value as { val: unknown }).val);
+  if (Array.isArray(value)) return value.join(', ');
+  if (typeof value === 'number') return value.toLocaleString();
+  return value == null ? '—' : String(value);
 };
 
-const painPointText = (point: string | { area?: string; description?: string }, index: number) => {
-  if (typeof point === 'string') return point;
-  return [point.area || `Insight ${index + 1}`, point.description].filter(Boolean).join(' — ');
+const provenanceText = (details?: StageDetails) => {
+  if (!details?.generatedBy) return null;
+  const who = details.generatedBy === 'llm' ? 'Model generated' : details.generatedBy === 'fallback' ? 'Fallback used' : 'No model call needed';
+  return `${who}${details.model ? ` · ${details.model}` : ''}`;
 };
 
 export default function LeadDossier({ data, processing, pipelineBusy, onRunPipeline, onOpenOutreachReview }: Props) {
   const { lead, score, signals, research, outreach, agentTrace } = data;
-  const website = lead.website ? externalWebsite(lead.website) : null;
+  const runs = buildRunViews(agentTrace.events, agentTrace.runs);
+  const latest = runs[0];
+  const website = externalUrl(lead.website);
   const latestDraft = outreach[0];
+  const disqualified = lead.status === 'DISQUALIFIED';
+
+  /** The newest run that completed this stage, i.e. the run that produced what is shown. */
+  const sourceRun = (key: StageKey): RunView | undefined => runs.find((run) => stageOf(run, key)?.status === 'COMPLETED');
+  const freshness = (key: StageKey): Freshness => {
+    if (!latest) return 'none';
+    if (stageOf(latest, key)?.status === 'COMPLETED') return 'current';
+    if (['WAITING', 'ACTIVE'].includes(latest.job?.status || '') || latest.stages.some((s) => s.status === 'RUNNING')) return 'updating';
+    return 'stale';
+  };
+
+  const qualificationStage = stageOf(sourceRun('ICP qualification'), 'ICP qualification');
+  const checks: StageDetails['checks'] = qualificationStage?.details.checks || agentTrace.qualification?.metadata?.checks;
+  const disqualifyReason = qualificationStage?.details.disqualificationReasons?.[0];
+
+  // One row per field: the newest value recorded.
+  const newestByField = new Map<string, (typeof agentTrace.enrichment)[number]>();
+  for (const item of [...agentTrace.enrichment].sort((a, b) => new Date(b.createdAt).getTime() - new Date(a.createdAt).getTime())) {
+    if (!newestByField.has(item.field)) newestByField.set(item.field, item);
+  }
+  const enrichment = [...newestByField.values()];
+
+  const toolOutputs = research?.toolOutputs && typeof research.toolOutputs === 'object' ? research.toolOutputs : null;
+  const toolNames = toolOutputs ? Object.keys(toolOutputs).filter((key) => key !== '_agentRun') : [];
+  const toolFallbacks = toolNames.flatMap((tool) => {
+    const meta = toolOutputs?.[tool]?._agent;
+    return meta?.generatedBy === 'fallback' ? [{ tool, reason: meta.fallbackReason || 'Tool returned a fallback result.' }] : [];
+  });
+
+  const sectionProps = (key: StageKey) => ({ freshness: freshness(key), source: sourceRun(key), latest, stageKey: key });
+  const runButton = (label: string) => ({ onAction: onRunPipeline, actionLabel: processing ? 'Running…' : label, disabled: pipelineBusy });
 
   return (
     <div className="li-dossier">
@@ -64,10 +118,17 @@ export default function LeadDossier({ data, processing, pipelineBusy, onRunPipel
           </div>
         </div>
         <div className="li-profile-actions">
-          <div className="li-profile-score">
-            <strong>{score.totalScore ?? '—'}</strong><span>/ 100</span>
-            <small>{score.formulaVersion ? `Formula ${score.formulaVersion}` : 'Not scored yet'}</small>
-          </div>
+          {disqualified ? (
+            <div className="li-profile-score is-disqualified" title={disqualifyReason}>
+              <strong>Not a fit</strong>
+              <small>Disqualified by ICP</small>
+            </div>
+          ) : (
+            <div className="li-profile-score">
+              <strong>{score.totalScore ?? '—'}</strong><span>/ 100</span>
+              <small>{score.formulaVersion ? `Formula ${score.formulaVersion}` : 'Not scored yet'}</small>
+            </div>
+          )}
           <button type="button" className="btn btn-primary li-run-primary" onClick={onRunPipeline} disabled={pipelineBusy}>
             {processing ? <><RefreshCw size={15} className="animate-spin" /> Running pipeline</> : <><Cpu size={15} /> Run pipeline</>}
           </button>
@@ -82,19 +143,56 @@ export default function LeadDossier({ data, processing, pipelineBusy, onRunPipel
         </div>
       </section>
 
-      <AgentRunTrace
-        events={agentTrace.events}
-        runs={agentTrace.runs}
-        qualification={agentTrace.qualification}
-        enrichment={agentTrace.enrichment}
-        signals={signals}
-        research={research}
-        score={score}
-        outreach={outreach}
-      />
+      <LatestRunSummary run={latest} />
 
-      <section className="li-dossier-card">
-        <SectionHeading icon={ShieldCheck} title="Score breakdown" description="Understand which factors contributed to the current score." meta={score.explanation?.length ? `${score.explanation.length} factors` : 'Awaiting score'} />
+      <StageSection n={1} icon={Target} title="ICP qualification" description="Four rule-based checks against the active ICP. All must pass." {...sectionProps('ICP qualification')}
+        meta={checks ? (disqualified || stoppedAtQualification(sourceRun('ICP qualification')) ? 'Not a fit' : 'Passed') : 'Not evaluated'}>
+        {checks ? (
+          <ul className="agent-trace-checks">
+            {Object.entries(checks).map(([key, check]) => (
+              <li key={key} className={check.passed ? '' : 'is-failed'}>
+                <span><strong>{checkLabel(key)}</strong><small>{check.reason}</small></span>
+                <span className="agent-trace-check-state">{check.passed ? 'Passed' : 'Failed'}</span>
+              </li>
+            ))}
+          </ul>
+        ) : <EmptyInline icon={Target} title="Not evaluated yet" detail="Run the pipeline to check this lead against the ICP." {...runButton('Run pipeline')} />}
+      </StageSection>
+
+      <StageSection n={2} icon={Database} title="Company data" description="Each field once, with where its value came from." {...sectionProps('Company enrichment')}
+        meta={`${enrichment.length} field${enrichment.length === 1 ? '' : 's'}`}>
+        {enrichment.length ? (
+          <ul className="agent-trace-detail-list">
+            {enrichment.map((item) => (
+              <li key={item.field}>
+                <span><strong>{item.field}: {fieldValue(item.value)}</strong><span>{item.source}</span></span>
+                <span className="agent-trace-check-state">{Math.round(item.confidence * 100)}%</span>
+              </li>
+            ))}
+          </ul>
+        ) : <p className="agent-trace-muted">No company fields have been recorded yet.</p>}
+      </StageSection>
+
+      <StageSection n={3} icon={Zap} title="Buying signals" description="Recent events that give a reason to reach out now." {...sectionProps('Market signal detection')}
+        meta={`${signals.length} signal${signals.length === 1 ? '' : 's'}`}>
+        {signals.length ? (
+          <div className="li-signal-list">
+            {signals.map((signal) => {
+              const href = externalUrl(signal.sourceUrl);
+              return (
+                <article className="li-signal" key={signal.id}>
+                  <div className="li-signal-top"><strong>{signal.headline}</strong><span>{Math.round(signal.confidence * 100)}% confidence</span></div>
+                  {signal.detail && <p>{signal.detail}</p>}
+                  <div className="li-signal-meta"><span>{signal.type.replace(/_/g, ' ')}</span><span>{signal.source}</span><time dateTime={signal.detectedAt}>{new Date(signal.detectedAt).toLocaleDateString()}</time>{href && <a href={href} target="_blank" rel="noreferrer">Open source <ArrowUpRight size={12} /></a>}</div>
+                </article>
+              );
+            })}
+          </div>
+        ) : <p className="agent-trace-muted">{sourceRun('Market signal detection') ? 'The model reported no signals for this company. It is told not to guess.' : 'Signals are detected when the pipeline runs.'}</p>}
+      </StageSection>
+
+      <StageSection n={4} icon={ShieldCheck} title="Lead score" description="Six factors measured against the ICP; every point has a reason." {...sectionProps('Lead scoring')}
+        meta={score.totalScore != null ? `${score.totalScore} / 100${score.formulaVersion ? ` · ${score.formulaVersion}` : ''}` : 'Not scored'}>
         {score.explanation?.length ? (
           <div className="li-factor-list">
             {score.explanation.map((factor, index) => (
@@ -102,95 +200,117 @@ export default function LeadDossier({ data, processing, pipelineBusy, onRunPipel
                 <div className="li-factor-top"><strong>{factor.factor}</strong><span>{factor.points} <small>/ {factor.max}</small></span></div>
                 <p>{factor.reason}</p>
                 <div className="li-factor-track" aria-label={`${factor.factor}: ${factor.points} of ${factor.max}`}>
-                  <span style={{ width: `${factor.max ? Math.max(0, Math.min(100, factor.points / factor.max * 100)) : 0}%` }} />
+                  <span style={{ width: `${factor.max ? Math.max(0, Math.min(100, (factor.points / factor.max) * 100)) : 0}%` }} />
                 </div>
               </article>
             ))}
           </div>
-        ) : <EmptyInline icon={ShieldCheck} title="Scoring details are not available" detail="Run the pipeline to evaluate and explain this lead's score." onAction={onRunPipeline} actionLabel={processing ? 'Running…' : 'Run pipeline'} disabled={pipelineBusy} />}
-      </section>
+        ) : <p className="agent-trace-muted">Scoring runs after qualification passes.</p>}
+      </StageSection>
 
-      <section className="li-dossier-card">
-        <SectionHeading icon={Zap} title="Market signals" description="Events recorded for this company, with source details where available." meta={`${signals.length} ${signals.length === 1 ? 'signal' : 'signals'}`} />
-        {signals.length ? (
-          <div className="li-signal-list">
-            {signals.map((signal) => (
-              <article className="li-signal" key={signal.id}>
-                <div className="li-signal-top"><strong>{signal.headline}</strong><span>{Math.round(signal.confidence * 100)}% confidence</span></div>
-                {signal.detail && <p>{signal.detail}</p>}
-                <div className="li-signal-meta"><span>{signal.type.replace(/_/g, ' ')}</span><span>{signal.source}</span><time dateTime={signal.detectedAt}>{new Date(signal.detectedAt).toLocaleDateString()}</time>{signal.sourceUrl && safeSourceUrl(signal.sourceUrl) && <a href={safeSourceUrl(signal.sourceUrl)!} target="_blank" rel="noreferrer">Open source <ArrowUpRight size={12} /></a>}</div>
-              </article>
-            ))}
-          </div>
-        ) : <EmptyInline icon={Zap} title="No signals recorded" detail="Signals will appear here after the pipeline checks this company." onAction={onRunPipeline} actionLabel={processing ? 'Running…' : 'Run signal research'} disabled={pipelineBusy} />}
-      </section>
-
-      <section className="li-dossier-card">
-        <SectionHeading icon={Globe2} title="Research dossier" description="Company context synthesized from available profile, signal, and history data." meta={research ? `${Math.round(research.confidenceScore * 100)}% confidence` : 'Not researched'} />
+      <StageSection n={5} icon={Globe2} title="Research brief" description="Four tools gather context (one asks the model); a second model call writes the brief." {...sectionProps('Research synthesis')}
+        meta={research ? `${Math.round(research.confidenceScore * 100)}% confidence` : 'Not researched'}>
         {research ? (
           <div className="li-research-content">
             <p className="li-research-summary">{research.summary}</p>
             {research.painPoints?.length > 0 && (
-              <div className="li-pain-points"><h4>Potential operating priorities</h4><ul>{research.painPoints.map((point, index) => <li key={index}>{painPointText(point, index)}</li>)}</ul></div>
+              <div className="li-pain-points"><h4>Potential priorities</h4><ul>{research.painPoints.map((point, index) => <li key={index}>{painPointText(point, index)}</li>)}</ul></div>
             )}
             {research.qualificationReasons?.length > 0 && (
-              <div className="li-pain-points"><h4>Qualification context</h4><ul>{research.qualificationReasons.map((reason, index) => <li key={index}>{reason}</li>)}</ul></div>
+              <div className="li-pain-points"><h4>Why it fits</h4><ul>{research.qualificationReasons.map((reason, index) => <li key={index}>{reason}</li>)}</ul></div>
             )}
-            <p className="li-research-footnote">Treat model-synthesized context as a research lead and verify claims against the linked evidence.</p>
+            {toolNames.length > 0 && (
+              <details className="agent-trace-raw-tools">
+                <summary>Tools used: {toolNames.join(', ')} · inspect what the model was given</summary>
+                <div className="agent-trace-tool-list">{toolNames.map((tool) => <span key={tool}><Wrench size={12} />{tool}</span>)}</div>
+                {toolNames.map((tool) => <div key={tool}><strong>{tool.replace(/_/g, ' ')}</strong><pre>{JSON.stringify(toolOutputs[tool], null, 2)}</pre></div>)}
+              </details>
+            )}
+            {toolFallbacks.map(({ tool, reason }) => <p className="agent-trace-fallback" key={tool}>{tool} fallback: {reason}</p>)}
+            <p className="li-research-footnote">Model-written context: treat it as a lead and check it against the evidence.</p>
           </div>
-        ) : <EmptyInline icon={Globe2} title="Research has not been generated" detail="Run the pipeline to collect context and produce a structured company dossier." onAction={onRunPipeline} actionLabel={processing ? 'Running…' : 'Run research'} disabled={pipelineBusy} />}
-      </section>
+        ) : <p className="agent-trace-muted">The brief is written after scoring.</p>}
+      </StageSection>
 
-      <section className="li-dossier-card">
-        <SectionHeading
-          icon={Send}
-          title="Outreach draft"
-          description="Personalized copy is kept for human review before delivery."
-          meta={latestDraft?.state || 'No draft'}
-          action={onOpenOutreachReview ? <button type="button" className="li-text-action" onClick={onOpenOutreachReview}>Open review queue <ArrowUpRight size={13} /></button> : undefined}
-        />
+      <StageSection n={6} icon={Send} title="Outreach draft" description="Kept for a person to approve, edit or reject before anything is sent." {...sectionProps('Outreach drafting')}
+        meta={latestDraft?.state || 'No draft'}
+        action={onOpenOutreachReview && latestDraft ? <button type="button" className="li-text-action" onClick={onOpenOutreachReview}>Open review queue <ArrowUpRight size={13} /></button> : undefined}>
         {latestDraft ? (
           <div className="li-draft-preview">
             {latestDraft.subject && <h4>{latestDraft.subject}</h4>}
             <p>{latestDraft.body}</p>
-            {latestDraft.generation?.generatedBy && <small>Generated by {latestDraft.generation.generatedBy === 'llm' ? 'model' : 'fallback'}{latestDraft.generation.model ? ` · ${latestDraft.generation.model}` : ''}</small>}
+            {latestDraft.generation?.fallbackReason && <p className="agent-trace-fallback">Draft fallback: {latestDraft.generation.fallbackReason}</p>}
           </div>
-        ) : <EmptyInline icon={Send} title="No outreach draft yet" detail="Run the pipeline to generate a draft grounded in the research and signals." onAction={onRunPipeline} actionLabel={processing ? 'Running…' : 'Generate outreach'} disabled={pipelineBusy} />}
-      </section>
+        ) : <p className="agent-trace-muted">A draft is written at the end of a run that passes qualification.</p>}
+      </StageSection>
+
+      <RunHistory runs={runs} />
     </div>
   );
 }
 
-function SectionHeading({
-  icon: Icon,
-  title,
-  description,
-  meta,
-  action,
+/**
+ * One pipeline stage's result. If the latest run did not reach this stage,
+ * the result is from an earlier run: it is labelled as such and collapsed.
+ */
+function StageSection({
+  n, icon: Icon, title, description, meta, action, freshness, source, latest, stageKey, children,
 }: {
+  n: number;
   icon: LucideIcon;
   title: string;
   description: string;
   meta: string;
   action?: ReactNode;
+  freshness: Freshness;
+  source?: RunView;
+  latest?: RunView;
+  stageKey: StageKey;
+  children: ReactNode;
 }) {
+  const details = stageOf(source, stageKey)?.details;
+  const provenance = provenanceText(details);
+  const stale = freshness === 'stale' && Boolean(source);
+  const neverRan = freshness === 'stale' && !source;
+
   return (
-    <header className="li-section-heading">
-      <span className="li-section-icon"><Icon size={16} /></span>
-      <div className="li-section-copy"><h3>{title}</h3><p>{description}</p></div>
-      {action}
-      <span className="li-section-meta">{meta}</span>
-    </header>
+    <section className={`li-dossier-card stage-section ${stale || neverRan ? 'is-stale' : ''}`}>
+      <header className="li-section-heading">
+        <span className="li-section-icon"><Icon size={16} /></span>
+        <div className="li-section-copy"><h3><span className="stage-n">{n}</span>{title}</h3><p>{description}</p></div>
+        {action}
+        <span className="li-section-meta li-status-pill">{neverRan ? 'Not run' : meta}</span>
+      </header>
+
+      {neverRan ? (
+        <p className="agent-trace-muted">Not reached: {latest && stoppedAtQualification(latest) ? 'the lead was disqualified at stage 1.' : 'the latest run stopped earlier.'}</p>
+      ) : stale ? (
+        <details className="stage-stale">
+          <summary>
+            Out of date: from the run at {shortTime(source?.startedAt)}. The latest run{latest && stoppedAtQualification(latest) ? ' disqualified this lead at stage 1' : ' stopped before this stage'}. Show the earlier result
+          </summary>
+          {children}
+        </details>
+      ) : (
+        <>
+          {freshness === 'updating' && <p className="agent-trace-muted">Updating in the current run…</p>}
+          {children}
+        </>
+      )}
+
+      {!neverRan && (provenance || details?.durationMs !== undefined) && (
+        <footer className="stage-footer">
+          {provenance && <span>{provenance}</span>}
+          {source?.startedAt && <span>Run {dateTime(source.startedAt)}</span>}
+          {details?.durationMs !== undefined && <span>{details.durationMs < 1000 ? `${details.durationMs} ms` : `${(details.durationMs / 1000).toFixed(1)} s`}</span>}
+        </footer>
+      )}
+    </section>
   );
 }
 
 function EmptyInline({
-  icon: Icon,
-  title,
-  detail,
-  onAction,
-  actionLabel,
-  disabled = false,
+  icon: Icon, title, detail, onAction, actionLabel, disabled = false,
 }: {
   icon: LucideIcon;
   title: string;

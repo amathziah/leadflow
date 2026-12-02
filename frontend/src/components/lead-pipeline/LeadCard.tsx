@@ -35,7 +35,9 @@ const statusLabel = (status: string) => {
   }
 };
 
-const scoreLabel = (score: number | null) => score === null ? 'Unscored' : `${score} / 100`;
+// A disqualified lead's stored score is from an earlier run, so it is not shown.
+const scoreLabel = (score: number | null, status: string) =>
+  status === 'DISQUALIFIED' ? 'Not a fit' : score === null ? 'Unscored' : `${score} / 100`;
 
 export default function LeadCard({ lead, selected, processing, disabled, onSelect, onRun }: Props) {
   const signalCount = lead.company?.signals?.length || 0;
@@ -55,7 +57,7 @@ export default function LeadCard({ lead, selected, processing, disabled, onSelec
         <span className="li-card-main">
           <span className="li-card-title-line">
             <strong title={lead.companyName}>{lead.companyName}</strong>
-            <span className={`li-score ${lead.leadScore === null ? 'is-empty' : ''}`}>{scoreLabel(lead.leadScore)}</span>
+            <span className={`li-score ${lead.leadScore === null || lead.status === 'DISQUALIFIED' ? 'is-empty' : ''}`}>{scoreLabel(lead.leadScore, lead.status)}</span>
           </span>
           <span className="li-card-contact">
             {lead.fullName || 'Contact not added'}{lead.role ? <><span aria-hidden="true"> · </span>{lead.role}</> : null}

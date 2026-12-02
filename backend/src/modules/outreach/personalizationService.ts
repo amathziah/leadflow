@@ -2,6 +2,7 @@ import { env } from '../../config/env.js';
 import { createLlmClient, MODELS } from '../research/llmClient.js';
 import { prisma } from '../../db/prisma.js';
 import logger from '../../shared/logger.js';
+import { SellerProfileService } from '../seller/sellerProfileService.js';
 import { OutreachChannel, OutreachState } from '@prisma/client';
 
 export interface GeneratedOutreach {
@@ -56,6 +57,7 @@ export class PersonalizationService {
     }
 
     const company = lead.company;
+    const seller = await SellerProfileService.get();
     const signals = company.signals;
     const dossier = company.researchDossiers[0];
     const contactName = lead.firstName || lead.fullName?.split(' ')[0] || 'there';
@@ -83,8 +85,10 @@ export class PersonalizationService {
         },
       });
 
-      const prompt = `You are an elite enterprise B2B sales copywriter for LeadFlow AI.
+      const prompt = `You are an enterprise B2B sales copywriter${seller ? ` writing on behalf of ${seller.companyName}` : ''}.
 Generate a high-conviction, personalized outreach message for a prospect.
+
+${SellerProfileService.promptBlock(seller)}
 
 PROSPECT:
 Name: ${contactName}
@@ -108,7 +112,8 @@ RULES:
 3. Connect their exact role (${contactRole}) to the operational challenge created by this growth.
 4. Keep length concise: under 120 words.
 5. Provide a clear low-friction call to action (e.g., quick 15-minute briefing).
-6. Return format:
+6. Describe what we offer ONLY with the OUR OFFER section above; never invent product features, customers or numbers.
+7. Return format:
 Subject: <subject line>
 Body: <email body without placeholders>`;
 
@@ -138,14 +143,14 @@ Body: <email body without placeholders>`;
 Noticed ${company.name} ${primarySignal.toLowerCase()}${secondarySignal ? ` and ${secondarySignal.toLowerCase()}` : ''}.
 
 As ${contactRole}, managing the operational complexity that comes with this scale is typically a top priority.
-
-We help teams like yours move faster with less overhead. Would a quick 15-minute call next week make sense?`;
+${seller ? `\n${seller.companyName}: ${seller.offer}\n` : ''}
+Would a quick 15-minute call next week make sense?`;
       } else {
         subject = `${company.name} — quick question`;
         body = `Hi ${contactName},
 
 I came across ${company.name} and wanted to reach out regarding how you're scaling your ${contactRole.toLowerCase().includes('finance') ? 'financial operations' : 'go-to-market'} as the company grows.
-
+${seller ? `\n${seller.companyName}: ${seller.offer}\n` : ''}
 Would a brief 15-minute conversation next week be worthwhile?`;
       }
     }

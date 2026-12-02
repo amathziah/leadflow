@@ -12,6 +12,7 @@ import { ResponseAnalysisService } from '../../modules/replies/responseAnalysisS
 import { LeadMemoryService } from '../../modules/leads/leadMemoryService.js';
 import { AnalyticsService } from '../../modules/analytics/analyticsService.js';
 import { QueueService } from '../../modules/jobs/queueService.js';
+import { SellerProfileService } from '../../modules/seller/sellerProfileService.js';
 import { emailService } from '../../modules/outreach/emailService.js';
 import { hasUsableGeminiKey } from '../../modules/research/llmClient.js';
 import { prisma } from '../../db/prisma.js';
@@ -106,6 +107,24 @@ router.put('/icp/:id', async (req: Request, res: Response) => {
     res.json({ success: true, data: updated });
   } catch (error: any) {
     res.status(400).json({ success: false, error: error.message });
+  }
+});
+
+// Seller profile: what we sell. The only source the outreach writer may use
+// to describe our offer; `null` means not configured yet.
+router.get('/seller-profile', async (_req: Request, res: Response) => {
+  try {
+    res.json({ success: true, data: await SellerProfileService.get() });
+  } catch (error: any) {
+    res.status(500).json({ success: false, error: error.message });
+  }
+});
+
+router.put('/seller-profile', async (req: Request, res: Response) => {
+  try {
+    res.json({ success: true, data: await SellerProfileService.update(req.body) });
+  } catch (error: any) {
+    res.status(error?.statusCode || 500).json({ success: false, error: error.message });
   }
 });
 

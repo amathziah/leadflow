@@ -245,6 +245,14 @@ export interface IcpProfileData {
   isActive: boolean;
 }
 
+export interface SellerProfileData {
+  companyName: string;
+  offer: string;
+  valueProps: string[];
+  proofPoints: string[];
+  senderName?: string;
+}
+
 // ============================================================================
 // API CLIENT
 // ============================================================================
@@ -260,19 +268,33 @@ export const api = {
   },
 
   // ICP
+  // Through `request` so a rejected save throws instead of reporting success.
   async fetchIcp(): Promise<{ active: IcpProfileData; all: IcpProfileData[] }> {
-    const res = await fetch(`${API_BASE}/icp`);
-    const json = await res.json();
+    const json = await request<{ data: { active: IcpProfileData; all: IcpProfileData[] } }>('/icp');
     return json.data;
   },
 
   async updateIcp(id: string, data: Partial<IcpProfileData>) {
-    const res = await fetch(`${API_BASE}/icp/${id}`, {
+    return request(`/icp/${id}`, {
       method: 'PUT',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify(data),
     });
-    return res.json();
+  },
+
+  // Seller profile: what we sell. `null` when not configured yet.
+  async fetchSellerProfile(): Promise<SellerProfileData | null> {
+    const json = await request<{ data: SellerProfileData | null }>('/seller-profile');
+    return json.data;
+  },
+
+  async updateSellerProfile(data: SellerProfileData): Promise<SellerProfileData> {
+    const json = await request<{ data: SellerProfileData }>('/seller-profile', {
+      method: 'PUT',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(data),
+    });
+    return json.data;
   },
 
   // Leads & Pipeline

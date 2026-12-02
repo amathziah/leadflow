@@ -23,11 +23,18 @@ const STATUS_FILTERS = [
   ['ALL', 'All leads'],
   ['CANDIDATE', 'Candidate'],
   ['QUALIFIED', 'Qualified'],
+  ['OUTREACH_PENDING_APPROVAL', 'Pending review'],
   ['OUTREACH_READY', 'Outreach ready'],
   ['OUTREACH_SENT', 'Outreach sent'],
   ['RESPONDED', 'Responded'],
   ['DISQUALIFIED', 'Disqualified'],
 ] as const;
+
+/** Statuses a lead can only reach after passing ICP qualification. */
+const PASSED_QUALIFICATION = new Set([
+  'QUALIFIED', 'RESEARCHING', 'OUTREACH_READY', 'OUTREACH_PENDING_APPROVAL',
+  'OUTREACH_SENT', 'RESPONDED', 'CONVERTED', 'LOST',
+]);
 
 const wait = (ms: number) => new Promise((resolve) => window.setTimeout(resolve, ms));
 
@@ -180,7 +187,9 @@ export default function LeadPipelinePage({
     }
   };
 
-  const qualifiedCount = leads.filter((lead) => lead.status === 'QUALIFIED').length;
+  // Every lead that has passed qualification, wherever it is now: a lead moving
+  // on to review must not stop counting as qualified.
+  const qualifiedCount = leads.filter((lead) => PASSED_QUALIFICATION.has(lead.status)).length;
   const reviewCount = leads.filter((lead) => ['OUTREACH_READY', 'OUTREACH_PENDING_APPROVAL'].includes(lead.status)).length;
   const sentCount = leads.filter((lead) => ['OUTREACH_SENT', 'RESPONDED'].includes(lead.status)).length;
 

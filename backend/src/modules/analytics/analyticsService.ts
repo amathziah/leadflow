@@ -84,17 +84,26 @@ export class AnalyticsService {
       denominator > 0 ? Number(((numerator / denominator) * 100).toFixed(1)) : null;
 
     const qualificationRate = rate(totalLeads - disqualified, totalLeads);
-    const responseRate = rate(responded, contacted);
     const conversionRate = rate(converted, totalLeads);
 
     /** Share of the previous stage lost, computed from the real counts. */
     const dropoff = (previous: number, current: number): number | null =>
       previous > 0 ? Number((((previous - current) / previous) * 100).toFixed(1)) : null;
 
-    const discoveredCount = candidates + qualified + outreachReady + contacted + responded + converted;
-    const qualifiedCount = qualified + outreachReady + contacted + responded + converted;
-    const outreachedCount = contacted + responded + converted;
-    const respondedCount = responded + converted;
+    // A lead keeps counting at every funnel stage it has passed. Earlier counts
+    // dropped leads that were being researched or waiting for review, so a lead
+    // stopped being "qualified" as soon as the pipeline moved it on. LOST is
+    // only set by reply triage, so a lost lead was qualified, contacted and replied.
+    const researching = statusMap['RESEARCHING'] || 0;
+    const pendingApproval = statusMap['OUTREACH_PENDING_APPROVAL'] || 0;
+    const lost = statusMap['LOST'] || 0;
+    void candidates;
+    const discoveredCount = totalLeads;
+    const qualifiedCount =
+      qualified + researching + outreachReady + pendingApproval + contacted + responded + converted + lost;
+    const outreachedCount = contacted + responded + converted + lost;
+    const respondedCount = responded + converted + lost;
+    const responseRate = rate(respondedCount, outreachedCount);
 
     // Outreach state map
     const outreachMap: Record<string, number> = {};

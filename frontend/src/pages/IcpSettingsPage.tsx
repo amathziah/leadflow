@@ -1,7 +1,6 @@
 import { useEffect, useState } from 'react';
 import { api } from '../services/api';
 import type { IcpProfileData } from '../services/api';
-import SellerProfilePanel from '../components/SellerProfilePanel';
 import PageHeader from '../components/ui/PageHeader';
 import Panel from '../components/ui/Panel';
 import {
@@ -213,8 +212,6 @@ export default function IcpSettingsPage() {
           </div>
         </div>
       </Panel>
-
-      <SellerProfilePanel />
 
       <section className="icp-engine-section" aria-labelledby="icp-engine-title">
         <div className="icp-section-heading">

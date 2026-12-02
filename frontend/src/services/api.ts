@@ -245,14 +245,6 @@ export interface IcpProfileData {
   isActive: boolean;
 }
 
-export interface SellerProfileData {
-  companyName: string;
-  offer: string;
-  valueProps: string[];
-  proofPoints: string[];
-  senderName?: string;
-}
-
 // ============================================================================
 // API CLIENT
 // ============================================================================
@@ -282,20 +274,6 @@ export const api = {
     });
   },
 
-  // Seller profile: what we sell. `null` when not configured yet.
-  async fetchSellerProfile(): Promise<SellerProfileData | null> {
-    const json = await request<{ data: SellerProfileData | null }>('/seller-profile');
-    return json.data;
-  },
-
-  async updateSellerProfile(data: SellerProfileData): Promise<SellerProfileData> {
-    const json = await request<{ data: SellerProfileData }>('/seller-profile', {
-      method: 'PUT',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify(data),
-    });
-    return json.data;
-  },
 
   // Leads & Pipeline
   async fetchLeads(params?: { status?: string; search?: string; minScore?: number }): Promise<LeadItem[]> {

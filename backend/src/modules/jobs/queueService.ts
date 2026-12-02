@@ -179,6 +179,42 @@ export class QueueService {
   }
 
   /**
+   * Queues a pipeline run that a person explicitly asked for ("Run pipeline").
+   *
+   * `enqueueJob`'s default key buckets by hour, which is right for imports
+   * (re-importing a file must not re-run every lead) but wrong here: after an
+   * ICP change, clicking "Run pipeline" within the same hour returned the
+   * completed run instead of starting a new one. So an explicit run:
+   *   - returns the lead's run if one is still WAITING or ACTIVE (double-click
+   *     protection), and otherwise
+   *   - creates a new job whose key names the previous run, so concurrent
+   *     clicks still collapse into one job via the unique constraint, while
+   *     the next click after it finishes gets a new key.
+   * A new row (rather than re-arming the old one) keeps each run's trace
+   * separate: stage events are grouped by `jobId:attempt`.
+   */
+  static async enqueuePipelineRun(leadId: string, companyId: string) {
+    const jobType = 'PROCESS_LEAD_PIPELINE' as const;
+    const latest = await prisma.jobQueueItem.findFirst({
+      where: { jobType, payload: { path: ['leadId'], equals: leadId } },
+      orderBy: { createdAt: 'desc' },
+    });
+
+    if (latest && (latest.status === JobStatus.WAITING || latest.status === JobStatus.ACTIVE)) {
+      logger.info(`🛡️ Pipeline for lead ${leadId} is already ${latest.status}; returning job ${latest.id}.`);
+      this.wakeWorker();
+      return latest;
+    }
+
+    const idempotencyKey = crypto
+      .createHash('sha256')
+      .update(`${jobType}:${leadId}:after:${latest?.id ?? 'none'}`)
+      .digest('hex');
+
+    return this.enqueueJob({ jobType, payload: { leadId, companyId }, idempotencyKey });
+  }
+
+  /**
    * Starts this process's queue worker. Safe to run in several API instances
    * at once: see `QueueWorker` for how claims, leases and recovery work.
    */

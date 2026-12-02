@@ -227,10 +227,8 @@ router.post('/leads/:id/pipeline', async (req: Request, res: Response) => {
     const lead = await prisma.lead.findUnique({ where: { id: req.params.id } });
     if (!lead || !lead.companyId) return res.status(404).json({ success: false, error: 'Lead company not found' });
 
-    const job = await QueueService.enqueueJob({
-      jobType: 'PROCESS_LEAD_PIPELINE',
-      payload: { leadId: lead.id, companyId: lead.companyId },
-    });
+    // An explicit run always starts a fresh run unless one is already in flight.
+    const job = await QueueService.enqueuePipelineRun(lead.id, lead.companyId);
 
     res.json({
       success: true,

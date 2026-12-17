@@ -1,6 +1,7 @@
 import { useEffect, useState } from 'react';
 import { api } from '../services/api';
 import type { IcpProfileData } from '../services/api';
+import SellerProfilePanel from '../components/SellerProfilePanel';
 import PageHeader from '../components/ui/PageHeader';
 import Panel from '../components/ui/Panel';
 import {
@@ -121,9 +122,6 @@ export default function IcpSettingsPage() {
 
   return (
     <div className="icp-manager-page">
-      <nav className="icp-breadcrumb" aria-label="Breadcrumb">
-        <span>LeadFlow AI</span><span>/</span><span>Qualification</span><span>/</span><strong>ICP</strong>
-      </nav>
       <PageHeader
         eyebrow={<><span className="icp-status-dot" />Qualification Rules</>}
         title="Ideal Customer Profile"
@@ -212,6 +210,8 @@ export default function IcpSettingsPage() {
           </div>
         </div>
       </Panel>
+
+      <SellerProfilePanel />
 
       <section className="icp-engine-section" aria-labelledby="icp-engine-title">
         <div className="icp-section-heading">

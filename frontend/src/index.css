@@ -2898,3 +2898,64 @@ input, textarea, select, .form-input, .form-textarea, .form-select { font-size: 
 .or-verdict.is-supported strong { color: var(--success); }
 .or-verdict.is-unsupported strong, .or-verdict.is-contradicted strong { color: var(--danger); }
 .or-verdict.is-unchecked strong { color: var(--warning); }
+/* ── Lead dossier: latest run, stage sections, run history ───────────── */
+.lr-summary { display: grid; gap: 12px; padding: 14px 16px; border: 1px solid var(--border); border-radius: var(--radius-md); background: var(--bg-card); }
+.lr-summary.is-empty { display: flex; align-items: center; gap: 10px; color: var(--text-secondary); font-size: 12.5px; }
+.lr-summary-head { display: grid; gap: 4px; min-width: 0; }
+.lr-summary-head strong { color: var(--text-primary); font-size: 14px; font-weight: 600; line-height: 1.4; overflow-wrap: anywhere; }
+.lr-summary.is-rejected .lr-summary-head strong, .lr-summary.is-failed .lr-summary-head strong { color: #E8A0A0; }
+.lr-steps { display: grid; grid-template-columns: repeat(6, minmax(0, 1fr)); gap: 6px; margin: 0; padding: 0; list-style: none; }
+.lr-step { display: grid; gap: 3px; min-width: 0; padding: 8px 9px; border: 1px solid var(--border); border-radius: var(--radius-sm); background: var(--bg-elevated); }
+.lr-step-icon { display: inline-flex; color: var(--text-secondary); }
+.lr-step-label { color: var(--text-primary); font-size: 11.5px; font-weight: 600; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.lr-step small { color: var(--text-secondary); font-size: 10.5px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.lr-step.is-done .lr-step-icon { color: var(--brand); }
+.lr-step.is-rejected, .lr-step.is-failed { border-color: #6b3a3a; }
+.lr-step.is-rejected .lr-step-icon, .lr-step.is-failed .lr-step-icon { color: #E8A0A0; }
+.lr-step.is-skipped, .lr-step.is-pending { opacity: .55; background: transparent; border-style: dashed; }
+@media (max-width: 900px) { .lr-steps { grid-template-columns: repeat(3, minmax(0, 1fr)); } }
+
+.stage-section .li-section-copy h3 { display: flex; align-items: center; gap: 8px; }
+.stage-n { display: inline-grid; width: 18px; height: 18px; place-items: center; border: 1px solid var(--border); border-radius: 999px; color: var(--text-secondary); font-size: 10.5px; font-weight: 600; }
+.stage-section.is-stale { opacity: .8; border-style: dashed; }
+.stage-stale > summary { cursor: pointer; padding: 8px 10px; border: 1px solid var(--border); border-radius: var(--radius-sm); background: var(--bg-elevated); color: var(--text-secondary); font-size: 12px; line-height: 1.5; }
+.stage-stale[open] > summary { margin-bottom: 12px; }
+.stage-footer { display: flex; flex-wrap: wrap; gap: 6px 14px; margin-top: 12px; padding-top: 10px; border-top: 1px solid var(--border); color: var(--text-secondary); font-size: 11px; }
+.agent-trace-checks li.is-failed { border-color: #6b3a3a; }
+.agent-trace-checks li.is-failed .agent-trace-check-state { color: #E8A0A0; font-weight: 600; }
+.li-profile-score.is-disqualified { grid-template-columns: auto; }
+.li-profile-score.is-disqualified strong { color: #E8A0A0; font-size: 17px; }
+
+.lr-history > summary { display: flex; align-items: flex-start; gap: 10px; cursor: pointer; list-style: none; }
+.lr-history > summary::-webkit-details-marker { display: none; }
+.lr-history-list { display: grid; gap: 6px; margin: 13px 0 0; padding: 0; list-style: none; }
+.lr-history-list > li > details { border: 1px solid var(--border); border-radius: var(--radius-sm); background: var(--bg-elevated); }
+.lr-history-list > li > details > summary { display: grid; grid-template-columns: 170px minmax(0, 1fr) auto; gap: 12px; align-items: baseline; padding: 8px 10px; cursor: pointer; list-style: none; font-size: 12px; }
+.lr-history-list > li > details > summary::-webkit-details-marker { display: none; }
+.lr-history-list time, .lr-history-list summary small { color: var(--text-secondary); white-space: nowrap; }
+.lr-history-list summary > span { color: var(--text-primary); overflow-wrap: anywhere; }
+.lr-history-stages { display: grid; gap: 4px; margin: 0; padding: 0 10px 10px; list-style: none; }
+.lr-history-stages li { display: flex; justify-content: space-between; gap: 12px; padding: 5px 8px; border-radius: var(--radius-sm); background: var(--bg-card); font-size: 11.5px; color: var(--text-primary); }
+.lr-history-stages small { color: var(--text-secondary); white-space: nowrap; }
+
+/* ── ICP Studio: offer panel and spacing ─────────────────────────────── */
+.icp-manager-page .icp-form-panel + .icp-form-panel { margin-top: 16px; }
+.icp-offer-heading { align-items: flex-start; }
+.icp-offer-heading h2 { display: flex; align-items: center; gap: 8px; }
+.icp-offer-heading p { max-width: 760px; }
+.icp-offer-state { padding: 2px 8px; border: 1px solid var(--border); border-radius: 999px; background: var(--bg-elevated); color: var(--text-secondary); font-size: 10.5px; font-weight: 500; letter-spacing: 0; }
+.icp-offer-state.is-set { color: var(--brand); border-color: var(--brand-border); }
+.icp-field .form-textarea {
+  min-height: 86px;
+  padding: 9px 11px;
+  border-color: var(--border);
+  border-radius: 8px;
+  box-shadow: none;
+  font-size: 12px;
+  line-height: 1.5;
+}
+.icp-field .form-textarea::placeholder { font-size: 12px; }
+/* The rule cards need room: two per row until the content area is wide. */
+@media (max-width: 1360px) {
+  .icp-condition-list { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+}

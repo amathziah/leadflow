@@ -130,13 +130,19 @@ const KIND_LABEL: Record<FactKind, string> = {
   inference: 'HYPOTHESIS: from research, not a fact; never state as fact',
 };
 
-/** Prompt outreach-v3: the email as cited sentences, returned as JSON. */
+/** Prompt outreach-v4: the email as cited sentences, returned as JSON; our offer only from the seller profile. */
 export const buildDraftPrompt = (args: {
   contactName: string;
   contactRole: string;
   companyName: string;
   facts: DraftFact[];
-}) => `You are an enterprise B2B sales copywriter for LeadFlow AI. Write a short, personalised outreach email to ${args.contactName} (${args.contactRole}) at ${args.companyName}.
+  /** The seller's name, when a seller profile is saved. */
+  sellerName?: string | null;
+  /** The OUR OFFER section (SellerProfileService.promptBlock): the only text the email may use about what we sell. */
+  offerBlock?: string;
+}) => `You are an enterprise B2B sales copywriter${args.sellerName ? ` writing on behalf of ${args.sellerName}` : ''}. Write a short, personalised outreach email to ${args.contactName} (${args.contactRole}) at ${args.companyName}.
+
+${args.offerBlock ?? 'OUR OFFER: not configured.\nDo NOT name or describe any product, service, company capability, customer or result of ours.'}
 
 FACTS you may use (cite them by id):
 ${args.facts.length > 0 ? args.facts.map((f) => `${f.id} [${KIND_LABEL[f.kind]}]${f.date ? ` (${f.date})` : ''}: ${f.text}`).join('\n') : '(none: write a short, honest email without specific claims about the company)'}
@@ -144,7 +150,7 @@ ${args.facts.length > 0 ? args.facts.map((f) => `${f.id} [${KIND_LABEL[f.kind]}]
 RULES:
 1. Every sentence that states something about ${args.companyName} or ${args.contactName} is a "claim" and MUST cite the fact ids it relies on. Do not state anything about them that the cited facts do not say. No invented numbers, customers, peers or events.
 2. Prefer VERIFIED facts. Phrase UNVERIFIED facts cautiously ("I understand…"). Never present a HYPOTHESIS as fact.
-3. Sentences about what LeadFlow AI offers are "offer"; the request for a call is "cta"; "Hi …" is "greeting"; a sign-off is "closing". These cite nothing.
+3. Sentences about what we offer are "offer" and may use ONLY the OUR OFFER section; if it is not configured, write no offer sentence. The request for a call is "cta"; "Hi …" is "greeting"; a sign-off is "closing". These cite nothing.
 4. No generic fluff ("I hope you are well", "your company is growing"). Under 120 words. One clear, low-friction call to action.
 5. No placeholders such as [Name] or {{company}}.
 
@@ -190,7 +196,14 @@ export const assembleDraft = (parsed: any, facts: DraftFact[]): AssembledDraft =
 };
 
 /** Deterministic draft when the model is unavailable; cites the facts it uses. */
-export const fallbackDraft = (args: { contactName: string; contactRole: string; companyName: string; facts: DraftFact[] }): AssembledDraft => {
+export const fallbackDraft = (args: {
+  contactName: string;
+  contactRole: string;
+  companyName: string;
+  facts: DraftFact[];
+  /** The saved offer, quoted verbatim; without one the draft describes no product. */
+  seller?: { companyName: string; offer: string } | null;
+}): AssembledDraft => {
   const signal = args.facts.find((f) => f.kind === 'evidence') ?? args.facts.find((f) => f.kind === 'unverified_signal');
   const role = args.facts.find((f) => f.kind === 'record' && f.text.startsWith("The contact's role"));
   const headline = signal ? signal.text.split('. ')[0] : null;
@@ -207,7 +220,7 @@ export const fallbackDraft = (args: { contactName: string; contactRole: string; 
       : [{ text: `I came across ${args.companyName} and wanted to reach out.`, kind: 'greeting', factIds: [] }],
     [
       { text: `As ${args.contactRole}, keeping operations simple as things change is usually a priority.`, kind: 'claim', factIds: role ? [role.id] : [] },
-      { text: 'We help teams like yours move faster with less overhead.', kind: 'offer', factIds: [] },
+      ...(args.seller ? [{ text: `${args.seller.companyName}: ${args.seller.offer}`, kind: 'offer', factIds: [] }] : []),
       { text: 'Would a quick 15-minute call next week make sense?', kind: 'cta', factIds: [] },
     ],
   ];

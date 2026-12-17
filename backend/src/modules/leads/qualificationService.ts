@@ -1,6 +1,7 @@
 import { prisma } from '../../db/prisma.js';
 import { statusAfterPipelineStage } from './leadStatus.js';
 import { IcpService } from '../icp/icpService.js';
+import { ReviewService } from '../outreach/reviewService.js';
 import logger from '../../shared/logger.js';
 
 export interface QualificationResult {
@@ -415,6 +416,11 @@ export class QualificationService {
           disqualificationReason,
         },
       });
+    }
+
+    // A lead that no longer fits must not keep sendable drafts from earlier runs.
+    if (!result.isQualified) {
+      await ReviewService.supersedeOpenDrafts(lead.id, `Lead disqualified: ${disqualificationReason}`);
     }
 
     // Update Lead status

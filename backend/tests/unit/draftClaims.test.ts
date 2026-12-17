@@ -77,3 +77,32 @@ test('without facts the fallback makes no claim it cannot cite', () => {
   assert.ok(d.sentences.filter((s) => s.kind === 'claim').every((s) => s.uncited === (s.factIds.length === 0)));
   assert.match(d.subject, /quick question/);
 });
+
+test('with a seller profile the prompt writes for that seller and confines offer sentences to it', () => {
+  const offerBlock = 'OUR OFFER (the ONLY source you may use to describe what we sell):\nCompany: Ledgerly\nWhat we sell: Month-end close automation';
+  const prompt = buildDraftPrompt({ contactName: 'Sam', contactRole: 'CFO', companyName: 'Acme', facts, sellerName: 'Ledgerly', offerBlock });
+  assert.match(prompt, /writing on behalf of Ledgerly/);
+  assert.ok(prompt.includes(offerBlock));
+  assert.doesNotMatch(prompt, /LeadFlow/);
+});
+
+test('without a seller profile the prompt forbids describing any offer', () => {
+  const prompt = buildDraftPrompt({ contactName: 'Sam', contactRole: 'CFO', companyName: 'Acme', facts });
+  assert.doesNotMatch(prompt, /writing on behalf of/);
+  assert.match(prompt, /OUR OFFER: not configured/);
+  assert.match(prompt, /Do NOT name or describe any product/);
+});
+
+test('the fallback quotes the saved offer as an uncited offer sentence, and invents none without one', () => {
+  const seller = { companyName: 'Ledgerly', offer: 'We automate month-end close for finance teams.' };
+  const withOffer = fallbackDraft({ contactName: 'Sam', contactRole: 'CFO', companyName: 'Acme', facts, seller });
+  const offer = withOffer.sentences.filter((s) => s.kind === 'offer');
+  assert.equal(offer.length, 1);
+  assert.equal(offer[0].text, 'Ledgerly: We automate month-end close for finance teams.');
+  assert.deepEqual(offer[0].factIds, []);
+  for (const s of withOffer.sentences) assert.equal(withOffer.body.slice(s.start, s.end), s.text);
+
+  const without = fallbackDraft({ contactName: 'Sam', contactRole: 'CFO', companyName: 'Acme', facts });
+  assert.equal(without.sentences.filter((s) => s.kind === 'offer').length, 0);
+  assert.doesNotMatch(without.body, /move faster with less overhead/);
+});

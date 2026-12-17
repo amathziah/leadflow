@@ -173,7 +173,7 @@ export class ResearchAgentService {
         },
       };
 
-      const prompt = `You are an elite Senior Sales Research Agent for LeadFlow AI.
+      const prompt = `You are a senior B2B sales research agent.
 Investigate the company below using the tool-gathered evidence.
 
 TOOL GATHERED EVIDENCE:

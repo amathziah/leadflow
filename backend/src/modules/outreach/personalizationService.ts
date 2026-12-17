@@ -7,6 +7,7 @@ import { verifyDraft, type DraftVerification } from './claimVerifierService.js';
 import { VERIFIER_VERSION } from './claimVerifier.js';
 import { statusAfterPipelineStage } from '../leads/leadStatus.js';
 import logger from '../../shared/logger.js';
+import { SellerProfileService } from '../seller/sellerProfileService.js';
 import { OutreachChannel, OutreachState } from '@prisma/client';
 import { throwIfDependencyDown } from '../../shared/dependencyErrors.js';
 import { generate, type ModelCallSpec } from '../runtime/modelGateway.js';
@@ -76,6 +77,7 @@ export class PersonalizationService {
     }
 
     const company = lead.company;
+    const seller = await SellerProfileService.get();
     const signals = company.signals;
     const dossier = company.researchDossiers[0];
     const contactName = lead.firstName || lead.fullName?.split(' ')[0] || 'there';
@@ -101,7 +103,12 @@ export class PersonalizationService {
       signals: topSignals,
       dossier,
     });
-    const writerArgs = { contactName, contactRole, companyName: company.name, facts };
+    const writerArgs = {
+      contactName, contactRole, companyName: company.name, facts,
+      sellerName: seller?.companyName ?? null,
+      offerBlock: SellerProfileService.promptBlock(seller),
+      seller: seller ? { companyName: seller.companyName, offer: seller.offer } : null,
+    };
 
     let draft: AssembledDraft;
     let generatedBy: 'llm' | 'fallback' = 'llm';
@@ -143,14 +150,18 @@ export class PersonalizationService {
       };
     }
 
-    // Persist the new draft and retire this lead's earlier unreviewed drafts in
-    // one transaction, so a re-run replaces its draft instead of adding a
-    // second one to the review queue. Approved drafts are left alone: a person
-    // signed off on them.
+    // Persist the new draft and retire this lead's earlier unsent drafts in one
+    // transaction, so only the newest draft can ever be approved and sent.
+    // Approved-but-unsent drafts are retired too: they were written from older
+    // research and would otherwise stay sendable beside the new one.
     const [superseded, message] = await prisma.$transaction([
       prisma.outreachMessage.updateMany({
-        where: { leadId: lead.id, state: { in: [OutreachState.DRAFT, OutreachState.REVIEW] }, sentAt: null },
-        data: { state: OutreachState.SUPERSEDED },
+        where: {
+          leadId: lead.id,
+          sentAt: null,
+          state: { in: [OutreachState.DRAFT, OutreachState.REVIEW, OutreachState.APPROVED] },
+        },
+        data: { state: OutreachState.SUPERSEDED, reviewerNotes: 'Replaced by a newer draft from a later pipeline run.' },
       }),
       prisma.outreachMessage.create({
         data: {

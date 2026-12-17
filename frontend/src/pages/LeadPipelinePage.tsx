@@ -25,6 +25,7 @@ const STATUS_FILTERS = [
   ['CANDIDATE', 'Candidate'],
   // Group filters span several statuses; see src/lib/leadStatus.ts.
   ['PASSED_QUALIFICATION', 'Qualified'],
+  ['OUTREACH_PENDING_APPROVAL', 'Pending review'],
   ['OUTREACH_READY', 'Outreach ready'],
   ['CONTACTED', 'Outreach sent'],
   ['RESPONDED', 'Responded'],

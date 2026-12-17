@@ -2,7 +2,7 @@
 
 LeadFlow turns a company list into researched, ICP-qualified prospects and evidence-grounded outreach drafts. A person reviews each draft before delivery. Qualification and scoring use deterministic code; AI is used for research synthesis, enrichment, signal detection, and copy generation, with provenance and fallbacks exposed in the product.
 
-For the full design — pipeline stages, agent contracts, provenance, queue and limits — see [ARCHITECTURE.md](ARCHITECTURE.md) ([PDF](docs/LeadFlow-Architecture.pdf)). For current results, open problems and next-phase goals, see the [research report](docs/RESEARCH-REPORT.md) ([PDF](docs/LeadFlow-Research-Report.pdf)).
+For the full design — pipeline stages, agent contracts, provenance, queue and limits — see [ARCHITECTURE.md](ARCHITECTURE.md) ([PDF](docs/LeadFlow-Architecture.pdf)). For current results, open problems and next-phase goals, see the [research report](docs/RESEARCH-REPORT.md) ([PDF](docs/LeadFlow-Research-Report.pdf)). For a short tour of the project (pitch, architecture, design decisions, verified numbers, lessons and work in progress on the `phase-2-research` branch), see the [project guide](docs/PROJECT-GUIDE.md) ([PDF](docs/LeadFlow-Project-Guide.pdf)).
 
 ## Product workflow
 

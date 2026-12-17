@@ -1,6 +1,6 @@
 # LeadFlow AI — Agentic Architecture
 
-**Version:** 3.1 · **Updated:** 2 December 2026 · **Applies to:** the `phase-2-research` branch: the foundation (rules, scoring formula `v2.0.0`, the leased multi-worker queue), Phase 2 (review data, the evidence store, cited drafts, the claim verifier) and Phase 0 of the adopted multi-agent plan (step journal and resume, cost ledger and budget, OpenTelemetry tracing, version stamps)
+**Version:** 3.2 · **Updated:** 17 December 2026 · **Applies to:** `main`, after merging the `phase-2-research` branch (17 December 2026): the foundation (rules, scoring formula `v2.0.0`, the leased multi-worker queue), Phase 2 (review data, the evidence store, cited drafts, the claim verifier) and Phase 0 of the adopted multi-agent plan (step journal and resume, cost ledger and budget, OpenTelemetry tracing, version stamps), Phase 1 so far (hybrid retrieval and a bounded research worker), and the seller profile that grounds the draft's offer. An interview-oriented summary is in [docs/PROJECT-GUIDE.md](docs/PROJECT-GUIDE.md).
 
 This document describes how LeadFlow is built today and where it is going. Where the code and an earlier design differ, this document follows the code. Limits are stated next to the feature they affect and collected in [section 11](#11-boundaries-and-known-limits). [Section 12](#12-lessons-and-audit-history) records what went wrong and what changed. [Section 13](#13-open-questions-and-next-steps) gives the state of the current phase and what comes next. [Section 14](#14-target-architecture-proposed) is the target: an autonomous, multi-step agent that earns its autonomy, with the phases that lead there ([14.15](#1415-migration-path-from-today)).
 
@@ -316,7 +316,8 @@ flowchart LR
 ```mermaid
 stateDiagram-v2
     [*] --> DRAFT: model or template writes draft
-    DRAFT --> SUPERSEDED: a re-run writes a newer draft
+    DRAFT --> SUPERSEDED: a re-run writes a newer draft, or the lead is disqualified
+    APPROVED --> SUPERSEDED: same, while still unsent
     DRAFT --> APPROVED: approve (optionally edit)
     DRAFT --> REJECTED: reject with a reason code
     APPROVED --> APPROVED: re-approve with edits
@@ -328,7 +329,8 @@ stateDiagram-v2
 - **The review screen** shows each draft with its claims, each claim's sources (verified ones link to the page), its verdict and reason, and a *Fact-check: X of Y supported* summary. Uncited and unsupported claims are marked.
 - **Approve** accepts `DRAFT`, `REVIEW` or `APPROVED` messages and refuses anything rejected, sent, or mid-send. It records the reviewer and an audit log, and moves the lead to `OUTREACH_READY`.
 - **Reject** requires one of a fixed set of reasons (`FACTUALLY_WRONG`, `UNSUPPORTED_CLAIM`, `WRONG_PERSON_OR_COMPANY`, `TOO_GENERIC`, `TONE_OR_STYLE`, `TOO_LONG`, `BAD_TIMING`, `OTHER`) plus an optional note.
-- **Superseded:** a re-run retires the lead's earlier unreviewed drafts, so the queue holds one current draft per lead. Approved drafts are kept.
+- **Superseded:** a re-run retires the lead's earlier unsent drafts (draft, in review or approved), so only the newest draft can ever be sent and the queue holds one current draft per lead. Disqualifying a lead retires its unsent drafts the same way. Sent messages are never changed.
+- **Offer grounding:** the draft prompt (`outreach-v4`) writes on behalf of the seller named in the seller profile (ICP Studio, *Your offer*), and offer sentences may use only that profile. With no profile, the prompt says so instead of inventing an offer; the fallback template uses the profile's offer sentence.
 - **Dispatch** requires `APPROVED`, the `EMAIL` channel and an address. It first claims the message (sets `sentAt` only if empty), so two requests cannot both send; it marks `SENT` only after SMTP accepts, and releases the claim on failure.
 - **LinkedIn** drafts can be reviewed but not dispatched.
 
@@ -540,6 +542,10 @@ The order follows the adopted plan's roadmap ([14.15](#1415-migration-path-from-
 | 3 | Finish G2: `pgvector` + full-text hybrid retrieval with reranking and contextual chunk headers; merge near-duplicate signals; cheaper discovery | 1 | Evidenced share from 57% to ≥ 80%; verifier false-"supported" ≤ 1% |
 | 4 | G6: policy engine (versioned TypeScript rules, decision log) with email compliance rules (Gmail and Yahoo sender rules, CAN-SPAM, UK PECR), a global suppression list, one-click unsubscribe; two weeks in shadow, then enforced | 2 | Every send has a policy decision row; unsubscribes honoured within 48 h at p99 |
 | 5 | G8 and the provenance reviewer study: confidence intervals; Tier 2 on ≥ 50 fixed companies; a labelled reply set; trajectory evals with MAST failure labels; journal replay as a regression harness | 4 | Pre-registered study effect reported; every rate with its interval |
+
+### Status on the research branch
+
+These next steps were built on `phase-2-research` and merged into `main` on 17 December 2026: **2** is done (original and final text, edit distance, review time and rejection reason codes, reported per prompt and model version); **6** is done (a startup model check and a fallback-rate alert, plus deferral of queued runs during outages); **1** is mostly done (a crawler and news search filling an evidence store, signals that must quote a stored page verbatim, cited draft sentences and a claim verifier that agreed with labels 96.5% of the time on 200 pairs and passed none of 118 bad claims as supported). Items 3–5 are not started.
 
 ### The central research question
 
@@ -1113,7 +1119,7 @@ flowchart LR
 | :-- | :--- | :--- | :--- |
 | Before the plan | **Done** | Six-stage pipeline, rules and scoring, leased queue, review data (G1), crawler and news evidence store (G2, most of it), cited drafts and the claim verifier (G3), outage deferral, the lead panel and run trace | — |
 | **0 · Harden the runtime** (G5, G7) | **Built; gate met so far** (7-day window running) | Step journal with resume at the failed step; a cost row for every model call and a per-run budget; OpenTelemetry GenAI spans; prompt, model and price versions stamped on every output | 0 restarts from stage 1 in 7 days; 100% of calls costed and traced (`GET /analytics/runtime`) |
-| **1 · Research and retrieval** (G4, G2) | Next | Bounded ReAct research worker with quarantined page reading; `pgvector` + full-text + rerank; contextual chunk headers | Evidenced signals from 57% to 80%; verifier false-"supported" 1% or less |
+| **1 · Research and retrieval** (G4, G2) | **In progress**: hybrid retrieval (full-text + embeddings, rank fusion) and the bounded research worker are built | Bounded ReAct research worker with quarantined page reading; `pgvector` + full-text + rerank; contextual chunk headers | Evidenced signals from 57% to 80%; verifier false-"supported" 1% or less |
 | **2 · Policy and suppression** (G6) | Planned | Policy engine with email compliance rules (Gmail, Yahoo, CAN-SPAM, PECR), global suppression list, one-click unsubscribe; two weeks in shadow, then enforced | Every send has a policy decision row; unsubscribes honoured within 48 h at p99 |
 | **3 · Campaign runtime** (autonomy A0 and A1) | Planned | Plan DAG and validator; `WAIT` timers and event wake-ups; trusted-input Planner; reply routing; kill switches at global, campaign and action-class level | 0 duplicate sends in crash drills; 0 tool-flow changes in the red-team suite |
 | **4 · Evaluation** (G8) | Planned | Provenance reviewer study; trajectory evals with MAST failure labels; journal replay as the regression harness | Pre-registered effect reported; the verifier blocks release below 95% agreement |

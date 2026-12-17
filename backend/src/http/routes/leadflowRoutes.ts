@@ -1,6 +1,6 @@
 import { Router, Request, Response } from 'express';
 import { DiscoveryService, RawCompanyInput } from '../../modules/companies/discoveryService.js';
-import { IcpService } from '../../modules/icp/icpService.js';
+import { IcpNotConfiguredError, IcpService } from '../../modules/icp/icpService.js';
 import { BadRequestError } from '../../shared/errors.js';
 import { QualificationService } from '../../modules/leads/qualificationService.js';
 import { EnrichmentService } from '../../modules/companies/enrichmentService.js';
@@ -40,8 +40,13 @@ router.post('/import/csv', async (req: Request, res: Response) => {
     const items = DiscoveryService.parseCsv(csvContent);
     const result = await DiscoveryService.ingestCompanies(items, 'CSV_UPLOAD');
 
-    // Optionally enqueue pipeline for each newly created lead
-    if (req.body.autoProcess && result.createdLeadIds.length > 0) {
+    // Optionally enqueue pipeline for each newly created lead, only once the
+    // customer's ICP has rules; otherwise the leads wait.
+    const icpReady = (await IcpService.getActiveIcp().then((icp) => IcpService.rulesOf(icp).length > 0));
+    const notice = req.body.autoProcess && !icpReady
+      ? 'Leads imported but not processed: your ideal customer profile has no rules yet. Set it up in ICP Studio, then run the pipeline.'
+      : undefined;
+    if (req.body.autoProcess && icpReady && result.createdLeadIds.length > 0) {
       for (let i = 0; i < result.createdLeadIds.length; i++) {
         const leadId = result.createdLeadIds[i];
         const companyId = result.createdCompanyIds[i];
@@ -52,7 +57,7 @@ router.post('/import/csv', async (req: Request, res: Response) => {
       }
     }
 
-    res.status(201).json({ success: true, data: result });
+    res.status(201).json({ success: true, data: { ...result, notice } });
   } catch (error: any) {
     logger.error('Error importing CSV:', error);
     res.status(500).json({ success: false, error: error.message });
@@ -68,7 +73,8 @@ router.post('/import/json', async (req: Request, res: Response) => {
 
     const result = await DiscoveryService.ingestCompanies(companies, 'API_IMPORT');
 
-    if (autoProcess && result.createdLeadIds.length > 0) {
+    const icpReady = (await IcpService.getActiveIcp().then((icp) => IcpService.rulesOf(icp).length > 0));
+    if (autoProcess && icpReady && result.createdLeadIds.length > 0) {
       for (let i = 0; i < result.createdLeadIds.length; i++) {
         await QueueService.enqueueJob({
           jobType: 'PROCESS_LEAD_PIPELINE',
@@ -92,9 +98,9 @@ router.get('/icp', async (_req: Request, res: Response) => {
   try {
     const active = await IcpService.getActiveIcp();
     const all = await IcpService.listIcps();
-    const effective = active ? IcpService.effectiveCriteria(active) : null;
+    const rules = active ? IcpService.rulesOf(active) : [];
     const customFields = await IcpService.customFields();
-    res.json({ success: true, data: { active, all, effectiveCriteria: effective?.criteria ?? [], usesCustomCriteria: effective?.custom ?? false, customFields } });
+    res.json({ success: true, data: { active, all, rules, configured: rules.length > 0, customFields } });
   } catch (error: any) {
     res.status(500).json({ success: false, error: error.message });
   }
@@ -293,6 +299,9 @@ router.post('/leads/:id/pipeline', async (req: Request, res: Response) => {
     const lead = await prisma.lead.findUnique({ where: { id: req.params.id } });
     if (!lead || !lead.companyId) return res.status(404).json({ success: false, error: 'Lead company not found' });
 
+    // No pipeline runs against targets nobody chose.
+    await IcpService.assertConfigured(lead.orgId || undefined);
+
     const rerun = req.body?.rerun === true;
     const { job, reused, reason } = await QueueService.enqueueLeadPipeline(lead.id, lead.companyId, { rerun });
 
@@ -302,7 +311,7 @@ router.post('/leads/:id/pipeline', async (req: Request, res: Response) => {
       data: { jobId: job.id, status: job.status, reused, rerun },
     });
   } catch (error: any) {
-    res.status(500).json({ success: false, error: error.message });
+    res.status(error instanceof IcpNotConfiguredError ? 409 : 500).json({ success: false, error: error.message, code: error instanceof IcpNotConfiguredError ? 'ICP_NOT_CONFIGURED' : undefined });
   }
 });
 

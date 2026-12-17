@@ -392,9 +392,10 @@ export type FitOutcome = 'QUALIFIED' | 'FIT_REVIEW' | 'DISQUALIFIED';
 export interface IcpResponse {
   active: IcpProfileData;
   all: IcpProfileData[];
-  /** What qualification applies: the ICP's criteria, or the built-in checks written as criteria. */
-  effectiveCriteria: IcpCriterion[];
-  usesCustomCriteria: boolean;
+  /** The customer's own rules; empty until they set up their ICP. */
+  rules: IcpCriterion[];
+  /** False until the ICP has at least one rule; the pipeline does not run before then. */
+  configured: boolean;
   /** Extra CSV columns, usable as `custom:<name>`. */
   customFields: string[];
 }

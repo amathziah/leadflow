@@ -1,5 +1,5 @@
 import { useEffect, useMemo, useState } from 'react';
-import { AlertCircle, CheckCircle2, Eye, ListChecks, Plus, RefreshCw, RotateCcw, Save, Sparkles, Trash2 } from 'lucide-react';
+import { AlertCircle, CheckCircle2, Eye, ListChecks, Plus, RefreshCw, Save, Sparkles, Trash2 } from 'lucide-react';
 import { api } from '../services/api';
 import type { CriteriaPreview, CriterionKind, CriterionOperator, IcpCriterion } from '../services/api';
 import Panel from './ui/Panel';
@@ -73,12 +73,13 @@ const problem = (c: IcpCriterion): string | null => {
 type Props = {
   icpId: string;
   initial: IcpCriterion[];
-  usesCustom: boolean;
+  /** False until the ICP has saved rules. */
+  configured: boolean;
   customFields: string[];
   onSaved: (criteria: IcpCriterion[]) => void;
 };
 
-export default function IcpCriteriaPanel({ icpId, initial, usesCustom, customFields, onSaved }: Props) {
+export default function IcpCriteriaPanel({ icpId, initial, configured, customFields, onSaved }: Props) {
   const [criteria, setCriteria] = useState<IcpCriterion[]>(initial);
   const [description, setDescription] = useState('');
   const [drafting, setDrafting] = useState(false);
@@ -88,6 +89,14 @@ export default function IcpCriteriaPanel({ icpId, initial, usesCustom, customFie
   const [saving, setSaving] = useState(false);
   const [message, setMessage] = useState<{ kind: 'success' | 'error'; text: string } | null>(null);
   const [dirty, setDirty] = useState(false);
+  const [offerText, setOfferText] = useState<string | null>(null);
+
+  // The seller's own offer often already says who they sell to: offer it as a starting point.
+  useEffect(() => {
+    api.fetchSellerProfile()
+      .then((seller) => setOfferText(seller?.offer?.trim() ? `We are ${seller.companyName}. ${seller.offer.trim()}` : null))
+      .catch(() => setOfferText(null));
+  }, []);
 
   useEffect(() => { setCriteria(initial); setDirty(false); }, [initial]);
 
@@ -152,7 +161,7 @@ export default function IcpCriteriaPanel({ icpId, initial, usesCustom, customFie
       await api.updateIcp(icpId, { criteria: next.map(clean) });
       onSaved(next);
       setDirty(false);
-      setMessage({ kind: 'success', text: next.length ? 'Criteria saved. Run the pipeline on a lead to apply them.' : 'Back to the four built-in checks.' });
+      setMessage({ kind: 'success', text: 'Rules saved. Run the pipeline on a lead to apply them.' });
     } catch (error) {
       setMessage({ kind: 'error', text: error instanceof Error ? error.message : 'Could not save the criteria.' });
     } finally {
@@ -164,12 +173,12 @@ export default function IcpCriteriaPanel({ icpId, initial, usesCustom, customFie
     <section className="icp-engine-section" aria-labelledby="icp-criteria-title">
       <div className="icp-section-heading">
         <div>
-          <span className="icp-section-kicker"><ListChecks size={14} />{usesCustom ? 'Your criteria' : 'Built-in checks'}</span>
-          <h2 id="icp-criteria-title">Qualification criteria</h2>
+          <span className="icp-section-kicker"><ListChecks size={14} />{configured ? 'Your rules' : 'Step 1: describe your customer'}</span>
+          <h2 id="icp-criteria-title">{configured ? 'Qualification rules' : 'Who is your ideal customer?'}</h2>
           <p>
-            Every lead is checked against these rules by code, the same way every time. <strong>Must have</strong> rules decide the fit,{' '}
-            <strong>Exclude</strong> rules rule a lead out, and <strong>Nice to have</strong> rules add fit points. When a must-have has no data,
-            the pipeline first tries to enrich the company, then asks you.
+            Every lead is checked against your rules by code, the same way every time. <strong>Must have</strong> rules decide the fit,{' '}
+            <strong>Exclude</strong> rules rule a lead out, and <strong>Nice to have</strong> rules add fit points; the lead score uses the same rules.
+            When a must-have has no data, the pipeline first tries to enrich the company, then asks you.
           </p>
         </div>
       </div>
@@ -181,12 +190,17 @@ export default function IcpCriteriaPanel({ icpId, initial, usesCustom, customFie
             id="icp-describe"
             className="form-input"
             rows={3}
-            placeholder="e.g. Series A to C fintech companies in the US or UK with 50–500 employees that use Stripe. Talk to the CFO or VP Finance. Not banks, and not our existing customers acme.com and globex.com."
+            placeholder="e.g. Independent dental clinics in Bengaluru and Chennai with at least 5 staff; chains with 3+ locations are a plus. We talk to the owner or practice manager. Not hospitals, and not our existing customers smileco.in and brightdental.in."
             value={description}
             onChange={(event) => setDescription(event.target.value)}
           />
           <div className="icp-crit-describe-row">
-            <span className="icp-field-help">A model drafts the rules; you review them before anything is saved.</span>
+            <span className="icp-field-help">
+              A model drafts the rules; you review them before anything is saved.
+              {offerText && !description.trim() && (
+                <> <button type="button" className="li-text-action" onClick={() => setDescription(offerText)}>Start from my offer</button></>
+              )}
+            </span>
             <button type="button" className="btn btn-secondary" onClick={draft} disabled={drafting || description.trim().length < 10}>
               {drafting ? <RefreshCw size={14} className="animate-spin" /> : <Sparkles size={14} />}{drafting ? 'Drafting…' : 'Draft criteria'}
             </button>
@@ -257,22 +271,21 @@ export default function IcpCriteriaPanel({ icpId, initial, usesCustom, customFie
               </li>
             );
           })}
-          {!criteria.length && <li className="icp-crit-empty">No rules: every lead would qualify. Add a rule or describe your customer above.</li>}
+          {!criteria.length && (
+            <li className="icp-crit-empty">
+              No rules yet, so no lead is qualified or scored. Describe your customer above and click <strong>Draft criteria</strong>, or add rules by hand.
+            </li>
+          )}
         </ol>
 
         <div className="icp-crit-actions">
           <button type="button" className="btn btn-ghost" onClick={add}><Plus size={14} />Add rule</button>
           <span className="icp-crit-spacer" />
-          {usesCustom && (
-            <button type="button" className="btn btn-ghost" onClick={() => save([])} disabled={saving} title="Go back to the four built-in checks set in the profile above">
-              <RotateCcw size={14} />Use built-in checks
-            </button>
-          )}
           <button type="button" className="btn btn-secondary" onClick={runPreview} disabled={!valid || previewing || !criteria.length}>
             {previewing ? <RefreshCw size={14} className="animate-spin" /> : <Eye size={14} />}Preview on my leads
           </button>
-          <button type="button" className="btn btn-primary" onClick={() => save(criteria)} disabled={!valid || saving || !criteria.length || (!dirty && usesCustom)}>
-            {saving ? <RefreshCw size={14} className="animate-spin" /> : <Save size={14} />}Save criteria
+          <button type="button" className="btn btn-primary" onClick={() => save(criteria)} disabled={!valid || saving || !criteria.length || (!dirty && configured)}>
+            {saving ? <RefreshCw size={14} className="animate-spin" /> : <Save size={14} />}Save rules
           </button>
         </div>
 

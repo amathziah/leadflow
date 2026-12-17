@@ -33,8 +33,8 @@ export interface FitCheck {
 export interface FitResult {
   outcome: FitOutcome;
   isQualified: boolean;
-  /** `criteria`: the ICP's own criteria; `fixed`: the four built-in checks. */
-  mode: 'criteria' | 'fixed';
+  /** `criteria`: the ICP's own rules; `none`: the ICP has no rules yet, so nothing was decided. */
+  mode: 'criteria' | 'none';
   checks: Record<string, FitCheck>;
   reasons: string[];
   disqualificationReasons: string[];
@@ -55,6 +55,8 @@ export interface FitOverride {
   note?: string;
 }
 
+export const NO_RULES_REASON = 'Your ideal customer profile has no rules yet. Describe your customer in ICP Studio first.';
+
 const readOverride = (metadata: unknown): FitOverride | undefined => {
   const o = (metadata as any)?.fitOverride;
   return o && (o.decision === 'QUALIFIED' || o.decision === 'DISQUALIFIED') ? o : undefined;
@@ -62,6 +64,10 @@ const readOverride = (metadata: unknown): FitOverride | undefined => {
 
 export class QualificationService {
   /**
+   * The original four fixed checks, kept as a pure function for the matching
+   * evaluation suite (evals/qualificationEval.ts). Leads are no longer
+   * qualified with it: `assess` applies the customer's own rules only.
+   *
    * Deterministically qualifies a single Company & Lead against an ICP Profile.
    * STRICT RULE: Absolutely NO LLM is used here. 100% deterministic rules.
    *
@@ -227,40 +233,38 @@ export class QualificationService {
 
   /** Qualifies a lead against an ICP without touching the database. */
   static assess(lead: any, icp: any): FitResult {
+    // Only the customer's own rules decide. Without rules nothing is guessed:
+    // the lead waits for the ICP to be set up.
     const criteria = storedCriteria(icp.criteria);
-    let result: FitResult;
-    if (criteria.length) {
-      const fit = evaluateCriteria(this.subjectFor(lead), criteria);
-      result = {
-        outcome: fit.outcome,
-        isQualified: fit.outcome === 'QUALIFIED',
-        mode: 'criteria',
-        checks: Object.fromEntries(fit.results.map((r) => [r.id, { passed: r.passed, reason: r.reason, value: r.value, label: r.label, kind: r.kind, state: r.state, points: r.points }])),
-        reasons: fit.reasons,
-        disqualificationReasons: fit.disqualificationReasons,
-        reviewReasons: fit.reviewReasons,
-        missingFields: fit.missingFields,
-        canEnrich: fit.missingFields.length > 0 && fit.missingFields.every((f) => ENRICHABLE_FIELDS.has(f)),
-        fitPoints: fit.fitPoints,
-        fitMax: fit.fitMax,
-      };
-    } else {
-      const subject = this.subjectFor(lead);
-      const fixed = this.qualify(subject, { role: subject.role, fullName: lead.fullName || lead.contactName }, icp);
-      result = {
-        outcome: fixed.isQualified ? 'QUALIFIED' : 'DISQUALIFIED',
-        isQualified: fixed.isQualified,
-        mode: 'fixed',
-        checks: fixed.checks,
-        reasons: fixed.reasons,
-        disqualificationReasons: fixed.disqualificationReasons,
-        reviewReasons: [],
+    if (!criteria.length) {
+      return {
+        outcome: 'FIT_REVIEW',
+        isQualified: false,
+        mode: 'none',
+        checks: {},
+        reasons: [],
+        disqualificationReasons: [],
+        reviewReasons: [NO_RULES_REASON],
         missingFields: [],
         canEnrich: false,
         fitPoints: 0,
         fitMax: 0,
       };
     }
+    const fit = evaluateCriteria(this.subjectFor(lead), criteria);
+    let result: FitResult = {
+      outcome: fit.outcome,
+      isQualified: fit.outcome === 'QUALIFIED',
+      mode: 'criteria',
+      checks: Object.fromEntries(fit.results.map((r) => [r.id, { passed: r.passed, reason: r.reason, value: r.value, label: r.label, kind: r.kind, state: r.state, points: r.points }])),
+      reasons: fit.reasons,
+      disqualificationReasons: fit.disqualificationReasons,
+      reviewReasons: fit.reviewReasons,
+      missingFields: fit.missingFields,
+      canEnrich: fit.missingFields.length > 0 && fit.missingFields.every((f) => ENRICHABLE_FIELDS.has(f)),
+      fitPoints: fit.fitPoints,
+      fitMax: fit.fitMax,
+    };
 
     const override = readOverride(lead.metadata);
     if (override) {

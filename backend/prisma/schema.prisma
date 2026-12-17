@@ -356,7 +356,8 @@ model LeadScore {
   leadId           String
   companyId        String
   totalScore       Int      // 0 to 100
-  industryFitScore Int      // Max 25
+  fitScore         Int      @default(0) // v3: fit with the customer's own ICP rules, max 65
+  industryFitScore Int      // v2 only (max 25); 0 from v3
   sizeFitScore     Int      // Max 20
   growthFitScore   Int      // Max 20
   techFitScore     Int      // Max 15

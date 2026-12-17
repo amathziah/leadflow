@@ -126,7 +126,6 @@ export default function LeadDossier({ data, processing, pipelineBusy, onRunPipel
   } | undefined;
   const fitReview = lead.status === 'FIT_REVIEW';
   const override = qualMeta?.override ?? null;
-  const customCriteria = qualMeta?.mode === 'criteria' || qualificationStage?.details.mode === 'criteria';
   const failedReasons = qualMeta?.disqualificationReasons?.length
     ? qualMeta.disqualificationReasons
     : checks ? Object.values(checks).filter((c) => !c.passed && c.reason).map((c) => c.reason) : [];
@@ -257,7 +256,7 @@ export default function LeadDossier({ data, processing, pipelineBusy, onRunPipel
       <LatestRunSummary run={latest} />
 
       <StageSection n={1} icon={Target} title="ICP qualification"
-        description={customCriteria ? 'Your criteria from ICP Studio, applied by code. Must-haves decide, exclusions rule out, nice-to-haves add points.' : 'Four rule-based checks against the active ICP. All must pass.'}
+        description="Your rules from ICP Studio, applied by code. Must-haves decide, exclusions rule out, nice-to-haves add points."
         {...sectionProps('ICP qualification')}
         meta={checks ? (fitReview ? 'Needs review' : disqualified || stoppedAtQualification(sourceRun('ICP qualification')) ? 'Not a fit' : `Passed${fitPoints ? ` · ${fitPoints}` : ''}`) : 'Not evaluated'}>
         {checks ? (
@@ -354,7 +353,7 @@ export default function LeadDossier({ data, processing, pipelineBusy, onRunPipel
         )}
       </StageSection>
 
-      <StageSection n={4} icon={ShieldCheck} title="Lead score" description="Six factors measured against the ICP; every point has a reason." {...sectionProps('Lead scoring')}
+      <StageSection n={4} icon={ShieldCheck} title="Lead score" description="Fit with your own ICP rules (65), buying signals (25) and engagement (10); every point names its reason." {...sectionProps('Lead scoring')}
         meta={score.totalScore != null ? `${score.totalScore} / 100${score.formulaVersion ? ` · ${score.formulaVersion}` : ''}` : 'Not scored'}>
         {score.explanation?.length ? (
           <div className="li-factor-list">

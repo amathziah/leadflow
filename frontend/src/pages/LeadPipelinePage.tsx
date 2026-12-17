@@ -18,6 +18,7 @@ import {
   Search,
   Send,
   Users,
+  Target,
 } from 'lucide-react';
 
 const STATUS_FILTERS = [
@@ -37,9 +38,16 @@ const wait = (ms: number) => new Promise((resolve) => window.setTimeout(resolve,
 
 export default function LeadPipelinePage({
   onOpenOutreachReview,
+  onOpenIcp,
 }: {
   onOpenOutreachReview?: () => void;
+  onOpenIcp?: () => void;
 }) {
+  // Leads are qualified only against the customer's own ICP rules.
+  const [icpConfigured, setIcpConfigured] = useState<boolean | null>(null);
+  useEffect(() => {
+    api.fetchIcp().then((icp) => setIcpConfigured(icp.configured)).catch(() => setIcpConfigured(null));
+  }, []);
   const [leads, setLeads] = useState<LeadItem[]>([]);
   const [loading, setLoading] = useState(true);
   const [selectedLeadId, setSelectedLeadId] = useState<string | null>(null);
@@ -146,7 +154,7 @@ export default function LeadPipelinePage({
       if (!result?.success) throw new Error(result?.error || 'CSV import failed.');
       setIsCsvModalOpen(false);
       setCsvText('');
-      setNotice(`Import complete. ${result?.data?.createdLeadIds?.length ?? 'New'} lead(s) queued for processing.`);
+      setNotice(result?.data?.notice || `Import complete. ${result?.data?.createdLeadIds?.length ?? 'New'} lead(s) queued for processing.`);
       refreshLeads();
     } catch (err) {
       setError(err instanceof Error ? err.message : 'CSV import failed.');
@@ -226,6 +234,17 @@ export default function LeadPipelinePage({
           </div>
         )}
       />
+
+      {icpConfigured === false && (
+        <section className="li-stop-banner is-review li-setup-banner" role="status">
+          <span><Target size={16} /></span>
+          <div>
+            <strong>First, tell LeadFlow who your ideal customer is</strong>
+            <p>Leads are qualified and scored only against your own rules, never built-in targets. Describe your customer in ICP Studio, check the rules and save them; then run the pipeline.</p>
+            {onOpenIcp && <div className="li-fit-actions"><button type="button" className="btn btn-primary" onClick={onOpenIcp}>Set up my ideal customer</button></div>}
+          </div>
+        </section>
+      )}
 
       {(error || notice) && (
         <div className={`li-banner ${error ? 'is-error' : 'is-info'}`} role={error ? 'alert' : 'status'}>

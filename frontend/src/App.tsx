@@ -226,7 +226,7 @@ export default function App() {
 
         {/* Page body */}
         <main className="page-content">
-          {activeTab === 'pipeline'  && <LeadPipelinePage onOpenOutreachReview={() => setActiveTab('outreach')} />}
+          {activeTab === 'pipeline'  && <LeadPipelinePage onOpenOutreachReview={() => setActiveTab('outreach')} onOpenIcp={() => setActiveTab('icp')} />}
           {activeTab === 'outreach'  && <OutreachReviewPage />}
           {activeTab === 'responses' && <ReplyTriagePage />}
           {activeTab === 'icp'       && <IcpSettingsPage />}

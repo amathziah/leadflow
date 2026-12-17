@@ -70,19 +70,21 @@ export async function getOrCreateDefaultContext(): Promise<DefaultContext> {
   });
 
   if (!icp) {
+    // No built-in targets: every business defines its own ideal customer in
+    // ICP Studio. Until it has rules, leads are imported but not qualified.
     icp = await prisma.icpProfile.create({
       data: {
         orgId: org.id,
-        name: 'Default ICP Profile',
-        description: 'Default profile — update this in ICP Studio to match your actual Ideal Customer Profile.',
-        targetIndustries: ['B2B SaaS', 'Software', 'FinTech', 'Cloud Infrastructure'],
-        minEmployees: 50,
-        maxEmployees: 1000,
-        targetCountries: ['US', 'United States', 'UK', 'United Kingdom', 'Canada', 'Australia'],
-        targetRoles: ['CFO', 'VP Finance', 'CEO', 'Founder', 'VP Sales', 'Head of Growth'],
+        name: 'Ideal customer profile',
+        description: null,
+        targetIndustries: [],
+        minEmployees: 0,
+        maxEmployees: 0,
+        targetCountries: [],
+        targetRoles: [],
         requiredTechnologies: [],
-        targetSignals: ['HIRING_GROWTH', 'FUNDING_ROUND', 'GEO_EXPANSION', 'LEADERSHIP_CHANGE'],
-        minScoreThreshold: 70,
+        targetSignals: [],
+        criteria: [],
         isActive: true,
       },
     });

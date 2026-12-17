@@ -62,6 +62,11 @@ const bootstrap = async () => {
     const { getOrCreateDefaultContext } = await import('./modules/workspaces/seedService.js');
     await getOrCreateDefaultContext();
 
+    // ICPs from before customer-defined rules: clear LeadFlow's old built-in
+    // targets, keep anything a person chose (as rules). Runs once per ICP.
+    const { IcpService } = await import('./modules/icp/icpService.js');
+    await IcpService.migrateLegacyProfiles().catch((err) => logger.warn(`ICP migration skipped: ${err.message}`));
+
     // Start Asynchronous Queue Worker
     const { QueueService } = await import('./modules/jobs/queueService.js');
     QueueService.startWorker();

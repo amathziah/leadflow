@@ -293,7 +293,7 @@ CRITICAL RULES:
     const employees = profile.employeeCount ? `${profile.employeeCount} employees` : 'growing team';
 
     return {
-      summary: `${profile.name} is a ${profile.industry || 'B2B SaaS'} company (${employees}) headquartered in ${profile.country || 'the US'}, currently at ${stage} stage. ${signalHeadlines[0] ? `Recent activity includes: ${signalHeadlines[0]}.` : ''}`,
+      summary: `${profile.name} is ${profile.industry ? `a ${profile.industry} company` : 'a company (industry not recorded)'} (${employees})${profile.country ? ` headquartered in ${profile.country}` : ''}, currently at ${stage} stage. ${signalHeadlines[0] ? `Recent activity includes: ${signalHeadlines[0]}.` : ''}`,
       pain_points: [
         {
           area: 'Operational Scaling',

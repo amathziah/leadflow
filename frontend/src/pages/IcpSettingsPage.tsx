@@ -4,122 +4,34 @@ import type { IcpCriterion, IcpProfileData } from '../services/api';
 import IcpCriteriaPanel from '../components/IcpCriteriaPanel';
 import SellerProfilePanel from '../components/SellerProfilePanel';
 import PageHeader from '../components/ui/PageHeader';
-import Panel from '../components/ui/Panel';
-import {
-  AlertCircle,
-  BriefcaseBusiness,
-  Building2,
-  CheckCircle2,
-  Cpu,
-  Globe2,
-  RefreshCw,
-  Save,
-  Target,
-  Users,
-} from 'lucide-react';
+import { AlertCircle, RefreshCw, Target } from 'lucide-react';
 
-type FieldErrors = Partial<Record<'name' | 'minEmployees' | 'maxEmployees', string>>;
-type NumericInput = number | '';
-
-function TokenPreview({ value }: { value: string }) {
-  const tokens = value.split(',').map((token) => token.trim()).filter(Boolean);
-
-  return tokens.length ? (
-    <div className="icp-token-list" aria-label="Selected values">
-      {tokens.map((token, index) => <span className="icp-token" key={`${token}-${index}`}>{token}</span>)}
-    </div>
-  ) : (
-    <span className="icp-field-help">Separate multiple values with commas.</span>
-  );
-}
-
+/**
+ * ICP Studio. The ideal customer profile is only what the customer says it
+ * is: their own rules, written in their words. LeadFlow ships no default
+ * industries, countries, roles or headcount range.
+ */
 export default function IcpSettingsPage() {
   const [icp, setIcp] = useState<IcpProfileData | null>(null);
   const [loading, setLoading] = useState(true);
   const [loadError, setLoadError] = useState<string | null>(null);
-  const [saving, setSaving] = useState(false);
-  const [saveStatus, setSaveStatus] = useState<{ kind: 'success' | 'error'; text: string } | null>(null);
-  const [validationAttempted, setValidationAttempted] = useState(false);
-
-  const [name, setName] = useState('');
-  const [industries, setIndustries] = useState('');
-  const [minEmployees, setMinEmployees] = useState<NumericInput>(50);
-  const [maxEmployees, setMaxEmployees] = useState<NumericInput>(500);
-  const [countries, setCountries] = useState('');
-  const [roles, setRoles] = useState('');
-  const [technologies, setTechnologies] = useState('');
-  const [criteria, setCriteria] = useState<IcpCriterion[]>([]);
-  const [usesCustom, setUsesCustom] = useState(false);
+  const [rules, setRules] = useState<IcpCriterion[]>([]);
+  const [configured, setConfigured] = useState(false);
   const [customFields, setCustomFields] = useState<string[]>([]);
 
-  const loadCriteria = async () => {
+  const load = async () => {
     const res = await api.fetchIcp();
-    setCriteria(res.effectiveCriteria ?? []);
-    setUsesCustom(Boolean(res.usesCustomCriteria));
+    setIcp(res.active);
+    setRules(res.rules ?? []);
+    setConfigured(Boolean(res.configured));
     setCustomFields(res.customFields ?? []);
   };
 
   useEffect(() => {
-    const loadIcp = async () => {
-      try {
-        setLoading(true);
-        const res = await api.fetchIcp();
-        if (res?.active) {
-          setIcp(res.active);
-          setName(res.active.name);
-          setIndustries(res.active.targetIndustries.join(', '));
-          setMinEmployees(res.active.minEmployees);
-          setMaxEmployees(res.active.maxEmployees);
-          setCountries(res.active.targetCountries.join(', '));
-          setRoles(res.active.targetRoles.join(', '));
-          setTechnologies(res.active.requiredTechnologies.join(', '));
-          setCriteria(res.effectiveCriteria ?? []);
-          setUsesCustom(Boolean(res.usesCustomCriteria));
-          setCustomFields(res.customFields ?? []);
-        }
-      } catch (error) {
-        console.error('Failed to load ICP profile:', error);
-        setLoadError(error instanceof Error ? error.message : 'Unable to load the ICP profile.');
-      } finally {
-        setLoading(false);
-      }
-    };
-    void loadIcp();
+    load()
+      .catch((error) => setLoadError(error instanceof Error ? error.message : 'Unable to load the ICP profile.'))
+      .finally(() => setLoading(false));
   }, []);
-
-  const errors: FieldErrors = {};
-  if (!name.trim()) errors.name = 'Enter a name for this profile.';
-  if (minEmployees === '' || !Number.isInteger(minEmployees) || minEmployees < 0) errors.minEmployees = 'Enter a whole number of zero or more.';
-  if (maxEmployees === '' || !Number.isInteger(maxEmployees) || maxEmployees < 0) errors.maxEmployees = 'Enter a whole number of zero or more.';
-  if (!errors.minEmployees && !errors.maxEmployees && Number(minEmployees) > Number(maxEmployees)) {
-    errors.maxEmployees = 'Maximum headcount must be at least the minimum.';
-  }
-  const handleSave = async () => {
-    setValidationAttempted(true);
-    if (!icp || Object.keys(errors).length > 0) return;
-
-    try {
-      setSaving(true);
-      setSaveStatus(null);
-      await api.updateIcp(icp.id, {
-        name: name.trim(),
-        targetIndustries: industries.split(',').map((value) => value.trim()).filter(Boolean),
-        minEmployees: Number(minEmployees),
-        maxEmployees: Number(maxEmployees),
-        targetCountries: countries.split(',').map((value) => value.trim()).filter(Boolean),
-        targetRoles: roles.split(',').map((value) => value.trim()).filter(Boolean),
-        requiredTechnologies: technologies.split(',').map((value) => value.trim()).filter(Boolean),
-      });
-      setSaveStatus({ kind: 'success', text: 'ICP profile saved successfully.' });
-      if (!usesCustom) await loadCriteria();
-      window.setTimeout(() => setSaveStatus(null), 3500);
-    } catch (error) {
-      const message = error instanceof Error ? error.message : 'Unable to save the ICP profile.';
-      setSaveStatus({ kind: 'error', text: message });
-    } finally {
-      setSaving(false);
-    }
-  };
 
   if (loading || !icp) {
     return (
@@ -130,110 +42,24 @@ export default function IcpSettingsPage() {
     );
   }
 
-  const showError = (field: keyof FieldErrors) => validationAttempted ? errors[field] : undefined;
-
   return (
     <div className="icp-manager-page">
       <PageHeader
-        eyebrow={<><span className="icp-status-dot" />Qualification Rules</>}
+        eyebrow={<><span className="icp-status-dot" />{configured ? `${rules.length} rule${rules.length === 1 ? '' : 's'} active` : 'Not set up yet'}</>}
         title="Ideal Customer Profile"
-        description="Define the firmographic and role criteria used to qualify prospects."
+        description="Who your business wants to sell to, in your own words. LeadFlow has no built-in targets: leads are qualified and scored only against the rules you save here."
         icon={Target}
-        actions={(
-          <button onClick={handleSave} disabled={saving} className="btn btn-primary icp-save-button" type="button">
-            {saving ? <RefreshCw size={15} className="animate-spin" /> : <Save size={15} />}
-            {saving ? 'Saving…' : 'Save ICP Profile'}
-          </button>
-        )}
       />
-
-      {saveStatus && (
-        <div className={`icp-save-status ${saveStatus.kind}`} role="status" aria-live="polite">
-          {saveStatus.kind === 'success' ? <CheckCircle2 size={16} /> : <AlertCircle size={16} />}
-          <span>{saveStatus.text}</span>
-        </div>
-      )}
-
-      <Panel className="icp-form-panel">
-        <div className="icp-section-heading">
-          <div>
-            <h2>Profile basics</h2>
-            <p>{usesCustom
-              ? 'Used for lead scoring. Qualification uses your criteria below.'
-              : 'Used for lead scoring, and for qualification until you save your own criteria below.'}</p>
-          </div>
-        </div>
-
-        <div className="icp-form-grid">
-          <div className="icp-field full-width">
-            <label htmlFor="icp-name">ICP Profile Name</label>
-            <input
-              id="icp-name"
-              className="form-input"
-              type="text"
-              placeholder="e.g. Mid-Market SaaS Companies"
-              value={name}
-              onChange={(event) => setName(event.target.value)}
-              aria-invalid={Boolean(showError('name'))}
-              aria-describedby={showError('name') ? 'icp-name-error' : 'icp-name-help'}
-            />
-            {showError('name') ? <span className="icp-field-error" id="icp-name-error">{errors.name}</span> : <span className="icp-field-help" id="icp-name-help">A clear name helps your team identify this qualification profile.</span>}
-          </div>
-
-          <div className="icp-field">
-            <label htmlFor="icp-industries"><Building2 size={14} />Target Industry Verticals</label>
-            <input id="icp-industries" className="form-input" type="text" placeholder="SaaS, E-commerce, Financial Services, IT Services" value={industries} onChange={(event) => setIndustries(event.target.value)} />
-            <TokenPreview value={industries} />
-          </div>
-
-          <div className="icp-field">
-            <label htmlFor="icp-geographies"><Globe2 size={14} />Target Geographies</label>
-            <input id="icp-geographies" className="form-input" type="text" placeholder="United States, United Kingdom, India" value={countries} onChange={(event) => setCountries(event.target.value)} />
-            <TokenPreview value={countries} />
-          </div>
-
-          <div className="icp-field full-width">
-            <div className="icp-field-label"><Users size={14} />Employee Headcount Range</div>
-            <p className="icp-field-help">Include companies at both ends of this range.</p>
-            <div className="icp-range-inputs">
-              <div>
-                <label htmlFor="icp-min-employees" className="icp-input-sublabel">Minimum employees</label>
-                <input id="icp-min-employees" className="form-input" type="number" min="0" step="1" value={minEmployees} onChange={(event) => setMinEmployees(event.target.value === '' ? '' : Number(event.target.value))} aria-invalid={Boolean(showError('minEmployees'))} aria-describedby={showError('minEmployees') ? 'icp-min-error' : undefined} />
-                {showError('minEmployees') && <span className="icp-field-error" id="icp-min-error">{errors.minEmployees}</span>}
-              </div>
-              <span className="icp-range-separator" aria-hidden="true">to</span>
-              <div>
-                <label htmlFor="icp-max-employees" className="icp-input-sublabel">Maximum employees</label>
-                <input id="icp-max-employees" className="form-input" type="number" min="0" step="1" value={maxEmployees} onChange={(event) => setMaxEmployees(event.target.value === '' ? '' : Number(event.target.value))} aria-invalid={Boolean(showError('maxEmployees'))} aria-describedby={showError('maxEmployees') ? 'icp-max-error' : undefined} />
-                {showError('maxEmployees') && <span className="icp-field-error" id="icp-max-error">{errors.maxEmployees}</span>}
-              </div>
-            </div>
-          </div>
-
-          <div className="icp-field">
-            <label htmlFor="icp-roles"><BriefcaseBusiness size={14} />Decision-Maker Roles</label>
-            <input id="icp-roles" className="form-input" type="text" placeholder="CTO, CFO, Founder, VP Engineering" value={roles} onChange={(event) => setRoles(event.target.value)} />
-            <TokenPreview value={roles} />
-          </div>
-
-          <div className="icp-field">
-            <label htmlFor="icp-technologies"><Cpu size={14} />Technology Fit Targets</label>
-            <input id="icp-technologies" className="form-input" type="text" placeholder="Salesforce, HubSpot, AWS, Shopify" value={technologies} onChange={(event) => setTechnologies(event.target.value)} />
-            <TokenPreview value={technologies} />
-            <span className="icp-field-help">Used in lead scoring only; a technology mismatch does not disqualify a lead.</span>
-          </div>
-        </div>
-      </Panel>
-
-      <SellerProfilePanel />
 
       <IcpCriteriaPanel
         icpId={icp.id}
-        initial={criteria}
-        usesCustom={usesCustom}
+        initial={rules}
+        configured={configured}
         customFields={customFields}
-        onSaved={() => { void loadCriteria(); }}
+        onSaved={() => { void load(); }}
       />
+
+      <SellerProfilePanel />
     </div>
   );
 }

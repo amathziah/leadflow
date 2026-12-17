@@ -5,6 +5,8 @@ import { BadRequestError } from '../../shared/errors.js';
 import logger from '../../shared/logger.js';
 import { criteriaSchema, evaluateCriteria, legacyCriteria, type Criterion, type FitOutcome } from '../leads/icpCriteria.js';
 import { QualificationService } from '../leads/qualificationService.js';
+import { Prisma } from '@prisma/client';
+import { AppError } from '../../shared/errors.js';
 import { buildCriteriaPrompt, parseDraftedCriteria, CRITERIA_PROMPT_VERSION } from './criteriaAssistant.js';
 import { generate } from '../runtime/modelGateway.js';
 import { MODELS, hasUsableGeminiKey } from '../research/llmClient.js';
@@ -19,11 +21,12 @@ const headcount = z.number().int().min(0);
 const icpFields = {
   name: z.string().trim().min(1).max(200),
   description: z.string().max(2000).nullable().optional(),
-  targetIndustries: stringList,
-  minEmployees: headcount,
-  maxEmployees: headcount,
-  targetCountries: stringList,
-  targetRoles: stringList,
+  // Legacy fields of the retired four fixed checks; rules live in `criteria`.
+  targetIndustries: stringList.optional(),
+  minEmployees: headcount.optional(),
+  maxEmployees: headcount.optional(),
+  targetCountries: stringList.optional(),
+  targetRoles: stringList.optional(),
   requiredTechnologies: stringList.optional(),
   targetSignals: stringList.optional(),
   minScoreThreshold: z.number().int().min(0).max(100).optional(),
@@ -34,7 +37,7 @@ const icpFields = {
 const createIcpSchema = z
   .object(icpFields)
   .strip()
-  .refine((v) => v.minEmployees <= v.maxEmployees, {
+  .refine((v) => (v.minEmployees ?? 0) <= (v.maxEmployees ?? 0), {
     message: 'minEmployees must not exceed maxEmployees',
     path: ['maxEmployees'],
   });
@@ -56,6 +59,38 @@ const parseOrThrow = <T>(schema: z.ZodType<T, z.ZodTypeDef, unknown>, input: unk
   }
   return result.data;
 };
+
+/** The targets LeadFlow used to seed into every new workspace (retired). */
+const SEEDED_TARGETS = {
+  industries: ['B2B SaaS', 'Software', 'FinTech', 'Cloud Infrastructure'],
+  countries: ['US', 'United States', 'UK', 'United Kingdom', 'Canada', 'Australia'],
+  roles: ['CFO', 'VP Finance', 'CEO', 'Founder', 'VP Sales', 'Head of Growth'],
+};
+const sameList = (a: string[], b: string[]) => a.length === b.length && a.every((v, i) => v === b[i]);
+
+/**
+ * What an ICP from before customer-defined rules becomes: still LeadFlow's
+ * seeded targets (nobody chose them) → no rules; edited by a person → their
+ * choices as rules; no targets at all → no rules.
+ */
+export const legacyMigrationFor = (icp: {
+  targetIndustries: string[]; targetCountries: string[]; targetRoles: string[]; requiredTechnologies: string[];
+  minEmployees: number; maxEmployees: number;
+}): { untouchedSeed: boolean; criteria: Criterion[] } => {
+  const untouchedSeed = sameList(icp.targetIndustries, SEEDED_TARGETS.industries)
+    && sameList(icp.targetCountries, SEEDED_TARGETS.countries)
+    && sameList(icp.targetRoles, SEEDED_TARGETS.roles)
+    && icp.minEmployees === 50 && (icp.maxEmployees === 1000 || icp.maxEmployees === 500)
+    && icp.requiredTechnologies.length === 0;
+  const hasTargets = icp.targetIndustries.length + icp.targetCountries.length + icp.targetRoles.length > 0;
+  return { untouchedSeed, criteria: untouchedSeed || !hasTargets ? [] : legacyCriteria(icp) };
+};
+
+export class IcpNotConfiguredError extends AppError {
+  constructor() {
+    super('Your ideal customer profile has no rules yet. Open ICP Studio, describe your customer and save the rules, then run the pipeline.', 409);
+  }
+}
 
 export class IcpService {
   static async getActiveIcp(orgId?: string) {
@@ -96,15 +131,15 @@ export class IcpService {
         orgId: effectiveOrgId,
         name: input.name,
         description: input.description,
-        targetIndustries: input.targetIndustries,
-        minEmployees: input.minEmployees,
-        maxEmployees: input.maxEmployees,
-        targetCountries: input.targetCountries,
-        targetRoles: input.targetRoles,
+        targetIndustries: input.targetIndustries ?? [],
+        minEmployees: input.minEmployees ?? 0,
+        maxEmployees: input.maxEmployees ?? 0,
+        targetCountries: input.targetCountries ?? [],
+        targetRoles: input.targetRoles ?? [],
         requiredTechnologies: input.requiredTechnologies || [],
         targetSignals: input.targetSignals || [],
-        minScoreThreshold: input.minScoreThreshold ?? 70,
-        criteria: input.criteria ?? undefined,
+        minScoreThreshold: input.minScoreThreshold ?? 0,
+        criteria: input.criteria ?? [],
         isActive: true,
       },
     });
@@ -150,11 +185,37 @@ export class IcpService {
     return [...names.values()].sort();
   }
 
-  /** The criteria an ICP applies: its own, or the four fixed checks written as criteria. */
-  static effectiveCriteria(icp: any): { criteria: Criterion[]; custom: boolean } {
+  /** The rules an ICP applies: always the customer's own (possibly none yet). */
+  static rulesOf(icp: any): Criterion[] {
     const parsed = criteriaSchema.safeParse(icp?.criteria ?? []);
-    const own = parsed.success ? parsed.data : [];
-    return own.length ? { criteria: own, custom: true } : { criteria: legacyCriteria(icp), custom: false };
+    return parsed.success ? parsed.data : [];
+  }
+
+  /** Throws when the active ICP has no rules, so no lead is processed against targets nobody chose. */
+  static async assertConfigured(orgId?: string) {
+    const icp = await this.getActiveIcp(orgId);
+    if (!icp || this.rulesOf(icp).length === 0) throw new IcpNotConfiguredError();
+    return icp;
+  }
+
+  /**
+   * One-time move from the retired four fixed checks to rules. An ICP still
+   * holding the targets LeadFlow used to seed (nobody chose them) is cleared;
+   * an ICP someone edited keeps their choices, written as editable rules.
+   * Idempotent: only ICPs whose `criteria` was never set are touched.
+   */
+  static async migrateLegacyProfiles() {
+    const legacy = await prisma.icpProfile.findMany({ where: { criteria: { equals: Prisma.DbNull } } });
+    for (const icp of legacy) {
+      const { untouchedSeed, criteria } = legacyMigrationFor(icp);
+      await prisma.icpProfile.update({
+        where: { id: icp.id },
+        data: untouchedSeed
+          ? { criteria, targetIndustries: [], targetCountries: [], targetRoles: [], targetSignals: [], minEmployees: 0, maxEmployees: 0 }
+          : { criteria: criteria as any },
+      });
+      logger.info(`🎯 ICP "${icp.name}": ${untouchedSeed ? 'cleared the built-in default targets; set up rules in ICP Studio' : `kept as ${criteria.length} rule(s)`}`);
+    }
   }
 
   /**

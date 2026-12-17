@@ -3004,3 +3004,18 @@ input, textarea, select, .form-input, .form-textarea, .form-select { font-size: 
 .li-fit-override { display: flex; align-items: center; gap: 10px; margin: 0; color: var(--text-muted); font-size: 11.5px; }
 .agent-trace-checks li.is-unknown { border-style: dashed; }
 .li-setup-banner { margin-bottom: 4px; }
+
+/* ICP Studio: both steps are matching cards, evenly spaced, one left edge */
+.icp-manager-page { display: flex; flex-direction: column; gap: 20px; }
+.icp-manager-page .page-header { margin-bottom: 4px; }
+.icp-crit-section { margin: 0; }
+.icp-manager-page .icp-crit-panel,
+.icp-manager-page .icp-form-panel { padding: 22px 24px !important; }
+.icp-manager-page .icp-form-panel + .icp-form-panel { margin-top: 0; }
+.icp-crit-heading { margin: 0; padding-bottom: 16px; border-bottom: 1px solid var(--border); }
+.icp-crit-heading p, .icp-offer-heading p { max-width: 760px; }
+.icp-offer-heading { padding-bottom: 16px; margin-bottom: 18px; border-bottom: 1px solid var(--border); }
+.icp-manager-page .icp-section-kicker { display: inline-flex; align-items: center; gap: 6px; margin-bottom: 6px; font-size: 10.5px; font-weight: 600; letter-spacing: .6px; text-transform: uppercase; }
+.icp-crit-describe-row .btn { flex: 0 0 auto; }
+.icp-crit-actions { padding-top: 4px; }
+.icp-manager-page .icp-form-grid .form-textarea { min-height: 120px; line-height: 1.55; }

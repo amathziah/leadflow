@@ -170,8 +170,9 @@ export default function IcpCriteriaPanel({ icpId, initial, configured, customFie
   };
 
   return (
-    <section className="icp-engine-section" aria-labelledby="icp-criteria-title">
-      <div className="icp-section-heading">
+    <section className="icp-crit-section" aria-labelledby="icp-criteria-title">
+      <Panel className="icp-crit-panel">
+      <div className="icp-section-heading icp-crit-heading">
         <div>
           <span className="icp-section-kicker"><ListChecks size={14} />{configured ? 'Your rules' : 'Step 1: describe your customer'}</span>
           <h2 id="icp-criteria-title">{configured ? 'Qualification rules' : 'Who is your ideal customer?'}</h2>
@@ -183,7 +184,6 @@ export default function IcpCriteriaPanel({ icpId, initial, configured, customFie
         </div>
       </div>
 
-      <Panel className="icp-crit-panel">
         <div className="icp-crit-describe">
           <label htmlFor="icp-describe"><Sparkles size={14} />Describe your ideal customer</label>
           <textarea

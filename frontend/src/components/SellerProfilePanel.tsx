@@ -59,6 +59,7 @@ export default function SellerProfilePanel() {
     <Panel className="icp-form-panel">
       <div className="icp-section-heading icp-offer-heading">
         <div>
+          <span className="icp-section-kicker"><Package size={14} />Step 2: what you sell</span>
           <h2>Your offer <span className={`icp-offer-state ${configured ? 'is-set' : ''}`}>{configured ? 'Configured' : 'Not configured'}</span></h2>
           <p>
             The profile above decides <strong>who</strong> you contact; this decides <strong>what you are reaching out about</strong>.
@@ -93,13 +94,13 @@ export default function SellerProfilePanel() {
 
         <div className="icp-field">
           <label htmlFor="seller-value"><ListChecks size={14} />Value propositions</label>
-          <textarea id="seller-value" className="form-textarea" rows={4} placeholder="One per line" value={valueProps} onChange={(event) => setValueProps(event.target.value)} />
+          <textarea id="seller-value" className="form-textarea" rows={6} placeholder="One per line" value={valueProps} onChange={(event) => setValueProps(event.target.value)} />
           <span className="icp-field-help">One per line, up to 8.</span>
         </div>
 
         <div className="icp-field">
           <label htmlFor="seller-proof"><BadgeCheck size={14} />Proof points (optional)</label>
-          <textarea id="seller-proof" className="form-textarea" rows={4} placeholder="Customers or results you can cite, one per line" value={proofPoints} onChange={(event) => setProofPoints(event.target.value)} />
+          <textarea id="seller-proof" className="form-textarea" rows={6} placeholder="Customers or results you can cite, one per line" value={proofPoints} onChange={(event) => setProofPoints(event.target.value)} />
           <span className="icp-field-help">Only real, citable facts. Drafts may quote these.</span>
         </div>
       </div>

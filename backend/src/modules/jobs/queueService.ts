@@ -279,28 +279,59 @@ export class QueueService {
           // Stage 1: Deterministic Qualification Check
           const qual = await this.runTracedStage(job, leadId, companyId, runId, 'ICP qualification',
             () => QualificationService.evaluateLead(leadId),
-            (result) => ({
-              qualified: result.qualification.isQualified,
-              checks: result.qualification.checks,
-              reasons: result.qualification.reasons,
-              disqualificationReasons: result.qualification.disqualificationReasons,
-            })
+            (result) => {
+              const q = result.qualification;
+              // Missing data that enrichment can fill: enrich, then decide.
+              const enrichFirst = q.outcome === 'FIT_REVIEW' && q.canEnrich;
+              return {
+                // null: undecided until enrichment fills the gaps.
+                qualified: q.outcome === 'QUALIFIED' ? true : enrichFirst ? null : false,
+                outcome: q.outcome,
+                mode: q.mode,
+                enrichFirst,
+                checks: q.checks,
+                reasons: q.reasons,
+                disqualificationReasons: q.disqualificationReasons,
+                reviewReasons: q.reviewReasons,
+                missingFields: q.missingFields,
+                fitPoints: q.fitPoints,
+                fitMax: q.fitMax,
+              };
+            }
           );
-          if (qual.qualified !== true) {
-            logger.info(`Lead ${leadId} disqualified deterministically. Pipeline stopped.`);
+          if (qual.qualified !== true && qual.enrichFirst !== true) {
+            logger.info(`Lead ${leadId} ${qual.outcome === 'FIT_REVIEW' ? 'needs a fit review' : 'disqualified deterministically'}. Pipeline stopped.`);
             return;
           }
 
-          // Stage 2: Data Enrichment
-          await this.runTracedStage(job, leadId, companyId, runId, 'Company enrichment',
-            () => EnrichmentService.enrichCompany(companyId),
+          // Stage 2: Data Enrichment (then a re-check if qualification was waiting on it)
+          const enriched = await this.runTracedStage(job, leadId, companyId, runId, 'Company enrichment',
+            async () => {
+              const enrichment = await EnrichmentService.enrichCompany(companyId);
+              const recheck = qual.enrichFirst === true ? (await QualificationService.evaluateLead(leadId)).qualification : null;
+              return { ...enrichment, recheck };
+            },
             (result) => ({
               generatedBy: result.generatedBy,
               fallbackReason: result.fallbackReason,
               fieldsUpdated: result.records.map((record) => ({ field: record.field, source: record.source, confidence: record.confidence })),
               recordsCreated: result.records.length,
+              ...(result.recheck ? {
+                recheck: {
+                  outcome: result.recheck.outcome,
+                  reasons: result.recheck.reasons,
+                  disqualificationReasons: result.recheck.disqualificationReasons,
+                  reviewReasons: result.recheck.reviewReasons,
+                  missingFields: result.recheck.missingFields,
+                },
+              } : {}),
             })
           );
+          const recheck = enriched.recheck as { outcome?: string } | undefined;
+          if (recheck && recheck.outcome !== 'QUALIFIED') {
+            logger.info(`Lead ${leadId} re-checked after enrichment: ${recheck.outcome}. Pipeline stopped.`);
+            return;
+          }
 
           // Stage 3: Signal Detection
           await this.runTracedStage(job, leadId, companyId, runId, 'Market signal detection',

@@ -34,6 +34,7 @@ enum LeadStatus {
   CANDIDATE
   QUALIFIED
   DISQUALIFIED
+  FIT_REVIEW            // a must-have criterion lacks data; a person decides
   RESEARCHING
   OUTREACH_READY
   OUTREACH_PENDING_APPROVAL
@@ -192,6 +193,8 @@ model IcpProfile {
   requiredTechnologies String[]     // e.g. ["Stripe", "Salesforce", "NetSuite"]
   targetSignals        String[]     // e.g. ["HIRING_GROWTH", "FUNDING_ROUND"]
   minScoreThreshold    Int          @default(70)
+  /// Custom qualification criteria (src/modules/leads/icpCriteria.ts). Empty: the four fixed checks above.
+  criteria             Json?
   isActive             Boolean      @default(true)
   createdAt            DateTime     @default(now())
   updatedAt            DateTime     @updatedAt

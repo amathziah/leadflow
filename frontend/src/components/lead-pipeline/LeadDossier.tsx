@@ -1,8 +1,10 @@
+import { useState } from 'react';
 import type { LucideIcon } from 'lucide-react';
 import type { ReactNode } from 'react';
 import {
   ArrowUpRight,
   Ban,
+  HelpCircle,
   Building2,
   Cpu,
   Database,
@@ -39,6 +41,8 @@ type Props = {
   pipelineBusy: boolean;
   onRunPipeline: () => void;
   onOpenOutreachReview?: () => void;
+  /** Records a person's fit decision (QUALIFIED re-runs the pipeline). */
+  onFitDecision?: (decision: 'QUALIFIED' | 'DISQUALIFIED' | 'CLEAR') => Promise<void>;
 };
 
 /** How a section's content relates to the latest run. */
@@ -91,7 +95,11 @@ const provenanceText = (details?: StageDetails) => {
   return `${who}${details.model ? ` · ${details.model}` : ''}`;
 };
 
-export default function LeadDossier({ data, processing, pipelineBusy, onRunPipeline, onOpenOutreachReview }: Props) {
+const CHECK_STATE_TEXT: Record<string, string> = {
+  passed: 'Passed', failed: 'Failed', unknown: 'Missing data', excluded: 'Excluded', not_matched: 'No points',
+};
+
+export default function LeadDossier({ data, processing, pipelineBusy, onRunPipeline, onOpenOutreachReview, onFitDecision }: Props) {
   const { lead, score, signals, research, outreach, agentTrace, evidence } = data;
   const runs = buildRunViews(agentTrace.events, agentTrace.runs);
   const latest = runs[0];
@@ -111,7 +119,25 @@ export default function LeadDossier({ data, processing, pipelineBusy, onRunPipel
   const qualificationStage = stageOf(sourceRun('ICP qualification'), 'ICP qualification');
   const checks: StageDetails['checks'] = qualificationStage?.details.checks || agentTrace.qualification?.metadata?.checks;
   const disqualifyReason = qualificationStage?.details.disqualificationReasons?.[0];
-  const failedReasons = checks ? Object.values(checks).filter((c) => !c.passed && c.reason).map((c) => c.reason) : [];
+  // The latest qualification record: newer than the run trace after a person decides by hand.
+  const qualMeta = agentTrace.qualification?.metadata as {
+    outcome?: string; mode?: string; reviewReasons?: string[]; disqualificationReasons?: string[];
+    fitPoints?: number; fitMax?: number; override?: { decision: string; at: string } | null;
+  } | undefined;
+  const fitReview = lead.status === 'FIT_REVIEW';
+  const override = qualMeta?.override ?? null;
+  const customCriteria = qualMeta?.mode === 'criteria' || qualificationStage?.details.mode === 'criteria';
+  const failedReasons = qualMeta?.disqualificationReasons?.length
+    ? qualMeta.disqualificationReasons
+    : checks ? Object.values(checks).filter((c) => !c.passed && c.reason).map((c) => c.reason) : [];
+  const reviewReasons = qualMeta?.reviewReasons ?? [];
+  const fitPoints = qualMeta?.fitMax ? `${qualMeta.fitPoints ?? 0} / ${qualMeta.fitMax} fit points` : '';
+  const [deciding, setDeciding] = useState(false);
+  const decide = async (decision: 'QUALIFIED' | 'DISQUALIFIED' | 'CLEAR') => {
+    if (!onFitDecision) return;
+    setDeciding(true);
+    try { await onFitDecision(decision); } finally { setDeciding(false); }
+  };
 
   const signalStage = stageOf(sourceRun('Market signal detection'), 'Market signal detection');
   const crawlNote = typeof signalStage?.details.noEvidenceReason === 'string' ? signalStage.details.noEvidenceReason : null;
@@ -188,25 +214,63 @@ export default function LeadDossier({ data, processing, pipelineBusy, onRunPipel
         <section className="li-stop-banner" role="status">
           <span><Ban size={16} /></span>
           <div>
-            <strong>Stopped at ICP qualification</strong>
+            <strong>{override?.decision === 'DISQUALIFIED' ? 'Marked not a fit by you' : 'Stopped at ICP qualification'}</strong>
             {failedReasons.length > 0
               ? <ul>{failedReasons.map((reason) => <li key={reason}>{reason}</li>)}</ul>
               : <p>This lead does not match the ideal customer profile.</p>}
-            <p>Scoring, signals, research and drafting do not run for disqualified leads. Running the pipeline again only repeats this check; to change the outcome, update the ICP or the lead's details.</p>
+            <p>Scoring, signals, research and drafting do not run for disqualified leads. To change the outcome, update the criteria in ICP Studio or the lead's details, or decide by hand.</p>
+            {onFitDecision && (
+              <div className="li-fit-actions">
+                {override
+                  ? <button type="button" className="btn btn-secondary" disabled={deciding || pipelineBusy} onClick={() => decide('CLEAR')}>Undo my decision</button>
+                  : <button type="button" className="btn btn-secondary" disabled={deciding || pipelineBusy} onClick={() => decide('QUALIFIED')}>Qualify anyway and run</button>}
+              </div>
+            )}
           </div>
         </section>
       )}
 
+      {fitReview && (
+        <section className="li-stop-banner is-review" role="status">
+          <span><HelpCircle size={16} /></span>
+          <div>
+            <strong>Needs your fit review</strong>
+            <p>A must-have rule has no data for this lead, even after enrichment, so the pipeline stopped before spending more:</p>
+            {reviewReasons.length > 0 && <ul>{reviewReasons.map((reason) => <li key={reason}>{reason}</li>)}</ul>}
+            {onFitDecision && (
+              <div className="li-fit-actions">
+                <button type="button" className="btn btn-primary" disabled={deciding || pipelineBusy} onClick={() => decide('QUALIFIED')}>It's a fit: continue</button>
+                <button type="button" className="btn btn-secondary" disabled={deciding || pipelineBusy} onClick={() => decide('DISQUALIFIED')}>Not a fit</button>
+              </div>
+            )}
+          </div>
+        </section>
+      )}
+
+      {override?.decision === 'QUALIFIED' && !disqualified && !fitReview && (
+        <p className="li-fit-override">
+          You marked this lead as a fit on {new Date(override.at).toLocaleDateString()}.
+          {onFitDecision && <button type="button" className="li-text-action" disabled={deciding || pipelineBusy} onClick={() => decide('CLEAR')}>Undo</button>}
+        </p>
+      )}
+
       <LatestRunSummary run={latest} />
 
-      <StageSection n={1} icon={Target} title="ICP qualification" description="Four rule-based checks against the active ICP. All must pass." {...sectionProps('ICP qualification')}
-        meta={checks ? (disqualified || stoppedAtQualification(sourceRun('ICP qualification')) ? 'Not a fit' : 'Passed') : 'Not evaluated'}>
+      <StageSection n={1} icon={Target} title="ICP qualification"
+        description={customCriteria ? 'Your criteria from ICP Studio, applied by code. Must-haves decide, exclusions rule out, nice-to-haves add points.' : 'Four rule-based checks against the active ICP. All must pass.'}
+        {...sectionProps('ICP qualification')}
+        meta={checks ? (fitReview ? 'Needs review' : disqualified || stoppedAtQualification(sourceRun('ICP qualification')) ? 'Not a fit' : `Passed${fitPoints ? ` · ${fitPoints}` : ''}`) : 'Not evaluated'}>
         {checks ? (
           <ul className="agent-trace-checks">
             {Object.entries(checks).map(([key, check]) => (
-              <li key={key} className={check.passed ? '' : 'is-failed'}>
-                <span><strong>{checkLabel(key)}</strong><small>{check.reason}</small></span>
-                <span className="agent-trace-check-state">{check.passed ? 'Passed' : 'Failed'}</span>
+              <li key={key} className={check.state === 'unknown' ? 'is-unknown' : check.passed ? '' : 'is-failed'}>
+                <span>
+                  <strong>{check.label || checkLabel(key)}{check.kind === 'nice' ? ' (nice to have)' : check.kind === 'exclude' ? ' (exclusion)' : ''}</strong>
+                  <small>{check.reason}</small>
+                </span>
+                <span className="agent-trace-check-state">
+                  {check.state === 'matched' ? `+${check.points ?? 0}` : check.state ? CHECK_STATE_TEXT[check.state] ?? check.state : check.passed ? 'Passed' : 'Failed'}
+                </span>
               </li>
             ))}
           </ul>
@@ -385,7 +449,9 @@ function StageSection({
       </header>
 
       {neverRan ? (
-        <p className="agent-trace-muted">Not reached: {latest && stoppedAtQualification(latest) ? 'the lead was disqualified at stage 1.' : 'the latest run stopped earlier.'}</p>
+        <p className="agent-trace-muted">Not reached: {latest && stoppedAtQualification(latest)
+          ? (stageOf(latest, 'ICP qualification')?.details.outcome === 'FIT_REVIEW' ? 'the lead is waiting for your fit review.' : 'the lead was disqualified at stage 1.')
+          : 'the latest run stopped earlier.'}</p>
       ) : stale ? (
         <details className="stage-stale">
           <summary>

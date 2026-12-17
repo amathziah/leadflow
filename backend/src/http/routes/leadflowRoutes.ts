@@ -1,6 +1,7 @@
 import { Router, Request, Response } from 'express';
 import { DiscoveryService, RawCompanyInput } from '../../modules/companies/discoveryService.js';
 import { IcpService } from '../../modules/icp/icpService.js';
+import { BadRequestError } from '../../shared/errors.js';
 import { QualificationService } from '../../modules/leads/qualificationService.js';
 import { EnrichmentService } from '../../modules/companies/enrichmentService.js';
 import { SignalEngine } from '../../modules/companies/signalEngine.js';
@@ -91,7 +92,9 @@ router.get('/icp', async (_req: Request, res: Response) => {
   try {
     const active = await IcpService.getActiveIcp();
     const all = await IcpService.listIcps();
-    res.json({ success: true, data: { active, all } });
+    const effective = active ? IcpService.effectiveCriteria(active) : null;
+    const customFields = await IcpService.customFields();
+    res.json({ success: true, data: { active, all, effectiveCriteria: effective?.criteria ?? [], usesCustomCriteria: effective?.custom ?? false, customFields } });
   } catch (error: any) {
     res.status(500).json({ success: false, error: error.message });
   }
@@ -112,6 +115,25 @@ router.put('/icp/:id', async (req: Request, res: Response) => {
     res.json({ success: true, data: updated });
   } catch (error: any) {
     res.status(400).json({ success: false, error: error.message });
+  }
+});
+
+// Custom criteria: draft from plain English (a person reviews before saving)
+// and preview against existing leads (changes nothing).
+router.post('/icp/criteria/draft', async (req: Request, res: Response) => {
+  try {
+    res.json({ success: true, data: await IcpService.draftCriteria(req.body?.description) });
+  } catch (error: any) {
+    const status = error instanceof BadRequestError ? 400 : 502;
+    res.status(status).json({ success: false, error: status === 502 ? `The model could not be reached: ${error.message}` : error.message });
+  }
+});
+
+router.post('/icp/criteria/preview', async (req: Request, res: Response) => {
+  try {
+    res.json({ success: true, data: await IcpService.previewCriteria(req.body?.criteria) });
+  } catch (error: any) {
+    res.status(error instanceof BadRequestError ? 400 : 500).json({ success: false, error: error.message });
   }
 });
 
@@ -203,6 +225,21 @@ router.post('/leads/:id/qualify', async (req: Request, res: Response) => {
     res.json({ success: true, data: result });
   } catch (error: any) {
     res.status(500).json({ success: false, error: error.message });
+  }
+});
+
+// A person decides a lead's fit (usually one waiting in FIT_REVIEW), or clears
+// that decision so the criteria decide again.
+router.post('/leads/:id/fit-decision', async (req: Request, res: Response) => {
+  const decision = req.body?.decision;
+  if (!['QUALIFIED', 'DISQUALIFIED', 'CLEAR'].includes(decision)) {
+    return res.status(400).json({ success: false, error: 'decision must be QUALIFIED, DISQUALIFIED or CLEAR' });
+  }
+  try {
+    const note = typeof req.body?.note === 'string' ? req.body.note : undefined;
+    res.json({ success: true, data: await QualificationService.setFitDecision(req.params.id, decision, note) });
+  } catch (error: any) {
+    res.status(/not found/i.test(error.message) ? 404 : 500).json({ success: false, error: error.message });
   }
 });
 

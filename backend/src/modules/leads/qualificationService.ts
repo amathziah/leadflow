@@ -3,6 +3,8 @@ import { statusAfterPipelineStage } from './leadStatus.js';
 import { IcpService } from '../icp/icpService.js';
 import { ReviewService } from '../outreach/reviewService.js';
 import logger from '../../shared/logger.js';
+import { countryMatches, industryMatches, normalize, roleVerdict } from './icpMatchers.js';
+import { ENRICHABLE_FIELDS, evaluateCriteria, storedCriteria, type FitOutcome, type FitSubject } from './icpCriteria.js';
 
 export interface QualificationResult {
   isQualified: boolean;
@@ -17,181 +19,46 @@ export interface QualificationResult {
   disqualificationReasons: string[];
 }
 
-/**
- * Tokens that describe *how* something is delivered rather than *what market*
- * it serves. When a company's industry is a target industry plus only these,
- * it is still the same vertical ("FinTech SaaS" is FinTech). Anything else
- * left over is a real qualifier that changes the vertical
- * ("Agriculture Software" is agriculture, not software).
- */
-const GENERIC_INDUSTRY_TOKENS = new Set([
-  'saas', 'software', 'platform', 'platforms', 'solutions', 'services', 'technologies',
-  'technology', 'tech', 'systems', 'tools', 'products', 'company', 'inc', 'ltd', 'llc',
-  'corp', 'corporation', 'group', 'co', 'and', 'the', 'b2b', 'cloud', 'digital', 'online',
-  // "Computer Software" (LinkedIn's label), "Software Development",
-  // "Enterprise Software": segment or activity words, not verticals.
-  'computer', 'development', 'enterprise',
-]);
+export interface FitCheck {
+  passed: boolean;
+  reason: string;
+  value?: string | number | null;
+  label?: string;
+  kind?: string;
+  state?: string;
+  points?: number;
+}
 
-/**
- * Target tokens a company label may omit and still be the same vertical.
- * "SaaS" is "B2B SaaS" without its segment word. Without this restriction any
- * subset of a target qualifies, so bare "Infrastructure" (usually civil works)
- * matched "Cloud Infrastructure" and bare "B2B" matched "B2B SaaS".
- */
-const OMITTABLE_TARGET_TOKENS = new Set(['b2b', 'enterprise']);
+/** A lead's qualification, from custom criteria or the four fixed checks. */
+export interface FitResult {
+  outcome: FitOutcome;
+  isQualified: boolean;
+  /** `criteria`: the ICP's own criteria; `fixed`: the four built-in checks. */
+  mode: 'criteria' | 'fixed';
+  checks: Record<string, FitCheck>;
+  reasons: string[];
+  disqualificationReasons: string[];
+  /** Why a person has to decide (must-have data missing). */
+  reviewReasons: string[];
+  missingFields: string[];
+  /** True when every missing field is one enrichment can fill. */
+  canEnrich: boolean;
+  fitPoints: number;
+  fitMax: number;
+  /** Set when a person decided this lead's fit by hand. */
+  override?: FitOverride;
+}
 
-/** Spelled-out industry names mapped to the form ICPs use. */
-const INDUSTRY_SYNONYMS: Array<[string, string]> = [['financial technology', 'fintech']];
+export interface FitOverride {
+  decision: 'QUALIFIED' | 'DISQUALIFIED';
+  at: string;
+  note?: string;
+}
 
-/**
- * Title phrases that mark someone who supports or advises a decision maker
- * rather than being one. Matched as whole phrases: a substring test rejected
- * "VP Sales, International" because "international" contains "intern".
- * Applied after `canonicalRole`, so "of"/"the" are already gone.
- */
-const NON_DECISION_MAKER_MARKERS = [
-  'assistant', 'intern', 'trainee', 'apprentice', 'coordinator', 'receptionist',
-  'secretary', 'chief staff to', 'reports to', 'deputy to', 'support', 'associate',
-  'advisor', 'adviser', 'product owner', 'process owner', 'account owner',
-];
-
-/** Title phrases that mark someone who no longer holds the role. */
-const FORMER_ROLE_MARKERS = ['former', 'ex', 'retired', 'previously', 'past'];
-
-/** Countries written in different ways, mapped to one key per country. */
-const COUNTRY_ALIASES: Record<string, string> = {
-  us: 'us', usa: 'us', 'united states': 'us', 'united states of america': 'us', america: 'us',
-  uk: 'uk', gb: 'uk', 'united kingdom': 'uk', 'great britain': 'uk', britain: 'uk',
-  england: 'uk', scotland: 'uk', wales: 'uk', 'northern ireland': 'uk',
-  ca: 'canada', canada: 'canada',
-  au: 'australia', aus: 'australia', australia: 'australia',
-  in: 'india', ind: 'india', india: 'india',
+const readOverride = (metadata: unknown): FitOverride | undefined => {
+  const o = (metadata as any)?.fitOverride;
+  return o && (o.decision === 'QUALIFIED' || o.decision === 'DISQUALIFIED') ? o : undefined;
 };
-
-/**
- * Lower-case, treat punctuation as a word break, collapse whitespace
- * (including non-breaking spaces). Apostrophes are kept on purpose: splitting
- * "Founder's Associate" would leave the word "founder" standing alone.
- */
-const WORD_BREAKS = new Set('.,/&()[]-–—;:|+'.split(''));
-const normalize = (value: string): string => {
-  // A character loop rather than a regex: this runs on every field of every
-  // lead, and a regex's first-use compilation was the largest single cost of
-  // a cold \`qualify\` call.
-  let out = '';
-  let pendingSpace = false;
-  const lower = value.toLowerCase();
-  for (let i = 0; i < lower.length; i++) {
-    const ch = lower[i];
-    if (WORD_BREAKS.has(ch) || ch.trim() === '') {
-      pendingSpace = out.length > 0;
-    } else {
-      if (pendingSpace) out += ' ';
-      out += ch;
-      pendingSpace = false;
-    }
-  }
-  return out;
-};
-
-const tokenize = (value: string): string[] => normalize(value).split(' ').filter(Boolean);
-
-/**
- * Whole-phrase, word-boundary containment — never a bare substring test.
- * Both arguments are already normalized (lower case, single spaces), so a
- * space-padded `includes` is the same test as a `\b`-style regex without
- * compiling one: regex compilation dominated the cost of `qualify`'s first
- * call, which the eval suite times.
- */
-const containsPhrase = (haystack: string, phrase: string): boolean =>
-  ` ${haystack} `.includes(` ${phrase} `);
-
-const replacePhrase = (haystack: string, phrase: string, replacement: string): string =>
-  containsPhrase(haystack, phrase)
-    ? ` ${haystack} `.split(` ${phrase} `).join(` ${replacement} `).trim()
-    : haystack;
-
-const ROLE_ABBREVIATIONS: Array<[string, string]> = [
-  ['vice president', 'vp'],
-  ['svp', 'senior vp'],
-  ['evp', 'executive vp'],
-  ['avp', 'assistant vp'],
-];
-
-const canonicalIndustry = (value: string): string =>
-  INDUSTRY_SYNONYMS.reduce((acc, [from, to]) => replacePhrase(acc, from, to), normalize(value));
-
-/**
- * A field such as "Payments, FinTech" or "Insurance & FinTech" lists several
- * verticals. Each is matched on its own; the company qualifies if any one is a
- * target. "Agriculture Software" has no separator and stays a single label.
- */
-const LABEL_SEPARATORS = [',', ';', '|', '/', '&'];
-const industryLabels = (value: string): string[] =>
-  LABEL_SEPARATORS.reduce((parts, sep) => parts.flatMap((part) => part.split(sep)), [value])
-    .flatMap((part) => ` ${normalize(part)} `.split(' and '))
-    .map(canonicalIndustry)
-    .filter(Boolean);
-
-/**
- * Canonical form for titles, applied to both the lead's title and the ICP's
- * target roles so they compare like for like: "Vice President of Finance",
- * "VP, Finance" and "VP Finance" all become "vp finance".
- */
-const canonicalRole = (value: string): string => {
-  const role = ROLE_ABBREVIATIONS.reduce((acc, [from, to]) => replacePhrase(acc, from, to), normalize(value));
-  return role
-    .split(' ')
-    .filter((t) => t !== 'of' && t !== 'the')
-    .join(' ');
-};
-
-const matchesIndustryLabel = (label: string, target: string): boolean => {
-  if (!target || !label) return false;
-  if (label === target) return true;
-  const targetTokens = new Set(tokenize(target));
-  const labelTokens = tokenize(label);
-
-  // Narrower label than the target ("SaaS" vs "B2B SaaS"): every word the
-  // company gives is in the target, and the target words it leaves out are
-  // only segment words.
-  if (labelTokens.every((t) => targetTokens.has(t))) {
-    const labelSet = new Set(labelTokens);
-    return [...targetTokens].filter((t) => !labelSet.has(t)).every((t) => OMITTABLE_TARGET_TOKENS.has(t));
-  }
-
-  // Wider label: the target must appear as a whole phrase, and whatever
-  // remains may only be generic delivery words — otherwise it is a different
-  // vertical ("Agriculture Software" is agriculture).
-  if (!containsPhrase(label, target)) return false;
-  return labelTokens.filter((t) => !targetTokens.has(t)).every((t) => GENERIC_INDUSTRY_TOKENS.has(t));
-};
-
-const normalizeCountry = (value: string): string => {
-  // Dots are dropped rather than turned into spaces, so "U.S.A." becomes "usa".
-  const key = normalize(value.split('.').join(''));
-  return COUNTRY_ALIASES[key] ?? key;
-};
-
-/**
- * ICP targets are the same handful of strings on every call, so their
- * canonical forms are computed once per distinct string.
- */
-const memo = (fn: (value: string) => string) => {
-  const cache = new Map<string, string>();
-  return (value: string): string => {
-    let result = cache.get(value);
-    if (result === undefined) {
-      result = fn(value);
-      cache.set(value, result);
-    }
-    return result;
-  };
-};
-const targetIndustry = memo(canonicalIndustry);
-const targetRole = memo(canonicalRole);
-const targetCountry = memo(normalizeCountry);
 
 export class QualificationService {
   /**
@@ -232,14 +99,7 @@ export class QualificationService {
 
     // 1. Industry Match
     const companyIndustry = normalize(company.industry || '');
-    const labels = industryLabels(company.industry || '');
-    const industryPassed =
-      icp.targetIndustries.length === 0 ||
-      (companyIndustry.length > 0 &&
-        icp.targetIndustries.some((ti) => {
-          const target = targetIndustry(ti);
-          return labels.some((label) => matchesIndustryLabel(label, target));
-        }));
+    const industryPassed = industryMatches(company.industry, icp.targetIndustries);
 
     const industryCheck = {
       passed: industryPassed,
@@ -285,11 +145,7 @@ export class QualificationService {
 
     // 3. Country / Geography Match
     const country = (company.country || '').trim().toLowerCase();
-    const normCompanyCountry = normalizeCountry(country);
-    const countryPassed =
-      icp.targetCountries.length === 0 ||
-      (country.length > 0 &&
-        icp.targetCountries.some((tc) => targetCountry(tc) === normCompanyCountry));
+    const countryPassed = countryMatches(company.country, icp.targetCountries);
 
     const countryCheck = {
       passed: countryPassed,
@@ -308,31 +164,11 @@ export class QualificationService {
     }
 
     // 4. Role Match
-    const role = canonicalRole(lead.role || '');
-    const isSupportRole = NON_DECISION_MAKER_MARKERS.some((marker) => containsPhrase(role, marker));
-    const isFormerRole = FORMER_ROLE_MARKERS.some((marker) => containsPhrase(role, marker));
-
-    const rolePassed =
-      icp.targetRoles.length === 0 ||
-      (role.length > 0 &&
-        !isSupportRole &&
-        !isFormerRole &&
-        icp.targetRoles.some((tr) => {
-          const canonicalTarget = targetRole(tr);
-          if (!canonicalTarget) return false;
-          if (role === canonicalTarget) return true;
-          if (containsPhrase(role, canonicalTarget)) return true;
-          // Recognised equivalents, matched on whole words only.
-          if (canonicalTarget.includes('cfo') && containsPhrase(role, 'chief financial officer')) return true;
-          if (canonicalTarget.includes('ceo') && containsPhrase(role, 'chief executive officer')) return true;
-          if (
-            canonicalTarget.includes('founder') &&
-            (containsPhrase(role, 'co founder') || containsPhrase(role, 'owner'))
-          ) {
-            return true;
-          }
-          return false;
-        }));
+    const verdict = roleVerdict(lead.role, icp.targetRoles);
+    const rolePassed = verdict.matched;
+    const isSupportRole = verdict.support;
+    const isFormerRole = verdict.former;
+    const role = verdict.known ? 'known' : '';
 
     const roleCheck = {
       passed: rolePassed,
@@ -370,6 +206,79 @@ export class QualificationService {
     };
   }
 
+  /** What the criteria evaluator knows about a lead and its company. */
+  static subjectFor(lead: any): FitSubject {
+    const company = lead.company ?? {};
+    const custom = (lead.metadata as any)?.custom;
+    return {
+      industry: company.industry || lead.industry,
+      country: company.country,
+      role: lead.role || lead.contactRole,
+      employeeCount: company.employeeCount,
+      fundingStage: company.fundingStage || lead.fundingStage,
+      technologies: company.technologies?.length ? company.technologies : lead.technologies,
+      city: company.city,
+      companyName: company.name || lead.companyName,
+      domain: company.domain,
+      email: lead.email,
+      custom: custom && typeof custom === 'object' ? custom : null,
+    };
+  }
+
+  /** Qualifies a lead against an ICP without touching the database. */
+  static assess(lead: any, icp: any): FitResult {
+    const criteria = storedCriteria(icp.criteria);
+    let result: FitResult;
+    if (criteria.length) {
+      const fit = evaluateCriteria(this.subjectFor(lead), criteria);
+      result = {
+        outcome: fit.outcome,
+        isQualified: fit.outcome === 'QUALIFIED',
+        mode: 'criteria',
+        checks: Object.fromEntries(fit.results.map((r) => [r.id, { passed: r.passed, reason: r.reason, value: r.value, label: r.label, kind: r.kind, state: r.state, points: r.points }])),
+        reasons: fit.reasons,
+        disqualificationReasons: fit.disqualificationReasons,
+        reviewReasons: fit.reviewReasons,
+        missingFields: fit.missingFields,
+        canEnrich: fit.missingFields.length > 0 && fit.missingFields.every((f) => ENRICHABLE_FIELDS.has(f)),
+        fitPoints: fit.fitPoints,
+        fitMax: fit.fitMax,
+      };
+    } else {
+      const subject = this.subjectFor(lead);
+      const fixed = this.qualify(subject, { role: subject.role, fullName: lead.fullName || lead.contactName }, icp);
+      result = {
+        outcome: fixed.isQualified ? 'QUALIFIED' : 'DISQUALIFIED',
+        isQualified: fixed.isQualified,
+        mode: 'fixed',
+        checks: fixed.checks,
+        reasons: fixed.reasons,
+        disqualificationReasons: fixed.disqualificationReasons,
+        reviewReasons: [],
+        missingFields: [],
+        canEnrich: false,
+        fitPoints: 0,
+        fitMax: 0,
+      };
+    }
+
+    const override = readOverride(lead.metadata);
+    if (override) {
+      const note = `Decided by a person on ${new Date(override.at).toLocaleDateString('en-GB')}: ${override.decision === 'QUALIFIED' ? 'a fit' : 'not a fit'}${override.note ? ` (${override.note})` : ''}`;
+      result = {
+        ...result,
+        outcome: override.decision,
+        isQualified: override.decision === 'QUALIFIED',
+        override,
+        canEnrich: false,
+        reasons: override.decision === 'QUALIFIED' ? [note, ...result.reasons] : result.reasons,
+        disqualificationReasons: override.decision === 'DISQUALIFIED' ? [note, ...result.disqualificationReasons] : [],
+        reviewReasons: [],
+      };
+    }
+    return result;
+  }
+
   /**
    * Qualifies a lead in the database and updates statuses deterministically.
    */
@@ -391,24 +300,15 @@ export class QualificationService {
       throw new Error('No active ICP Profile configured.');
     }
 
-    const result = this.qualify(
-      {
-        industry: lead.company.industry || lead.industry,
-        employeeCount: lead.company.employeeCount,
-        country: lead.company.country,
-      },
-      {
-        role: lead.role || lead.contactRole,
-        fullName: lead.fullName || lead.contactName,
-      },
-      icp
-    );
-
-    const newStatus = result.isQualified ? 'QUALIFIED' : 'DISQUALIFIED';
-    const disqualificationReason = result.isQualified ? null : result.disqualificationReasons.join('; ');
+    const result = this.assess(lead, icp);
+    const newStatus = result.outcome;
+    const disqualificationReason =
+      result.outcome === 'DISQUALIFIED' ? result.disqualificationReasons.join('; ')
+      : result.outcome === 'FIT_REVIEW' ? `Needs fit review: ${result.reviewReasons.join('; ')}`
+      : null;
 
     // Update Company status if it was in candidate state
-    if (lead.company.status === 'CANDIDATE') {
+    if (lead.company.status === 'CANDIDATE' && result.outcome !== 'FIT_REVIEW') {
       await prisma.company.update({
         where: { id: lead.company.id },
         data: {
@@ -420,7 +320,7 @@ export class QualificationService {
 
     // A lead that no longer fits must not keep sendable drafts from earlier runs.
     if (!result.isQualified) {
-      await ReviewService.supersedeOpenDrafts(lead.id, `Lead disqualified: ${disqualificationReason}`);
+      await ReviewService.supersedeOpenDrafts(lead.id, result.outcome === 'FIT_REVIEW' ? 'Lead needs a fit review' : `Lead disqualified: ${disqualificationReason}`);
     }
 
     // Update Lead status
@@ -438,14 +338,21 @@ export class QualificationService {
           leadId: lead.id,
           companyId: lead.company.id,
           eventType: 'QUALIFICATION_EVALUATED',
-          deltaDescription: `ICP qualification ${result.isQualified ? 'passed' : 'failed'} against ${icp.name}.`,
+          deltaDescription: `ICP qualification ${result.outcome === 'QUALIFIED' ? 'passed' : result.outcome === 'FIT_REVIEW' ? 'needs review' : 'failed'} against ${icp.name}.`,
           metadata: {
             icpId: icp.id,
             icpName: icp.name,
             isQualified: result.isQualified,
+            outcome: result.outcome,
+            mode: result.mode,
             checks: result.checks,
             reasons: result.reasons,
             disqualificationReasons: result.disqualificationReasons,
+            reviewReasons: result.reviewReasons,
+            missingFields: result.missingFields,
+            fitPoints: result.fitPoints,
+            fitMax: result.fitMax,
+            override: result.override ?? null,
           } as any,
         },
       });
@@ -453,7 +360,21 @@ export class QualificationService {
       logger.warn(`Could not persist qualification trace for lead ${lead.id}: ${error.message}`);
     }
 
-    logger.info(`⚖️ Evaluated Lead ${lead.fullName} (${lead.companyName}): ${newStatus}. Passed checks: ${result.reasons.length}`);
+    logger.info(`⚖️ Evaluated Lead ${lead.fullName} (${lead.companyName}): ${newStatus} (${result.mode}).`);
     return { lead: updatedLead, qualification: result };
+  }
+
+  /**
+   * Records a person's fit decision on a lead (typically one in FIT_REVIEW),
+   * or clears it. Later runs follow the decision until it is cleared.
+   */
+  static async setFitDecision(leadId: string, decision: 'QUALIFIED' | 'DISQUALIFIED' | 'CLEAR', note?: string) {
+    const lead = await prisma.lead.findUnique({ where: { id: leadId } });
+    if (!lead) throw new Error(`Lead not found: ${leadId}`);
+    const metadata = { ...((lead.metadata as Record<string, unknown>) ?? {}) };
+    if (decision === 'CLEAR') delete metadata.fitOverride;
+    else metadata.fitOverride = { decision, at: new Date().toISOString(), ...(note ? { note: note.slice(0, 300) } : {}) };
+    await prisma.lead.update({ where: { id: leadId }, data: { metadata: metadata as any } });
+    return this.evaluateLead(leadId);
   }
 }

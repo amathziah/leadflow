@@ -10,7 +10,8 @@ export interface StageDetails {
   durationMs?: number;
   qualified?: boolean;
   disqualificationReasons?: string[];
-  checks?: Record<string, { passed: boolean; reason: string }>;
+  checks?: Record<string, { passed: boolean; reason: string; label?: string; kind?: string; state?: string; points?: number }>;
+  outcome?: string;
   [key: string]: unknown;
 }
 
@@ -134,6 +135,16 @@ export const runOutcome = (run: RunView): string => {
   }
   const failed = run.stages.find((s) => s.status === 'FAILED');
   if (failed) return `Failed at ${failed.stage}${failed.details.error ? `: ${failed.details.error}` : ''}`;
+  const qualification = stageOf(run, 'ICP qualification')?.details;
+  if (qualification?.outcome === 'FIT_REVIEW' && qualification.qualified === false) {
+    return `Needs your fit review: ${(qualification.reviewReasons as string[] | undefined)?.[0] ?? 'a must-have rule has no data'}`;
+  }
+  const recheck = stageOf(run, 'Company enrichment')?.details.recheck as { outcome?: string; reviewReasons?: string[]; disqualificationReasons?: string[] } | undefined;
+  if (recheck && recheck.outcome !== 'QUALIFIED') {
+    return recheck.outcome === 'FIT_REVIEW'
+      ? `Enriched, still missing data: needs your fit review${recheck.reviewReasons?.[0] ? ` (${recheck.reviewReasons[0]})` : ''}`
+      : `Disqualified after enrichment${recheck.disqualificationReasons?.[0] ? `: ${recheck.disqualificationReasons[0]}` : ''}`;
+  }
   if (stoppedAtQualification(run)) {
     const reason = stageOf(run, 'ICP qualification')?.details.disqualificationReasons?.[0];
     return `Disqualified at ICP qualification${reason ? `: ${reason}` : ''}`;

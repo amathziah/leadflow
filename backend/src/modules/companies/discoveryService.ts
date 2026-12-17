@@ -15,6 +15,10 @@ export interface RawCompanyInput {
   fullName?: string;
   email?: string;
   linkedinUrl?: string;
+  fundingStage?: string;
+  technologies?: string[];
+  /** Columns the importer has no field for, by their original header; usable as `custom:<header>` ICP criteria. */
+  custom?: Record<string, string>;
   source?: string;
 }
 
@@ -98,6 +102,8 @@ export class DiscoveryService {
               employeeCount: item.employeeCount ? Number(item.employeeCount) : null,
               country: item.country || null,
               city: item.city || null,
+              fundingStage: item.fundingStage || null,
+              technologies: item.technologies ?? [],
               status: 'CANDIDATE', // Crucial rule: starts as CANDIDATE
               metadata: {
                 discoverySource: source,
@@ -159,6 +165,7 @@ export class DiscoveryService {
               website: company.website,
               industry: company.industry,
               linkedinUrl: item.linkedinUrl || existingLead.linkedinUrl,
+              ...(item.custom ? { metadata: { ...((existingLead.metadata as Record<string, unknown>) ?? {}), custom: { ...(((existingLead.metadata as any)?.custom) ?? {}), ...item.custom } } } : {}),
             },
           });
           result.duplicatesSkipped++;
@@ -182,6 +189,7 @@ export class DiscoveryService {
               metadata: {
                 discoverySource: source,
                 companyDomain: domain,
+                ...(item.custom ? { custom: item.custom } : {}),
               },
             },
           });
@@ -211,7 +219,8 @@ export class DiscoveryService {
     if (lines.length < 2) return [];
 
     // Parse header
-    const headers = this.parseCsvLine(lines[0]).map((h) => h.toLowerCase().trim().replace(/[\s_-]+/g, ''));
+    const rawHeaders = this.parseCsvLine(lines[0]).map((h) => h.trim());
+    const headers = rawHeaders.map((h) => h.toLowerCase().replace(/[\s_-]+/g, ''));
     const rows: RawCompanyInput[] = [];
 
     for (let i = 1; i < lines.length; i++) {
@@ -223,7 +232,11 @@ export class DiscoveryService {
         const val = values[index]?.trim() || '';
         if (!val) return;
 
-        if (header.includes('company') || header === 'name' || header === 'organization') {
+        if (header.includes('funding') || header === 'stage') {
+          record.fundingStage = val;
+        } else if (header.includes('technolog') || header.includes('techstack') || header === 'tech' || header === 'stack') {
+          record.technologies = val.split(/[;,|]/).map((t: string) => t.trim()).filter(Boolean);
+        } else if (header.includes('company') || header === 'name' || header === 'organization') {
           record.name = val;
         } else if (header.includes('domain') || header.includes('website') || header === 'url') {
           record.domain = val;
@@ -245,6 +258,8 @@ export class DiscoveryService {
           record.email = val;
         } else if (header.includes('linkedin')) {
           record.linkedinUrl = val;
+        } else if (rawHeaders[index]) {
+          (record.custom ??= {})[rawHeaders[index].slice(0, 60)] = val.slice(0, 500);
         }
       });
 
@@ -261,6 +276,9 @@ export class DiscoveryService {
           contactName: record.contactName,
           email: record.email,
           linkedinUrl: record.linkedinUrl,
+          fundingStage: record.fundingStage,
+          technologies: record.technologies,
+          custom: record.custom,
         });
       }
     }

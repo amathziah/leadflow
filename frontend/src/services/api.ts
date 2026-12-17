@@ -366,6 +366,45 @@ export interface IcpProfileData {
   targetRoles: string[];
   requiredTechnologies: string[];
   isActive: boolean;
+  /** Custom qualification criteria; empty or missing means the four built-in checks. */
+  criteria?: IcpCriterion[] | null;
+}
+
+export type CriterionKind = 'must' | 'nice' | 'exclude';
+export type CriterionOperator = 'any_of' | 'all_of' | 'between' | 'at_least' | 'at_most' | 'is_known';
+
+/** One qualification rule (backend `src/modules/leads/icpCriteria.ts`). */
+export interface IcpCriterion {
+  id: string;
+  label?: string;
+  field: string;
+  operator: CriterionOperator;
+  values?: string[];
+  min?: number | null;
+  max?: number | null;
+  kind: CriterionKind;
+  weight?: number;
+  ifUnknown?: 'review' | 'fail' | 'pass';
+}
+
+export type FitOutcome = 'QUALIFIED' | 'FIT_REVIEW' | 'DISQUALIFIED';
+
+export interface IcpResponse {
+  active: IcpProfileData;
+  all: IcpProfileData[];
+  /** What qualification applies: the ICP's criteria, or the built-in checks written as criteria. */
+  effectiveCriteria: IcpCriterion[];
+  usesCustomCriteria: boolean;
+  /** Extra CSV columns, usable as `custom:<name>`. */
+  customFields: string[];
+}
+
+export interface CriteriaPreview {
+  total: number;
+  counts: Record<FitOutcome, number>;
+  changed: number;
+  examples: Record<FitOutcome, Array<{ leadId: string; companyName: string; contact: string; reason: string | null }>>;
+  perCriterion: Record<string, { failed: number; unknown: number; matched: number }>;
 }
 
 export interface SellerProfileData {
@@ -392,9 +431,38 @@ export const api = {
 
   // ICP
   // Through `request` so a rejected save throws instead of reporting success.
-  async fetchIcp(): Promise<{ active: IcpProfileData; all: IcpProfileData[] }> {
-    const json = await request<{ data: { active: IcpProfileData; all: IcpProfileData[] } }>('/icp');
+  async fetchIcp(): Promise<IcpResponse> {
+    const json = await request<{ data: IcpResponse }>('/icp');
     return json.data;
+  },
+
+  /** Drafts criteria from a plain-English description; nothing is saved. */
+  async draftCriteria(description: string): Promise<{ criteria: IcpCriterion[]; notes: string[] }> {
+    const json = await request<{ data: { criteria: IcpCriterion[]; notes: string[] } }>('/icp/criteria/draft', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ description }),
+    });
+    return json.data;
+  },
+
+  /** How criteria would sort existing leads; changes nothing. */
+  async previewCriteria(criteria: IcpCriterion[]): Promise<CriteriaPreview> {
+    const json = await request<{ data: CriteriaPreview }>('/icp/criteria/preview', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ criteria }),
+    });
+    return json.data;
+  },
+
+  /** A person's fit decision on a lead, or CLEAR to let the criteria decide again. */
+  async setFitDecision(id: string, decision: 'QUALIFIED' | 'DISQUALIFIED' | 'CLEAR', note?: string) {
+    return request(`/leads/${id}/fit-decision`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ decision, note }),
+    });
   },
 
   async updateIcp(id: string, data: Partial<IcpProfileData>) {

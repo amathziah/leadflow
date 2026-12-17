@@ -25,6 +25,7 @@ const statusLabel = (status: string) => {
   switch (status) {
     case 'QUALIFIED': return 'Qualified';
     case 'DISQUALIFIED': return 'Disqualified';
+    case 'FIT_REVIEW': return 'Needs fit review';
     case 'OUTREACH_READY':
     case 'OUTREACH_PENDING_APPROVAL': return 'Review ready';
     case 'OUTREACH_SENT': return 'Dispatched';
@@ -37,7 +38,7 @@ const statusLabel = (status: string) => {
 
 // A disqualified lead's stored score is from an earlier run, so it is not shown.
 const scoreLabel = (score: number | null, status: string) =>
-  status === 'DISQUALIFIED' ? 'Not a fit' : score === null ? 'Unscored' : `${score} / 100`;
+  status === 'DISQUALIFIED' ? 'Not a fit' : status === 'FIT_REVIEW' ? 'Your call' : score === null ? 'Unscored' : `${score} / 100`;
 
 export default function LeadCard({ lead, selected, processing, disabled, onSelect, onRun }: Props) {
   // The list loads only the latest few signals; the count covers all of them.

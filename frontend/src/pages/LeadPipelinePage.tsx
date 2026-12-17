@@ -29,6 +29,7 @@ const STATUS_FILTERS = [
   ['OUTREACH_READY', 'Outreach ready'],
   ['CONTACTED', 'Outreach sent'],
   ['RESPONDED', 'Responded'],
+  ['FIT_REVIEW', 'Needs fit review'],
   ['DISQUALIFIED', 'Disqualified'],
 ] as const;
 
@@ -111,6 +112,24 @@ export default function LeadPipelinePage({
   }, [activeLeadId]);
 
   const refreshLeads = () => setReloadKey((key) => key + 1);
+
+  /** A person's fit decision on a lead. "A fit" re-runs the pipeline so the lead moves on. */
+  const handleFitDecision = async (id: string, decision: 'QUALIFIED' | 'DISQUALIFIED' | 'CLEAR') => {
+    setError(null);
+    try {
+      await api.setFitDecision(id, decision);
+      if (decision === 'QUALIFIED') {
+        await handleRunPipeline(id);
+        return;
+      }
+      const latest = await api.fetchLead360(id);
+      if (selectedLeadIdRef.current === id) setLead360(latest);
+      refreshLeads();
+      setNotice(decision === 'DISQUALIFIED' ? 'Marked as not a fit.' : 'Your decision was cleared; the criteria decide again on the next run.');
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'Could not record the decision.');
+    }
+  };
 
   const handleSearch = (event: FormEvent<HTMLFormElement>) => {
     event.preventDefault();
@@ -295,6 +314,7 @@ export default function LeadPipelinePage({
               processing={processingId === activeLeadId}
               pipelineBusy={processingId !== null}
               onOpenOutreachReview={onOpenOutreachReview}
+              onFitDecision={(decision) => activeLeadId ? handleFitDecision(activeLeadId, decision) : Promise.resolve()}
             />
           ) : (
             <InlineState icon={Building2} title="Select a lead" detail="Choose an account from the list to inspect its qualification, score, evidence, and agent activity." />

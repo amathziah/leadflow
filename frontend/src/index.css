@@ -2959,3 +2959,47 @@ input, textarea, select, .form-input, .form-textarea, .form-select { font-size: 
 @media (max-width: 1360px) {
   .icp-condition-list { grid-template-columns: repeat(2, minmax(0, 1fr)); }
 }
+
+/* ---------- Custom ICP criteria (IcpCriteriaPanel) ---------- */
+.icp-crit-panel { display: flex; flex-direction: column; gap: 16px; padding: 20px 22px; }
+.icp-crit-describe { display: flex; flex-direction: column; gap: 8px; padding-bottom: 16px; border-bottom: 1px solid var(--border); }
+.icp-crit-describe > label { display: flex; align-items: center; gap: 6px; color: var(--text-primary); font-size: 12px; font-weight: 600; }
+.icp-crit-describe textarea { resize: vertical; min-height: 70px; font-size: 12.5px; line-height: 1.5; }
+.icp-crit-describe-row { display: flex; align-items: center; justify-content: space-between; gap: 12px; }
+.icp-crit-notes { margin: 0; padding: 8px 10px 8px 26px; border: 1px dashed var(--warning-border); border-radius: var(--radius-sm); color: var(--text-secondary); font-size: 11.5px; line-height: 1.5; }
+.icp-crit-list { display: flex; flex-direction: column; gap: 8px; margin: 0; padding: 0; list-style: none; }
+.icp-crit-row { display: grid; grid-template-columns: 22px minmax(0, 1fr) 28px; align-items: center; gap: 8px; padding: 10px 10px 10px 8px; border: 1px solid var(--border); border-left-width: 3px; border-radius: var(--radius-md); background: var(--bg-elevated); }
+.icp-crit-row.is-must { border-left-color: var(--brand); }
+.icp-crit-row.is-exclude { border-left-color: var(--danger-border); border-left-style: dashed; }
+.icp-crit-row.is-nice { border-left-color: var(--border-strong); }
+.icp-crit-n { color: var(--text-muted); font-size: 11px; text-align: center; }
+.icp-crit-fields { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; min-width: 0; }
+.icp-crit-fields .form-input { width: auto; min-height: 32px; padding: 5px 8px; font-size: 12px; }
+.icp-crit-fields .icp-crit-values { flex: 1 1 220px; min-width: 160px; }
+.icp-crit-fields .icp-crit-num { width: 92px; }
+.icp-crit-and, .icp-crit-inline { display: inline-flex; align-items: center; gap: 5px; color: var(--text-muted); font-size: 11.5px; }
+.icp-crit-remove { display: grid; width: 28px; height: 28px; place-items: center; border: 0; border-radius: var(--radius-sm); background: transparent; color: var(--text-muted); cursor: pointer; }
+.icp-crit-remove:hover { background: var(--bg-muted); color: var(--text-primary); }
+.icp-crit-meta { grid-column: 2 / 3; display: flex; flex-wrap: wrap; gap: 4px 14px; color: var(--text-muted); font-size: 11px; }
+.icp-crit-stats { color: var(--text-secondary); font-weight: 600; }
+.icp-crit-empty { padding: 14px; border: 1px dashed var(--border); border-radius: var(--radius-md); color: var(--text-muted); font-size: 12px; text-align: center; }
+.icp-crit-actions { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; }
+.icp-crit-spacer { flex: 1; }
+.icp-crit-preview { display: flex; flex-direction: column; gap: 12px; padding: 14px; border: 1px solid var(--border); border-radius: var(--radius-md); background: var(--bg-muted); }
+.icp-crit-preview-counts { display: flex; flex-wrap: wrap; align-items: baseline; gap: 8px 18px; }
+.icp-crit-preview-counts span { display: inline-flex; align-items: baseline; gap: 6px; color: var(--text-secondary); font-size: 12px; }
+.icp-crit-preview-counts strong { color: var(--text-primary); font-size: 20px; font-weight: 650; }
+.icp-crit-preview-counts small { flex-basis: 100%; color: var(--text-muted); font-size: 11px; }
+.icp-crit-preview-examples { display: grid; grid-template-columns: repeat(auto-fit, minmax(220px, 1fr)); gap: 12px; }
+.icp-crit-preview-examples h4 { margin: 0 0 6px; color: var(--text-secondary); font-size: 11px; font-weight: 600; text-transform: uppercase; letter-spacing: .4px; }
+.icp-crit-preview-examples ul { display: flex; flex-direction: column; gap: 6px; margin: 0; padding: 0; list-style: none; }
+.icp-crit-preview-examples li { color: var(--text-primary); font-size: 12px; line-height: 1.4; }
+.icp-crit-preview-examples li span { color: var(--text-muted); }
+.icp-crit-preview-examples li small { display: block; color: var(--text-muted); font-size: 11px; }
+
+/* ---------- Fit review in the lead view ---------- */
+.li-stop-banner.is-review { border-style: dashed; }
+.li-fit-actions { display: flex; flex-wrap: wrap; gap: 8px; margin-top: 10px; }
+.li-fit-actions .btn { min-height: 30px; padding: 5px 12px; font-size: 12px; }
+.li-fit-override { display: flex; align-items: center; gap: 10px; margin: 0; color: var(--text-muted); font-size: 11.5px; }
+.agent-trace-checks li.is-unknown { border-style: dashed; }

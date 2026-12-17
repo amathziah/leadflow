@@ -17,6 +17,8 @@ export const LEAD_STATUS_GROUPS = {
   NOT_YET_QUALIFIED: ['NEW', 'CANDIDATE'],
   /** Failed deterministic qualification; the pipeline stopped. */
   DISQUALIFIED: ['DISQUALIFIED'],
+  /** A must-have criterion lacks data even after enrichment; a person decides. */
+  NEEDS_FIT_REVIEW: ['FIT_REVIEW'],
   /** Passed qualification and has not been contacted yet. */
   QUALIFIED_IN_PROGRESS: ['QUALIFIED', 'RESEARCHING', 'OUTREACH_PENDING_APPROVAL', 'OUTREACH_READY'],
   /** Passed qualification and was contacted. */

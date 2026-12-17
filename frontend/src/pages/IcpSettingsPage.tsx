@@ -1,6 +1,7 @@
 import { useEffect, useState } from 'react';
 import { api } from '../services/api';
-import type { IcpProfileData } from '../services/api';
+import type { IcpCriterion, IcpProfileData } from '../services/api';
+import IcpCriteriaPanel from '../components/IcpCriteriaPanel';
 import SellerProfilePanel from '../components/SellerProfilePanel';
 import PageHeader from '../components/ui/PageHeader';
 import Panel from '../components/ui/Panel';
@@ -8,14 +9,11 @@ import {
   AlertCircle,
   BriefcaseBusiness,
   Building2,
-  Check,
   CheckCircle2,
   Cpu,
   Globe2,
-  MapPin,
   RefreshCw,
   Save,
-  ShieldCheck,
   Target,
   Users,
 } from 'lucide-react';
@@ -50,6 +48,16 @@ export default function IcpSettingsPage() {
   const [countries, setCountries] = useState('');
   const [roles, setRoles] = useState('');
   const [technologies, setTechnologies] = useState('');
+  const [criteria, setCriteria] = useState<IcpCriterion[]>([]);
+  const [usesCustom, setUsesCustom] = useState(false);
+  const [customFields, setCustomFields] = useState<string[]>([]);
+
+  const loadCriteria = async () => {
+    const res = await api.fetchIcp();
+    setCriteria(res.effectiveCriteria ?? []);
+    setUsesCustom(Boolean(res.usesCustomCriteria));
+    setCustomFields(res.customFields ?? []);
+  };
 
   useEffect(() => {
     const loadIcp = async () => {
@@ -65,6 +73,9 @@ export default function IcpSettingsPage() {
           setCountries(res.active.targetCountries.join(', '));
           setRoles(res.active.targetRoles.join(', '));
           setTechnologies(res.active.requiredTechnologies.join(', '));
+          setCriteria(res.effectiveCriteria ?? []);
+          setUsesCustom(Boolean(res.usesCustomCriteria));
+          setCustomFields(res.customFields ?? []);
         }
       } catch (error) {
         console.error('Failed to load ICP profile:', error);
@@ -100,6 +111,7 @@ export default function IcpSettingsPage() {
         requiredTechnologies: technologies.split(',').map((value) => value.trim()).filter(Boolean),
       });
       setSaveStatus({ kind: 'success', text: 'ICP profile saved successfully.' });
+      if (!usesCustom) await loadCriteria();
       window.setTimeout(() => setSaveStatus(null), 3500);
     } catch (error) {
       const message = error instanceof Error ? error.message : 'Unable to save the ICP profile.';
@@ -145,8 +157,10 @@ export default function IcpSettingsPage() {
       <Panel className="icp-form-panel">
         <div className="icp-section-heading">
           <div>
-            <h2>Profile criteria</h2>
-            <p>Set firmographic and role signals for an account to enter the qualified pipeline.</p>
+            <h2>Profile basics</h2>
+            <p>{usesCustom
+              ? 'Used for lead scoring. Qualification uses your criteria below.'
+              : 'Used for lead scoring, and for qualification until you save your own criteria below.'}</p>
           </div>
         </div>
 
@@ -213,33 +227,13 @@ export default function IcpSettingsPage() {
 
       <SellerProfilePanel />
 
-      <section className="icp-engine-section" aria-labelledby="icp-engine-title">
-        <div className="icp-section-heading">
-          <div>
-            <span className="icp-section-kicker"><ShieldCheck size={14} />Transparent qualification</span>
-            <h2 id="icp-engine-title">Deterministic Qualification Engine</h2>
-            <p>All four checks must pass. Empty target lists skip that check; missing headcount passes provisionally.</p>
-          </div>
-        </div>
-
-        <Panel className="icp-logic-panel">
-          <div className="icp-condition-list">
-            {[
-              { icon: Building2, label: 'Industry match', detail: 'Normalized industry terms match a target vertical; an empty list skips this check.' },
-              { icon: Users, label: 'Headcount check', detail: 'The count is within the inclusive range. Unknown counts pass provisionally.' },
-              { icon: MapPin, label: 'Geography match', detail: 'The country matches a target geography; an empty list skips this check.' },
-              { icon: BriefcaseBusiness, label: 'Role match', detail: 'The title matches a target persona; support roles are rejected.' },
-            ].map(({ icon: Icon, label, detail }, index) => (
-              <div className="icp-condition" key={label}>
-                <span className="icp-condition-icon"><Icon size={15} /></span>
-                <span className="icp-condition-copy"><strong>{label}</strong><small>{detail}</small></span>
-                {index < 3 && <span className="icp-and">AND</span>}
-                {index === 3 && <Check size={16} className="icp-condition-check" aria-label="Final condition" />}
-              </div>
-            ))}
-          </div>
-        </Panel>
-      </section>
+      <IcpCriteriaPanel
+        icpId={icp.id}
+        initial={criteria}
+        usesCustom={usesCustom}
+        customFields={customFields}
+        onSaved={() => { void loadCriteria(); }}
+      />
     </div>
   );
 }

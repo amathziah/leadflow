@@ -1,8 +1,14 @@
 # LeadFlow AI
 
-LeadFlow turns a company list into researched, ICP-qualified prospects and evidence-grounded outreach drafts. A person reviews each draft before delivery. Qualification and scoring use deterministic code; AI is used for research synthesis, enrichment, signal detection, and copy generation, with provenance and fallbacks exposed in the product.
+LeadFlow turns a company list into researched, qualified prospects and evidence-grounded outreach drafts. Each business defines its own ideal customer profile as rules (LeadFlow ships no built-in targets); code applies those rules to qualify and score every lead. AI drafts the rules from a plain-English description, enriches missing fields, finds signals in stored web pages, researches each company and writes the outreach, with every claim citing a source and checked by a verifier. A person reviews each draft before delivery.
 
-For the full design — pipeline stages, agent contracts, provenance, queue and limits — see [ARCHITECTURE.md](ARCHITECTURE.md) ([PDF](docs/LeadFlow-Architecture.pdf)). For current results, open problems and next-phase goals, see the [research report](docs/RESEARCH-REPORT.md) ([PDF](docs/LeadFlow-Research-Report.pdf)). For a short tour of the project (pitch, architecture, design decisions, verified numbers, lessons and work in progress on the `phase-2-research` branch), see the [project guide](docs/PROJECT-GUIDE.md) ([PDF](docs/LeadFlow-Project-Guide.pdf)).
+Documentation:
+
+- [ARCHITECTURE.md](ARCHITECTURE.md): the full design (pipeline stages, agent contracts, provenance, queue, limits, lessons and the roadmap).
+- [Project overview (PDF)](docs/LeadFlow-Project-Overview.pdf): a designed summary with diagrams.
+- [Project guide](docs/PROJECT-GUIDE.md): a short tour (pitch, decisions, numbers, likely questions, demo).
+- [Research and architecture plan](docs/leadflow-research-plan/README.md): the dated analysis of 16 December 2026 behind the roadmap.
+- [Postmortem: the silent model outage](docs/POSTMORTEM-silent-model-outage.md).
 
 ## Product workflow
 
@@ -10,13 +16,15 @@ For the full design — pipeline stages, agent contracts, provenance, queue and 
 flowchart LR
     Import[CSV / JSON import] --> Candidate[Candidate lead + company]
     Candidate --> Queue[Persistent job queue]
-    Queue --> Qualify[Deterministic ICP qualification]
-    Qualify -->|Fail| Stop[Disqualified; run stops]
-    Qualify -->|Pass| Enrich[Company enrichment]
-    Enrich --> Signals[Market signal detection]
-    Signals --> Score[Deterministic multi-factor score]
-    Score --> Research[Tool-augmented research synthesis]
-    Research --> Draft[Signal-grounded outreach draft]
+    Rules[Customer's ICP rules<br/>written or drafted in ICP Studio] -.-> Qualify
+    Queue --> Qualify[Qualification against the customer's rules]
+    Qualify -->|A rule fails| Stop[Disqualified; run stops]
+    Qualify -->|Unknown, cannot enrich| Review1[Needs fit review; a person decides]
+    Qualify -->|Qualified, or unknown fields to fill| Enrich[Company enrichment, then re-check]
+    Enrich --> Signals[Evidence store + quoted signals]
+    Signals --> Score[Score: fit with the rules, signals, engagement]
+    Score --> Research[Bounded research worker + brief]
+    Research --> Draft[Cited draft + claim verifier]
     Draft --> Review[Human review]
     Review -->|Reject| Rejected[Rejected]
     Review -->|Approve| Approved[Approved]
@@ -26,11 +34,13 @@ flowchart LR
     Reply --> Memory[Persist response + update lead + rescore]
 ```
 
-The full pipeline is asynchronous. A lead that fails deterministic ICP checks stops before AI enrichment and research. Drafts enter a review queue; the server refuses delivery unless a draft is approved, and only records it as sent after the SMTP transport accepts it.
+The full pipeline is asynchronous. A lead that fails one of the customer's rules stops before AI enrichment and research; a lead with missing data is enriched and checked again, and waits for a person only if the data is still unknown. Until the customer has saved rules, nothing is qualified: runs are refused with a message pointing to ICP Studio. Drafts enter a review queue; the server refuses delivery unless a draft is approved, and only records it as sent after the SMTP transport accepts it.
 
 ## Engineering highlights
 
-- **Dependency-free qualification evaluation:** Tier 1 is a deterministic CI evaluation harness that runs without a database, network, or model key. On the original 20-case baseline it measured 0.22 ms p99 latency (0.2208 ms). The current matcher handles more title, country and label forms; its cold p99 on that baseline is about 0.25–0.45 ms, almost all of it the first call, and warm calls are under 0.05 ms ([REPORT.md](backend/evals/REPORT.md)).
+- **A profile defined by the customer, not by LeadFlow:** rules are *must have*, *exclude* or *nice to have*, on standard fields or any column of the customer's own CSV, with a choice of what a missing value does. A model can draft the rules from a sentence; a preview shows how they would sort existing leads before saving. Scoring (`v3.0.0`) uses the same rules, so the score and the decision cannot disagree.
+- **Claims point at stored sources:** a crawler and news search fill an evidence store; a signal or research fact is accepted only if its quote appears verbatim on a stored page; each draft sentence cites facts, and a verifier model labels every claim. On 200 labelled pairs it agreed 96.5% of the time and passed none of 118 bad claims as supported.
+- **Dependency-free matching evaluation:** Tier 1 is a deterministic CI evaluation harness that runs without a database, network, or model key. On the original 20-case baseline it measured 0.22 ms p99 latency (0.2208 ms). The current matcher handles more title, country and label forms; its cold p99 on that baseline is about 0.25–0.45 ms, almost all of it the first call, and warm calls are under 0.05 ms ([REPORT.md](backend/evals/REPORT.md)).
 - **More precise ICP matching:** Token-aware industry and role checks replaced substring matching that accepted adjacent verticals and support roles. The baseline dataset has 20 labelled cases, including 5 adversarial cases; the first run's precision improved from 64% to 100%. An extended suite adds 69 cases (22 adversarial): real-world forms such as `Co-Founder`, `Vice President of Finance`, `U.S.A.` and `Computer Software`, and traps such as `Former CFO`, `Product Owner` and `VP Sales, International` (which contains "intern"). Against the matcher as it stood it scored 72.7% precision and 43.2% recall; after the fixes all 89 cases pass and CI fails on any regression. These are regression results for author-labelled datasets, not a production accuracy guarantee.
 - **Visible AI degradation:** Model-generated output carries provenance so deterministic fallback output is not mistaken for a successful model response. Model names use environment-overridable aliases with `latest` defaults; exact versions can still be pinned when reproducibility is required.
 - **Multi-worker job queue:** Workers claim jobs with `FOR UPDATE SKIP LOCKED`, hold a renewed lease while a job runs, and can record an outcome only while they still hold that lease. A stress test runs real worker processes against Postgres in CI: 200 jobs across 4 processes × 4 slots ran about 13× the single-worker throughput with zero duplicate runs, including a worker joining mid-run and one killed with `SIGKILL` whose jobs were recovered when its leases lapsed. The previous design re-ran 12 in-flight jobs in the same test.
@@ -100,7 +110,7 @@ backend/
   evals/                          Deterministic and model-assisted evaluation harnesses
   scripts/                        Manual AI/browser diagnostics
 
-docs/                             Incident postmortem and supporting notes
+docs/                             Project overview PDF, project guide, research plan, postmortem, screenshots
 docker-compose.yml                Local PostgreSQL service
 sample_leads.csv                  Example import data
 ```
@@ -114,27 +124,28 @@ The frontend is a React 19 single-page application written in TypeScript and ser
 | Lead Intelligence (`LeadPipelinePage`) | Import and search leads, view lead/company details, run pipeline actions and inspect the agent trace |
 | Outreach Review (`OutreachReviewPage`) | Review evidence, edit drafts, approve/reject, copy/export, and send approved email |
 | Reply Triage (`ReplyTriagePage`) | Submit an inbound response for classification and view the resulting lead update |
-| ICP Studio (`IcpSettingsPage`) | Configure active qualification criteria |
+| ICP Studio (`IcpSettingsPage`) | Describe the ideal customer, draft and edit rules, preview them on existing leads and save; edit the seller's offer |
 | Sales Analytics (`SalesAnalyticsPage`) | View manager funnel, outreach and queue metrics |
 
 `src/services/api.ts` is the shared typed API client. It uses `VITE_API_BASE_URL` or defaults to `http://localhost:4000/api`. Failed network and HTTP requests throw errors for pages to display; they are not silently converted into empty results. Shared UI elements live under `src/components/ui`. `AgentRunTrace` renders stage events and queue-run information from the lead detail response. The global Soft Dark theme and layout rules are in `src/index.css`.
 
 ## Backend architecture
 
-The backend is a Node.js 20+ Express service using TypeScript, Prisma, and PostgreSQL. `server.ts` configures Helmet, CORS, JSON parsing, request logging, API routes, 404 handling, and the error handler. During startup it connects to PostgreSQL, ensures a default organization/ICP context exists, and starts the queue worker. Graceful shutdown stops the worker and disconnects Prisma.
+The backend is a Node.js 20+ Express service using TypeScript, Prisma, and PostgreSQL. `server.ts` configures Helmet, CORS, JSON parsing, request logging, API routes, 404 handling, and the error handler. During startup it connects to PostgreSQL, ensures a default organization and an (empty) ICP exist, upgrades any ICP still using the old fixed fields, and starts the queue worker. Graceful shutdown stops the worker and disconnects Prisma.
 
 Routes validate and shape HTTP input, then delegate domain work to services. The main service boundaries are:
 
 | Service | Responsibility |
 | --- | --- |
 | `discoveryService` | Parse CSV/imported records and persist company/lead candidates |
-| `icpService` | Create, list, activate and update ICP profiles |
-| `qualificationService` | Deterministic, explainable ICP checks and qualification status |
+| `icpService` / `criteriaAssistant` | ICP profiles and their rules; the not-configured guard; drafting rules from a description; previewing rules on existing leads |
+| `icpCriteria` / `qualificationService` | Apply the customer's rules (pure); qualification status, enrich-then-recheck, and a person's fit decision |
 | `enrichmentService` | Enrich company profile fields and record provenance/confidence |
-| `signalEngine` | Detect and persist company buying signals |
-| `scoringService` | Calculate and persist versioned, itemized lead scores |
-| `researchAgentService` | Gather profile, signal, history and model-assisted company research; validate dossier output |
-| `personalizationService` | Generate an outreach draft and retain generation provenance/fallback details |
+| `evidenceService` | Crawl company sites, search news, store pages and passages, hybrid search |
+| `signalEngine` | Detect buying signals that quote stored pages |
+| `scoringService` | Score fit with the customer's rules, signals and engagement (`v3.0.0`), itemised per rule |
+| `researchWorker` / `researchAgentService` | A bounded research loop over stored and searched pages, then the research brief |
+| `personalizationService` / `claimVerifierService` | Write a cited outreach draft and judge each claim against its sources |
 | `reviewService` / `emailService` | Enforce approval state and deliver via SMTP |
 | `responseAnalysisService` | Classify a submitted reply, update lead state/memory and rescore |
 | `analyticsService` | Build lead 360 and manager dashboard data |
@@ -147,25 +158,27 @@ Routes validate and shape HTTP input, then delegate domain work to services. The
 
 For `PROCESS_LEAD_PIPELINE`, the worker records a `LeadMemoryItem` before and after each stage (or on failure):
 
-1. ICP qualification (deterministic; a disqualified lead stops here)
-2. Company enrichment
-3. Market signal detection
+1. ICP qualification against the customer's rules (deterministic; a lead that is not a fit, or that needs a person's fit decision, stops here)
+2. Company enrichment, then a re-check if qualification was waiting on the data
+3. Evidence and signal detection
 4. Lead scoring
-5. Research synthesis
-6. Outreach drafting
+5. Research worker and brief
+6. Outreach drafting and claim verification
 
 Trace metadata can include run ID, stage status, duration, qualification checks/reasons, score breakdown, tools used, signals, model/fallback provenance, generated message ID, and error details. Lead detail combines these trace events with related queue runs, qualification history, enrichments, signals, score, research dossier, and outreach. Trace writes are best-effort so an observability write failure does not itself fail a pipeline stage.
 
-The research service is tool-augmented synthesis, not an autonomous unbounded ReAct loop. It gathers structured company profile, stored signals, lead/company history, and a model-assisted company profile lookup, then makes a bounded synthesis call. Output is checked against a Zod schema; malformed output or a model error produces a deterministic fallback with a recorded reason. Model aliases are configurable through `GEMINI_FAST_MODEL` and `GEMINI_DEEP_MODEL`.
+Research is a bounded loop whose steps code chooses: hybrid search over stored passages, one tool-less model read per checklist fact (quotes checked verbatim in code), an assessment of what is still missing, and a grounded web search for the gaps; the step budget grows with the lead's score. What it cannot confirm is reported as a gap. A brief is then written from the verified facts and checked against a Zod schema; malformed output produces a deterministic fallback with a recorded reason. Model aliases are configurable through `GEMINI_FAST_MODEL` and `GEMINI_DEEP_MODEL`.
 
 ### Deterministic and model-assisted work
 
 | Deterministic application logic | Model-assisted work |
 | --- | --- |
-| ICP criteria checks and disqualification reasons | Company enrichment where configured data is missing |
-| Versioned scoring formula and factor breakdown | Signal suggestions/detection |
-| Queue idempotency, retry and state transitions | Research dossier synthesis |
-| Human approval requirement and send-before-commit behavior | Outreach draft generation |
+| Applying the customer's ICP rules, with a reason per rule | Drafting ICP rules from a description (reviewed before saving) |
+| Versioned scoring formula and per-rule breakdown | Company enrichment where data is missing |
+| Verbatim quote checks for signals and research facts | Signal detection from stored passages |
+| The research worker's steps and budget | Reading passages; writing the research brief |
+| Queue idempotency, retry, resume and state transitions | Outreach draft generation with citations |
+| Human approval requirement and send-before-commit behavior | Judging each claim against its sources |
 | Reply classification heuristics and persistence | — |
 
 The model is not treated as an authoritative source of truth. Signals and generated company research should be verified by a reviewer; a source URL or model-generated statement is not proof that the event is accurate or current. Missing credentials or AI errors can cause a deterministic fallback in services that support one. The UI and trace expose the fallback provenance instead of treating it as model success.
@@ -176,11 +189,11 @@ The authoritative schema is [`backend/prisma/schema.prisma`](backend/prisma/sche
 
 | Group | Models | Purpose |
 | --- | --- | --- |
-| Workspace and targeting | `Organization`, `User`, `IcpProfile`, `Campaign` | Workspace context, user/reviewer references, ICP criteria and campaign grouping |
+| Workspace and targeting | `Organization`, `User`, `IcpProfile` | Workspace context (the seller's offer is in `Organization.settings.sellerProfile`), reviewer references, and the customer's ICP rules (`IcpProfile.criteria`) |
 | Prospect intelligence | `Company`, `Lead`, `EnrichmentRecord`, `CompanySignal` | Company/contact facts, provenance-tracked enrichment and market signals |
-| Decisions and evidence | `LeadScore`, `ResearchDossier`, `LeadMemoryItem`, `EvidenceSource` | Explainable scoring, research output, longitudinal history and evidence records |
+| Decisions and evidence | `LeadScore`, `ResearchDossier`, `LeadMemoryItem`, `EvidenceDocument`, `EvidenceChunk`, `CrawlTarget` | Explainable scoring, research output, history and trace, stored pages and passages with embeddings, crawl state |
 | Outreach and response | `OutreachMessage`, `InboundResponse`, `ChatMessage` | Draft lifecycle, reviewed delivery, response classification and conversation history |
-| Execution and audit | `JobQueueItem`, `Workflow`, `ExecutionLog`, `AuditLog` | Queue execution, legacy workflow telemetry and audit records |
+| Execution and audit | `JobQueueItem`, `StepJournal`, `ModelCall`, `AuditLog` | Queue execution, per-stage journal for resume, the cost ledger, audit records (`Campaign`, `Workflow`, `ExecutionLog`, `ChatMessage` and `EvidenceSource` remain from earlier versions, unused) |
 
 Relations cascade where child records belong to a company or lead. Companies are unique by `(orgId, domain)`. Scores and memory preserve historical results; `Lead.leadScore` is also a cached current score used for list ordering. The schema contains organization and user concepts, but the current API has no authentication or authorization middleware and generally operates on a seeded default workspace. Treat this as a single-workspace development application; the schema alone does not provide tenant isolation.
 
@@ -195,18 +208,21 @@ The API is mounted under `/api`. `backend/src/http/routes/index.ts` mounts the L
 | Method | Path | Purpose |
 | --- | --- | --- |
 | `GET` | `/health` or `/api/health` | Service health check |
-| `POST` | `/api/import/csv` | Parse/import CSV; optionally enqueue newly created leads with `autoProcess` |
+| `POST` | `/api/import/csv` | Parse/import CSV, keeping extra columns for custom rules; with `autoProcess`, enqueue new leads (only once the ICP has rules; otherwise a notice is returned) |
 | `POST` | `/api/import/json` | Import company/contact objects; optionally enqueue processing |
-| `GET`, `POST`, `PUT` | `/api/icp`, `/api/icp/:id` | List/read active ICP, create, update profile |
+| `GET`, `POST`, `PUT` | `/api/icp`, `/api/icp/:id` | Read the active ICP with its rules, whether it is configured and the custom CSV columns available; create; update (rules validated) |
+| `POST` | `/api/icp/criteria/draft` | Draft rules from a plain-English description (validated, not saved) |
+| `POST` | `/api/icp/criteria/preview` | Run unsaved rules against existing leads: counts and examples |
+| `POST` | `/api/leads/:id/fit-decision` | Record a person's fit decision (`QUALIFIED`, `DISQUALIFIED`, or `CLEAR` to undo) with an optional note |
 | `GET` | `/api/leads` | Search/filter leads by status, text and minimum score |
 | `GET` | `/api/leads/:id/360` | Lead, score, signals, dossier, history and agent trace |
 | `GET` | `/api/leads/:id/timeline` | Lead memory timeline |
-| `POST` | `/api/leads/:id/qualify` | Evaluate ICP rules |
+| `POST` | `/api/leads/:id/qualify` | Apply the customer's ICP rules |
 | `POST` | `/api/leads/:id/enrich` | Enrich company and detect signals |
 | `POST` | `/api/leads/:id/score` | Recalculate lead score |
 | `POST` | `/api/leads/:id/research` | Run research synthesis |
 | `POST` | `/api/leads/:id/outreach` | Generate outreach draft |
-| `POST` | `/api/leads/:id/pipeline` | Enqueue full pipeline job |
+| `POST` | `/api/leads/:id/pipeline` | Enqueue full pipeline job (`409 ICP_NOT_CONFIGURED` until the ICP has rules) |
 | `GET` | `/api/outreach/pending` | List drafts waiting for human review |
 | `POST` | `/api/outreach/:id/review-start` | Start the draft's review clock (first open only) |
 | `POST` | `/api/outreach/:id/approve` | Save edited draft and approve it; records edit distance against the generated original |
@@ -300,7 +316,7 @@ cd backend
 npm run evals
 ```
 
-Tier 1 exercises deterministic ICP qualification as a pure function and requires no database, network, or model key. It runs a frozen 20-case baseline (5 adversarial) and a 69-case extended suite (22 adversarial), and fails if any of them drops below F1 1.0. Tier 2 evaluates generated outreach and requires a database with signal-bearing leads plus a Gemini key; without them it does not re-measure, and the report carries the last real measurement forward with its date. The latest checked-in run is summarized in [`backend/evals/REPORT.md`](backend/evals/REPORT.md): all 89 qualification cases pass, and Tier 2 measured 5 Gemini drafts with 0% fallback, 100% signal grounding and 0% filler. The authored qualification cases are regression coverage, not a measure of production-wide classification quality. Outreach grounding checks lexical overlap with evidence and does not prove that the source claims are true.
+Tier 1 exercises the deterministic industry, country, role and size matchers that ICP rules use, and requires no database, network, or model key; a unit test runs the same 89 cases written as customer rules and requires identical answers. It runs a frozen 20-case baseline (5 adversarial) and a 69-case extended suite (22 adversarial), and fails if any of them drops below F1 1.0. Tier 2 evaluates generated outreach and requires a database with signal-bearing leads plus a Gemini key; without them it does not re-measure, and the report carries the last real measurement forward with its date. The latest checked-in run is summarized in [`backend/evals/REPORT.md`](backend/evals/REPORT.md): all 89 qualification cases pass, and Tier 2 measured 5 Gemini drafts with 0% fallback, 100% signal grounding and 0% filler. The authored qualification cases are regression coverage, not a measure of production-wide classification quality. Outreach grounding checks lexical overlap with evidence and does not prove that the source claims are true.
 
 The claim verifier has its own evaluation, which needs a Gemini key but no database:
 
@@ -326,8 +342,9 @@ For more on a past silent model outage and the provenance/evaluation fixes, see 
 ## Current boundaries
 
 - There is no login or API authentication. Do not expose this development application publicly without adding access control and tenant scoping.
-- Each API process runs its own queue worker. Several processes can share one database, but there is no separate worker tier or autoscaling, and a retried pipeline restarts from its first stage rather than resuming.
-- Signal detection and the company research lookup are model-assisted; the system does not subscribe to a guaranteed live news feed or independently verify every source.
+- Each API process runs its own queue worker. Several processes can share one database, but there is no separate worker tier or autoscaling. A retried pipeline resumes at the stage that failed.
+- A quote proves a page says something, not that the page is right. Enrichment, and signals for companies without usable pages, come from model memory and are labelled unverified.
+- ICP rules can only use fields LeadFlow holds; a must-have on a field enrichment cannot fill sends the lead to a person. One active ICP per workspace.
 - LinkedIn automation is not implemented. LinkedIn-channel drafts can be handled manually; automated dispatch supports email over SMTP only.
 - Browser automation helpers and legacy workflow/chat schema are present, but are not the primary lead-processing path described above.
 

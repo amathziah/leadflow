@@ -2,6 +2,8 @@
 
 **Date:** 16 December 2026 · **Scope:** research and planning only. No application code, configuration or database state was changed. · **Branches inspected:** `main` (`f64647c`), `phase-2-research` (`fef06c0`).
 
+> **Status, 17 December 2026: a dated record.** This plan describes the repository as it stood on 16 December 2026. Since then: the trunks were merged (`phase-2-research` into `main`, the plan's first move); the four fixed ICP checks were replaced by **rules the customer defines**, with no built-in targets, enrichment followed by a re-check, and a person's fit decision for what stays unknown (this closes D9's "enrichment never re-qualifies"); and scoring moved to `v3.0.0`, built on the same rules. Statements below about branches, the four checks and formula `v2.0.0` describe that earlier state. For the system as it is now, see [ARCHITECTURE.md](../../ARCHITECTURE.md).
+
 ## Executive summary
 
 LeadFlow has **two products in one repository**:

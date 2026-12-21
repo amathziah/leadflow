@@ -27,7 +27,6 @@
     "@opentelemetry/sdk-trace-base": "^2.12.1",
     "@opentelemetry/sdk-trace-node": "^2.12.1",
     "@prisma/client": "^5.14.0",
-    "@supabase/supabase-js": "^2.43.4",
     "@types/nodemailer": "^8.0.2",
     "cors": "^2.8.5",
     "dotenv": "^16.4.5",

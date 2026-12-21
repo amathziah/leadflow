@@ -6,7 +6,6 @@ import logger from './shared/logger.js';
 import { requestLogger } from './http/middleware/requestLogger.js';
 import { errorHandler } from './http/middleware/errorHandler.js';
 import { connectDatabase, disconnectDatabase } from './db/prisma.js';
-import path from 'path';
 import apiRouter from './http/routes/index.js';
 import { initTelemetry, shutdownTelemetry } from './shared/telemetry.js';
 
@@ -24,8 +23,6 @@ app.use(cors({
 app.use(express.json());
 app.use(express.urlencoded({ extended: true }));
 
-// Serve local visual telemetry screenshots
-app.use('/screenshots', express.static(path.join(process.cwd(), 'logs', 'screenshots')));
 
 // 2. Request Telemetry
 app.use(requestLogger);

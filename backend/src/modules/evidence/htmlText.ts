@@ -135,6 +135,8 @@ export const canonicalOf = (html: string, pageUrl: string): string | null => {
 
 export interface ExtractedPage {
   title: string | null;
+  /** The page's own one-line summary (meta or og:description), when it has one. */
+  description: string | null;
   text: string;
   publishedAt: Date | null;
   /** The page's main JSON-LD item, when it has one. */
@@ -190,5 +192,6 @@ export const extractPage = (html: string, baseUrl: string): ExtractedPage => {
     .join('\n')
     .replace(/\n{3,}/g, '\n\n');
 
-  return { title: title || null, text, publishedAt, structured, canonicalUrl: canonicalOf(html, baseUrl), links: [...links].map(([url, linkText]) => ({ url, text: linkText })) };
+  const description = metaContent(html, ['description', 'og:description']);
+  return { title: title || null, description: description ? decodeEntities(description).trim() || null : null, text, publishedAt, structured, canonicalUrl: canonicalOf(html, baseUrl), links: [...links].map(([url, linkText]) => ({ url, text: linkText })) };
 };

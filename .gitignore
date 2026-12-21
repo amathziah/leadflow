@@ -44,3 +44,9 @@ backend/scratch_nojs_google.html
 *.njsproj
 *.sln
 *.sw?
+
+# Third-party company datasets (see data/README.md); kept out of git
+data/*.csv
+data/*.json
+# Generated from that data by ml/industry-classifier/train.py
+backend/models/

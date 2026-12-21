@@ -4,6 +4,7 @@ import { prisma } from '../../db/prisma.js';
 import logger from '../../shared/logger.js';
 import { throwIfDependencyDown } from '../../shared/dependencyErrors.js';
 import { generate, type ModelCallSpec } from '../runtime/modelGateway.js';
+import { industryFromWebsite } from './industryFromWebsite.js';
 
 /** Bump when the enrichment prompt changes. */
 export const ENRICHMENT_PROMPT_VERSION = 'enrichment-v1';
@@ -52,6 +53,8 @@ export class EnrichmentService {
 
   /**
    * Fills missing company fields with Gemini estimates, keeping what was imported.
+   * A missing industry comes from the industry classifier on the homepage when
+   * it is confident, and from the Gemini estimate otherwise.
    * Only fills in missing fields — never overrides user-supplied data.
    */
   static async enrichCompany(companyId: string): Promise<EnrichmentPayload> {
@@ -73,7 +76,12 @@ export class EnrichmentService {
       !employeeCount || !industry || !country || technologies.length === 0 || !fundingStage;
 
     if (needsEnrichment) {
-      const aiResult = await this.fetchAiEnrichment(company.name, company.domain, company.website || '');
+      // A missing industry is read off the company's own homepage by the
+      // trained classifier, alongside the model call; see industryFromWebsite.
+      const [aiResult, fromWebsite] = await Promise.all([
+        this.fetchAiEnrichment(company.name, company.domain, company.website || ''),
+        industry ? Promise.resolve(null) : industryFromWebsite(company),
+      ]);
       generatedBy = aiResult.generatedBy;
       fallbackReason = aiResult.fallbackReason;
 
@@ -94,7 +102,17 @@ export class EnrichmentService {
         });
       }
 
-      if (!industry && aiResult.industry) {
+      if (!industry && fromWebsite?.industry) {
+        // Preferred to the model's estimate: it reads what the company says
+        // about itself now, where the model answers from memory.
+        industry = fromWebsite.industry;
+        records.push({
+          field: 'industry',
+          value: industry,
+          source: `Industry classifier (${fromWebsite.url})`,
+          confidence: Math.round(fromWebsite.confidence * 100) / 100,
+        });
+      } else if (!industry && aiResult.industry) {
         industry = aiResult.industry;
         records.push({
           field: 'industry',

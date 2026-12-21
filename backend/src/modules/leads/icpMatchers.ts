@@ -115,8 +115,15 @@ const canonicalIndustry = (value: string): string =>
  * target. "Agriculture Software" has no separator and stays a single label.
  */
 const LABEL_SEPARATORS = [',', ';', '|', '/', '&'];
+/**
+ * "Fintech - Payments" and "B2B -> Recruiting" (directory exports such as YC's)
+ * are an industry and its sub-industry: the company is in both, so each is
+ * its own label and a rule for "B2B" or for "Recruiting" matches. Only a
+ * spaced dash counts, so "E-commerce" and "Real-time" stay whole.
+ */
+const HIERARCHY_SEPARATORS = ['->', '→', ' - ', ' – ', ' — '];
 const industryLabels = (value: string): string[] =>
-  LABEL_SEPARATORS.reduce((parts, sep) => parts.flatMap((part) => part.split(sep)), [value])
+  [...HIERARCHY_SEPARATORS, ...LABEL_SEPARATORS].reduce((parts, sep) => parts.flatMap((part) => part.split(sep)), [value])
     .flatMap((part) => ` ${normalize(part)} `.split(' and '))
     .map(canonicalIndustry)
     .filter(Boolean);

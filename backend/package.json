@@ -17,7 +17,8 @@
     "test:unit": "node --import tsx --test tests/unit/*.test.ts",
     "test:queue": "tsx tests/queue/queueStress.ts",
     "typecheck": "tsc -p tsconfig.check.json",
-    "smoke": "tsx scripts/testPipeline.ts"
+    "smoke": "tsx scripts/testPipeline.ts",
+    "evals:industry": "tsx evals/industryWebsiteEval.ts"
   },
   "dependencies": {
     "@google/generative-ai": "^0.11.0",

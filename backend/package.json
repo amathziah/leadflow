@@ -17,7 +17,8 @@
     "test:unit": "node --import tsx --test tests/unit/*.test.ts",
     "test:queue": "tsx tests/queue/queueStress.ts",
     "typecheck": "tsc -p tsconfig.check.json",
-    "smoke": "tsx scripts/testPipeline.ts"
+    "smoke": "tsx scripts/testPipeline.ts",
+    "evals:industry": "tsx evals/industryWebsiteEval.ts"
   },
   "dependencies": {
     "@google/generative-ai": "^0.11.0",
@@ -27,7 +28,6 @@
     "@opentelemetry/sdk-trace-base": "^2.12.1",
     "@opentelemetry/sdk-trace-node": "^2.12.1",
     "@prisma/client": "^5.14.0",
-    "@supabase/supabase-js": "^2.43.4",
     "@types/nodemailer": "^8.0.2",
     "cors": "^2.8.5",
     "dotenv": "^16.4.5",

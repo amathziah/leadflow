@@ -80,7 +80,6 @@ flowchart LR
 | HTTP | `src/http/` | Parse requests, call services, return `{ success, data }` |
 | Domain modules | `src/modules/` | companies (import, enrichment, signals), evidence (crawler, news, store, retrieval), icp (profiles, rule drafting), leads (rule evaluation, qualification, scoring), research (worker, brief), outreach (drafts, verifier, review), replies, jobs (queue), runtime (model gateway, journal, cost, embeddings), analytics |
 | Shared | `src/shared/` | Logging; outage detection for queued runs (`dependencyErrors.ts`) |
-| Integrations | `src/integrations/` | Older Playwright browser helpers and Supabase storage, not used by the pipeline |
 | Data | `prisma/schema.prisma` | Tables, enums, relations |
 | Evaluation | `evals/`, `tests/` | Unit tests, the queue stress test, the qualification, outreach and verifier evaluations |
 
@@ -120,7 +119,7 @@ flowchart TD
 | # | Stage | Service | Kind | Reads | Writes | If it fails or degrades |
 | :-- | :--- | :--- | :--- | :--- | :--- | :--- |
 | 1 | ICP qualification | `QualificationService.evaluateLead` | Rules | Company, lead (including custom CSV columns), the customer's ICP rules, any fit decision a person recorded | Lead + company status (`QUALIFIED`, `FIT_REVIEW` or `DISQUALIFIED`), a result per rule | `FIT_REVIEW`: run stops and waits for a person, unless enrichment can fill the missing fields. Throws → job retries |
-| 2 | Enrichment | `EnrichmentService.enrichCompany` | Model, then rules | Company | Missing fields, `enrichment_records`; then, if stage 1 waited on those fields, a second qualification result | Bad answer: keep imported data. Re-check not `QUALIFIED`: run stops. Outage: defer |
+| 2 | Enrichment | `EnrichmentService.enrichCompany` | Model and industry classifier, then rules | Company | Missing fields, `enrichment_records`; then, if stage 1 waited on those fields, a second qualification result | Bad answer: keep imported data. Re-check not `QUALIFIED`: run stops. Outage: defer |
 | 3 | Evidence and signals | `SignalEngine.detectSignalsWithProvenance` | Fetch + model + code checks | Stored pages (refreshed if over 7 days old), news | `evidence_*`, `crawl_targets`, `company_signals` | No usable pages: model-memory signals marked `UNVERIFIED`. Bad answer: no signals. Outage: defer |
 | 4 | Scoring | `ScoringService.scoreLead` | Rules | Company, signals, lead, the customer's ICP rules | `lead_scores`, `Lead.leadScore` | Throws → job retries |
 | 5 | Research | `ResearchAgentService.runResearch` (worker: `researchWorker.ts`) | Bounded code-driven loop + quarantined model reads + one brief call | Stored passages (hybrid search), grounded web search for gaps, profile, signals, history | `research_dossiers` with verified facts, the gaps and every step | Facts it cannot confirm are reported as gaps, never guessed. Bad brief: template brief from stored data. Outage: defer |

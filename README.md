@@ -64,9 +64,9 @@ The full pipeline is asynchronous. A lead that fails one of the customer's rules
 
 ![LeadFlow AI ICP Studio](docs/screenshots/icp-studio.png)
 
-### Sales analytics
+### Analytics
 
-![LeadFlow AI sales analytics dashboard](docs/screenshots/sales-analytics.png)
+![LeadFlow AI analytics dashboard](docs/screenshots/sales-analytics.png)
 
 ## Architecture at a glance
 
@@ -89,11 +89,12 @@ flowchart TB
 
 ```text
 frontend/
-  src/App.tsx                    App shell, sidebar, tab navigation and page selection
-  src/pages/                     Lead pipeline, ICP Studio, analytics, review and reply triage
-  src/components/                Shared page components and AgentRunTrace
-  src/services/api.ts            Typed fetch client and API data shapes
-  src/index.css                  Global theme, layout and component styles
+  src/app/                       App shell: router, route paths, navigation, layout (sidebar, topbar)
+  src/features/<domain>/         One folder per feature: page + its components (leads, review, replies, icp, analytics)
+  src/shared/api/                Typed fetch client (client.ts) and API data shapes (types.ts)
+  src/shared/ui/                 Reusable UI pieces (PageHeader)
+  src/pages/                     Not-found and route-error pages
+  src/styles/index.css           Global theme, layout and component styles
   vite.config.ts                 Vite + React + Tailwind integration
 
 backend/
@@ -102,13 +103,16 @@ backend/
   src/http/routes/               HTTP endpoints and request/response orchestration
   src/http/middleware/           Request logging and centralized error handling
   src/modules/                   Domain modules for companies, leads, outreach, jobs, and more
-  src/integrations/              Browser and optional storage adapters
   src/db/prisma.ts               Prisma connection lifecycle
   src/config/env.ts              Environment parsing and validation with Zod
   src/shared/                    Shared logger and application errors
   prisma/schema.prisma           PostgreSQL schema, enums and relations
   evals/                          Deterministic and model-assisted evaluation harnesses
-  scripts/                        Manual AI/browser diagnostics
+  scripts/testPipeline.ts         End-to-end pipeline smoke script (npm run smoke)
+  models/                         Generated model files (not committed; see ml/)
+
+ml/industry-classifier/          Trains the homepage → industry model that enrichment runs; REPORT.md and WEBSITE-EVAL.md evaluate it
+data/                             Real YC company data for imports and training (CSV/JSON not committed)
 
 docs/                             Project overview PDF, project guide, research plan, postmortem, screenshots
 docker-compose.yml                Local PostgreSQL service
@@ -117,17 +121,21 @@ sample_leads.csv                  Example import data
 
 ## Frontend architecture
 
-The frontend is a React 19 single-page application written in TypeScript and served by Vite. `App.tsx` owns the application shell, sidebar collapse state, backend health indicator, and page navigation. Navigation currently uses local React state rather than a URL router, so pages are selected as tabs and do not have independent route URLs.
+The frontend is a React 19 single-page application written in TypeScript and served by Vite. It is organised by feature: everything a page needs lives in `src/features/<domain>/`, and code used by several features lives in `src/shared/`. Imports use the `@/` alias for `src/` (configured in `vite.config.ts` and `tsconfig.app.json`).
 
-| UI page | Responsibility |
-| --- | --- |
-| Lead Intelligence (`LeadPipelinePage`) | Import and search leads, view lead/company details, run pipeline actions and inspect the agent trace |
-| Outreach Review (`OutreachReviewPage`) | Review evidence, edit drafts, approve/reject, copy/export, and send approved email |
-| Reply Triage (`ReplyTriagePage`) | Submit an inbound response for classification and view the resulting lead update |
-| ICP Studio (`IcpSettingsPage`) | Describe the ideal customer, draft and edit rules, preview them on existing leads and save; edit the seller's offer |
-| Sales Analytics (`SalesAnalyticsPage`) | View manager funnel, outreach and queue metrics |
+Routing uses React Router (`src/app/router.tsx`). `AppLayout` renders the sidebar, the topbar and the current route; each route sets its title through its `handle`, which drives the breadcrumb and the browser tab title. The URL holds the selection and filters, so every view can be bookmarked, refreshed, and reached with the Back button. Build links with the helpers in `src/app/routes.ts` rather than writing paths by hand.
 
-`src/services/api.ts` is the shared typed API client. It uses `VITE_API_BASE_URL` or defaults to `http://localhost:4000/api`. Failed network and HTTP requests throw errors for pages to display; they are not silently converted into empty results. Shared UI elements live under `src/components/ui`. `AgentRunTrace` renders stage events and queue-run information from the lead detail response. The global Soft Dark theme and layout rules are in `src/index.css`.
+| Route | Page | Responsibility |
+| --- | --- | --- |
+| `/` | — | Redirects to `/leads` |
+| `/leads/:leadId?` `?status=&q=&tab=` | Lead Intelligence (`features/leads/LeadPipelinePage`) | Search and filter leads (each status tab shows its count), import a CSV, and open a lead: its fit decision, company data, signals, score, research brief and draft, one pipeline stage per tab, plus its run history |
+| `/review/:messageId?` | Outreach Review (`features/review/OutreachReviewPage`) | Review evidence, edit drafts, approve/reject, copy/export, and send approved email |
+| `/replies/:leadId?` | Reply Triage (`features/replies/ReplyTriagePage`) | Pick a lead (awaiting reply, replied, or all), see the emails sent to them and their replies as a thread, log a new reply for the model to classify, and see the resulting status and score change and the lead's activity |
+| `/icp` `?tab=offer` | ICP Studio (`features/icp/IcpSettingsPage`) | Who to target: edit the qualification rules (or draft them from a plain-English description) and see live how many current leads each rule keeps; What you sell: the offer drafts may describe |
+| `/analytics` | Analytics (`features/analytics/SalesAnalyticsPage`) | What is waiting on you, the funnel, which ICP rules remove leads, reply outcomes and draft review quality |
+| any other path | `pages/NotFoundPage` | Not-found page inside the app shell |
+
+`src/shared/api` is the shared typed API client. It uses `VITE_API_BASE_URL` or defaults to `http://localhost:4000/api`. Failed network and HTTP requests throw errors for pages to display; they are not silently converted into empty results. The sidebar polls `/api/health` and the model configuration status through `app/useServerHealth.ts`. `AgentRunTrace` (`features/leads/components/run-trace/`) renders stage events and queue-run information from the lead detail response. The global Soft Dark theme and layout rules are in `src/styles/index.css`.
 
 ## Backend architecture
 
@@ -140,7 +148,7 @@ Routes validate and shape HTTP input, then delegate domain work to services. The
 | `discoveryService` | Parse CSV/imported records and persist company/lead candidates |
 | `icpService` / `criteriaAssistant` | ICP profiles and their rules; the not-configured guard; drafting rules from a description; previewing rules on existing leads |
 | `icpCriteria` / `qualificationService` | Apply the customer's rules (pure); qualification status, enrich-then-recheck, and a person's fit decision |
-| `enrichmentService` | Enrich company profile fields and record provenance/confidence |
+| `enrichmentService` | Enrich company profile fields and record provenance/confidence; a missing industry comes from the trained industry classifier on the homepage when it is confident |
 | `evidenceService` | Crawl company sites, search news, store pages and passages, hybrid search |
 | `signalEngine` | Detect buying signals that quote stored pages |
 | `scoringService` | Score fit with the customer's rules, signals and engagement (`v3.0.0`), itemised per rule |
@@ -245,13 +253,11 @@ The API is mounted under `/api`. `backend/src/http/routes/index.ts` mounts the L
 
 ## Stack and integrations
 
-- **Frontend:** React 19, TypeScript, Vite, Tailwind CSS v4, Lucide icons.
+- **Frontend:** React 19, React Router 7, TypeScript, Vite, Tailwind CSS v4, Lucide icons.
 - **Backend:** Node.js 20+, TypeScript, Express 4, Zod, Winston.
 - **Persistence:** PostgreSQL 16 and Prisma 5.
 - **AI:** Google Generative AI SDK for Gemini. Fast/deep model names are environment-overridable. AI-dependent services retain provenance and may use deterministic fallback behavior.
 - **Email:** Nodemailer using any compatible SMTP service (Gmail app password, SES, SendGrid, Mailgun, Postmark, or another relay).
-- **Browser utilities:** Playwright-based helpers exist under `backend/src/integrations/browser`; they are not a continuously running browser automation platform.
-- **Optional storage:** Supabase configuration is for screenshot/log storage; without it screenshots can be stored locally.
 - **Queue:** PostgreSQL-backed, with a leased worker in each API instance; instances can be scaled out against one database. No Redis or external queue broker is required. `npm run test:queue` stress-tests it against a disposable database.
 
 ## Local development
@@ -292,8 +298,6 @@ Backend configuration is parsed in `backend/src/config/env.ts`; the documented t
 | `GEMINI_API_KEY` | Enables Gemini-backed enrichment, signals, research and outreach |
 | `GEMINI_FAST_MODEL`, `GEMINI_DEEP_MODEL` | Override model aliases |
 | `SMTP_HOST`, `SMTP_PORT`, `SMTP_SECURE`, `SMTP_USER`, `SMTP_PASSWORD`, `SMTP_FROM` | Optional email delivery configuration |
-| `SUPABASE_URL`, `SUPABASE_ANON_KEY`, `SUPABASE_SERVICE_ROLE_KEY`, bucket settings | Optional screenshot/log storage |
-| `BROWSER_MODE`, `CHROME_CDP_PORT`, `BROWSER_HEADLESS` | Browser helper configuration (headless by default) |
 | `WORKER_CONCURRENCY` | Jobs each API instance runs at once (default `1`) |
 | `EVIDENCE_USER_AGENT` | User agent sent when fetching evidence pages (default `LeadFlowEvidenceBot/1.0`); add a contact URL or email |
 | `EVIDENCE_RENDER_JS` | Render pages that show almost no text without JavaScript in a headless browser (default `true`; set `false` to turn off) |

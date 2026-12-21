@@ -1,0 +1,114 @@
+/* ICP Studio: targeting rules with their live effect, and the offer
+   (shared card, tab and callout styles are in styles/workspace.css). */
+
+.ic-page {
+  --tone-neutral: #8B90A0;
+  --tone-active: #9294E8;
+  --tone-attention: #E2B66E;
+  --tone-good: #7CC69E;
+  --tone-stop: #E48A8A;
+  display: flex;
+  flex-direction: column;
+  gap: 16px;
+  max-width: 1240px;
+  margin: 0 auto;
+}
+.ic-toolbar h1 { margin: 0; color: var(--text-primary); font-size: 20px; font-weight: 600; letter-spacing: -.015em; }
+.ic-toolbar p { margin: 4px 0 0; max-width: 760px; color: var(--text-secondary); font-size: 13px; line-height: 1.5; }
+.ic-tabs { padding: 0; margin-top: -4px; }
+
+/* Shared form controls inside the page */
+.ic-page select,
+.ic-page input:not([type="checkbox"]),
+.ic-page textarea {
+  height: 34px;
+  padding: 0 10px !important;
+  border: 1px solid var(--border) !important;
+  border-radius: var(--radius-sm) !important;
+  background: var(--bg-base) !important;
+  color: var(--text-primary);
+  font-size: 13px;
+}
+.ic-page select, .ic-page input:not([type="checkbox"]) { min-height: 0 !important; height: 32px !important; font-size: 12.5px; }
+.ic-page select { width: auto !important; max-width: 100%; padding-right: 26px !important; }
+.ic-page textarea { height: auto; padding: 10px 12px !important; line-height: 1.55; resize: vertical; }
+.ic-page select:focus, .ic-page input:focus, .ic-page textarea:focus { border-color: var(--border-focus) !important; outline: none; }
+
+/* Layout: rules on the left, their effect on the right */
+.ic-targeting { display: grid; grid-template-columns: minmax(0, 1fr) 320px; align-items: start; gap: 16px; }
+.ic-impact { position: sticky; top: 0; }
+
+/* Legend of rule kinds */
+.ic-legend { display: flex; flex-wrap: wrap; gap: 6px 16px; }
+.ic-kind { display: inline-flex; align-items: center; gap: 6px; }
+.ic-kind strong { color: var(--text-primary); font-weight: 500; }
+.ic-kind i { width: 8px; height: 8px; border-radius: 2px; background: var(--kind); }
+.is-must    { --kind: var(--tone-active); }
+.is-exclude { --kind: var(--tone-stop); }
+.is-nice    { --kind: var(--tone-good); }
+
+/* AI drafter */
+.ic-drafter { display: flex; flex-direction: column; gap: 8px; padding: 14px; border: 1px solid color-mix(in srgb, var(--brand) 30%, var(--border)); border-radius: var(--radius-md); background: color-mix(in srgb, var(--brand) 5%, var(--bg-base)); }
+.ic-drafter-head { display: flex; align-items: center; justify-content: space-between; }
+.ic-drafter label { color: var(--text-primary); font-size: 13px; font-weight: 600; }
+.ic-drafter-foot { display: flex; align-items: center; justify-content: space-between; gap: 12px; flex-wrap: wrap; color: var(--text-secondary); font-size: 12px; }
+.ic-notes { margin: 0; padding-left: 18px; color: var(--text-secondary); font-size: 12px; list-style: disc; }
+
+/* Rules */
+.ic-rule-list { display: flex; flex-direction: column; gap: 8px; margin: 0; padding: 0; list-style: none; }
+.ic-rule {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto;
+  gap: 8px;
+  padding: 10px 10px 10px 14px;
+  border: 1px solid var(--border);
+  border-left: 3px solid var(--kind);
+  border-radius: var(--radius-md);
+  background: var(--bg-base);
+}
+.ic-rule-fields { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; min-width: 0; }
+.ic-page .ic-kind-select { color: var(--kind); font-weight: 600; }
+.ic-values { flex: 1 1 150px; min-width: 120px; }
+.ic-num { width: 86px; }
+.ic-num.is-small { width: 60px; }
+.ic-word { display: inline-flex; align-items: center; gap: 6px; color: var(--text-secondary); font-size: 12px; white-space: nowrap; }
+.ic-remove { align-self: start; margin-top: 4px; }
+.ic-remove:hover { color: var(--tone-stop); }
+.ic-rule-meta { display: flex; flex-wrap: wrap; grid-column: 1 / -1; gap: 4px 14px; color: var(--text-secondary); font-size: 11.5px; }
+.ic-rule-stats { margin-left: auto; color: var(--text-primary); font-variant-numeric: tabular-nums; }
+.ic-error { color: var(--tone-stop); }
+.ic-empty { padding: 18px; border: 1px dashed var(--border); border-radius: var(--radius-md); color: var(--text-secondary); font-size: 12.5px; text-align: center; }
+
+.ic-actions { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
+.ic-spacer { flex: 1; }
+.ic-unsaved { color: var(--tone-attention); font-size: 12px; }
+
+/* Effect on leads */
+.ic-impact h3 svg { color: var(--text-secondary); }
+.ic-counts { display: flex; flex-direction: column; gap: 10px; margin: 0; padding: 0; list-style: none; }
+.ic-count-top { display: flex; justify-content: space-between; color: var(--text-secondary); font-size: 12.5px; }
+.ic-count-top strong { color: var(--text-primary); font-size: 15px; font-variant-numeric: tabular-nums; }
+.ic-bar { display: block; height: 6px; margin-top: 5px; overflow: hidden; border-radius: 99px; background: var(--bg-elevated); }
+.ic-bar span { display: block; height: 100%; border-radius: inherit; background: var(--tone); transition: width .3s ease; }
+.ic-changed { margin: 0; color: var(--tone-attention); font-size: 12px; }
+.ic-examples h4 { margin: 0 0 6px; color: var(--text-secondary); font-size: 11px !important; font-weight: 600 !important; letter-spacing: .04em; text-transform: uppercase; }
+.ic-examples ul { display: flex; flex-direction: column; gap: 6px; margin: 0; padding: 0; list-style: none; }
+.ic-examples li { display: flex; flex-direction: column; color: var(--text-primary); font-size: 12.5px; }
+.ic-examples strong { font-weight: 500; }
+.ic-examples small { display: -webkit-box; overflow: hidden; color: var(--text-secondary); font-size: 11.5px; line-height: 1.4; -webkit-box-orient: vertical; -webkit-line-clamp: 2; }
+
+/* Offer */
+.ic-offer { max-width: 900px; }
+.ic-form { display: flex; flex-direction: column; gap: 14px; }
+.ic-form-row { display: grid; grid-template-columns: 1fr 1fr; gap: 14px; }
+.ic-field { display: flex; flex-direction: column; gap: 6px; }
+.ic-field > span { display: flex; justify-content: space-between; color: var(--text-primary); font-size: 12.5px; font-weight: 500; }
+.ic-field small { color: var(--text-secondary); font-size: 11.5px; font-weight: 400; }
+
+@media (max-width: 1100px) {
+  .ic-targeting { grid-template-columns: 1fr; }
+  .ic-impact { position: static; }
+}
+@media (max-width: 720px) {
+  .ic-form-row { grid-template-columns: 1fr; }
+}

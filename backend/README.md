@@ -20,7 +20,6 @@ Some work is sent to the database-backed queue and handled by a worker in each A
 | `src/server.ts` | Express app setup, middleware registration, startup, queue startup, health endpoint, and graceful shutdown. |
 | `src/http/routes/` | HTTP endpoints. Routes parse request data, call services, and return JSON responses. |
 | `src/modules/` | Business logic grouped by domain: companies, ICP, leads, outreach, replies, research, analytics, jobs, and workspaces. |
-| `src/integrations/` | Browser automation and optional external storage adapters. |
 | `src/modules/companies/` | Company discovery, enrichment, and market signals. |
 | `src/modules/leads/` | Qualification, scoring, and lead memory. |
 | `src/modules/outreach/` | Draft generation, review, and email delivery. |
@@ -31,10 +30,8 @@ Some work is sent to the database-backed queue and handled by a worker in each A
 | `src/config/` | Environment loading and Zod validation. |
 | `src/http/middleware/` | Request logging and centralized error response handling. |
 | `src/shared/` | Shared logger and application error classes. |
-| `src/integrations/browser/` | Playwright browser utilities and visual element grounding. These are supporting utilities, not the main lead pipeline. |
 | `prisma/schema.prisma` | PostgreSQL models, enums, relations, indexes, and generated Prisma client configuration. |
-| `evals/` | Deterministic ICP regression evaluation and model-assisted outreach evaluation. |
-| `scripts/` | Manual diagnostics for AI and browser integrations. |
+| `evals/` | Deterministic ICP regression evaluation, model-assisted outreach evaluation, the claim-verifier evaluation and the industry classifier's live-homepage evaluation (`npm run evals:industry`). |
 | `scripts/testPipeline.ts` | End-to-end pipeline smoke script; needs a configured backend environment. |
 
 ## Startup and shared infrastructure
@@ -80,7 +77,7 @@ Most responses use a JSON envelope such as `{ success: true, data: ... }`. Route
 
 ### Intelligence and scoring
 
-- **`EnrichmentService.enrichCompany(companyId)`** fills missing company fields with model estimates and records source/confidence. The model has no web search tool, so these are labelled as model estimates, not looked-up facts.
+- **`EnrichmentService.enrichCompany(companyId)`** fills missing company fields with model estimates and records source/confidence. The model has no web search tool, so these are labelled as model estimates, not looked-up facts. A missing industry is read from the company's homepage by the trained industry classifier (`companies/industryFromWebsite.ts`, see `ml/industry-classifier/`) when it is confident, and only otherwise taken from the model estimate.
 - **`EvidenceService`** crawls the company's site and searches news into the evidence store; **`hybridSearch()`** ranks stored passages by keywords and embeddings with reciprocal rank fusion.
 - **`SignalEngine.detectSignalsWithProvenance(companyId)`** asks the model for buying signals in stored passages; each must quote its passage verbatim (checked in code) to be stored as `EVIDENCED`. Without usable pages, signals come from model memory and are marked `UNVERIFIED`; unknown types are dropped.
 - **`ScoringService.computeScore(input)`** is the pure scoring function (formula `v3.0.0`): fit with the customer's rules (65; must-haves and nice-to-haves share it, split with `allocate` so parts add up exactly), buying signals (25; unverified signals count half) and engagement (10). Unknown data earns 0.
@@ -109,12 +106,10 @@ Each pipeline stage writes best-effort trace events to lead memory. The queue is
 - **`ResponseAnalysisService.processInboundResponse()`** classifies reply text with those rules, stores the response, updates the lead/conversation status, records memory, and rescores the lead. It is deterministic but can misread context.
 - **`LeadMemoryService.getLeadTimeline(leadId)`** assembles timeline events for the UI.
 
-### Analytics and optional integrations
+### Analytics
 
 - **`AnalyticsService.getManagerDashboard()`** builds manager funnel/outreach/queue metrics.
 - **`AnalyticsService.getSalespersonLead360(leadId)`** assembles one lead’s profile, score, signals, research, outreach, history, and trace.
-- **`supabaseStorage`** can store screenshots/log artifacts remotely when configured; local screenshot storage is the fallback.
-- **`browserService`**, `pageSetup.ts`, and `somGrounding.ts` provide Playwright setup, browser search/scraping helpers, and Set-of-Mark visual grounding. They are not a continuously running browser agent and are not the primary import-to-outreach path.
 
 ## Evaluation and useful commands
 

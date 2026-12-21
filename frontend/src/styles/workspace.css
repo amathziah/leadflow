@@ -1,0 +1,291 @@
+/* ============================================================
+   Workspace pages (Lead Intelligence, Reply triage): a
+   full-height split view. Toolbar and status tabs on top; a
+   lead list on the left; the selected lead on the right, each
+   scrolling on its own.
+   ============================================================ */
+
+.lf-page {
+  --tone-neutral: #8B90A0;
+  --tone-active: #9294E8;
+  --tone-attention: #E2B66E;
+  --tone-good: #7CC69E;
+  --tone-stop: #E48A8A;
+  --list-w: 340px;
+
+  display: flex;
+  flex: 1;
+  flex-direction: column;
+  min-width: 0;
+  min-height: 0;
+}
+
+/* The page manages its own scrolling, so the shell's padding and scroll go. */
+.page-content:has(> .lf-page) {
+  display: flex;
+  padding: 0;
+  overflow: hidden;
+}
+
+.tone-neutral   { --tone: var(--tone-neutral); }
+.tone-active    { --tone: var(--tone-active); }
+.tone-attention { --tone: var(--tone-attention); }
+.tone-good      { --tone: var(--tone-good); }
+.tone-stop      { --tone: var(--tone-stop); }
+
+/* ── Toolbar ── */
+.lf-toolbar {
+  display: flex;
+  align-items: center;
+  gap: 16px;
+  padding: 16px 24px 12px;
+}
+.lf-title { display: flex; align-items: baseline; gap: 10px; min-width: 0; margin-right: auto; }
+.lf-title h1 { margin: 0; color: var(--text-primary); font-size: 20px; font-weight: 600; letter-spacing: -.015em; }
+.lf-title h1 { white-space: nowrap; }
+.lf-title span { min-width: 0; overflow: hidden; color: var(--text-secondary); font-size: 12.5px; text-overflow: ellipsis; white-space: nowrap; }
+
+.lf-search {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  width: min(380px, 40vw);
+  height: 36px;
+  padding: 0 6px 0 12px;
+  border: 1px solid var(--border);
+  border-radius: var(--radius-md);
+  background: var(--bg-card);
+  color: var(--text-secondary);
+  transition: border-color .15s;
+}
+.lf-search:focus-within { border-color: var(--border-focus); }
+.lf-search input {
+  flex: 1;
+  min-width: 0;
+  height: 100%;
+  padding: 0 !important;
+  border: 0 !important;
+  background: transparent !important;
+  box-shadow: none !important;
+  color: var(--text-primary);
+  font-size: 13px;
+  outline: none;
+}
+.lf-search input::-webkit-search-cancel-button { display: none; }
+
+.lf-toolbar-actions { display: flex; align-items: center; gap: 8px; }
+.lf-square { width: 36px; padding: 0 !important; justify-content: center; }
+
+.lf-icon-btn {
+  display: inline-grid;
+  place-items: center;
+  width: 26px;
+  height: 26px;
+  flex: 0 0 auto;
+  border: 0;
+  border-radius: var(--radius-sm);
+  background: transparent;
+  color: var(--text-secondary);
+  cursor: pointer;
+}
+.lf-icon-btn:hover { background: var(--bg-elevated); color: var(--text-primary); }
+
+/* ── Status tabs ── */
+.lf-filters {
+  display: flex;
+  gap: 2px;
+  padding: 0 20px;
+  overflow-x: auto;
+  border-bottom: 1px solid var(--border);
+  scrollbar-width: none;
+}
+.lf-filter {
+  display: inline-flex;
+  align-items: center;
+  gap: 7px;
+  flex: 0 0 auto;
+  padding: 10px 10px 11px;
+  border: 0;
+  border-bottom: 2px solid transparent;
+  margin-bottom: -1px;
+  background: none;
+  color: var(--text-secondary);
+  font-size: 12.5px;
+  font-weight: 500;
+  cursor: pointer;
+  transition: color .15s, border-color .15s;
+}
+.lf-filter span {
+  min-width: 18px;
+  padding: 1px 6px;
+  border-radius: 99px;
+  background: var(--bg-elevated);
+  color: var(--text-secondary);
+  font-size: 11px;
+  font-variant-numeric: tabular-nums;
+  text-align: center;
+}
+.lf-filter:hover { color: var(--text-primary); }
+.lf-filter.is-zero { opacity: .55; }
+.lf-filter.is-active { border-bottom-color: var(--brand); color: var(--text-primary); opacity: 1; }
+.lf-filter.is-active span { background: var(--brand); color: var(--bg-base); }
+
+/* ── Callouts (setup, errors, decisions, next step) ── */
+.lf-callout {
+  display: flex;
+  align-items: flex-start;
+  gap: 12px;
+  padding: 12px 14px;
+  border: 1px solid color-mix(in srgb, var(--tone) 30%, var(--border));
+  border-radius: var(--radius-md);
+  background: color-mix(in srgb, var(--tone) 7%, var(--bg-card));
+  color: var(--text-secondary);
+  font-size: 12.5px;
+  line-height: 1.5;
+}
+.lf-page > .lf-callout { margin: 12px 24px 0; }
+.lf-callout > svg { flex: 0 0 auto; margin-top: 2px; color: var(--tone); }
+.lf-callout > div:not(.lf-callout-actions) { flex: 1; min-width: 0; }
+.lf-callout strong { display: block; color: var(--text-primary); font-size: 13px; font-weight: 600; }
+.lf-callout p { margin: 2px 0 0; }
+.lf-callout ul { margin: 6px 0 0; padding-left: 18px; list-style: disc; }
+.lf-callout li { margin: 2px 0; }
+.lf-callout .btn { flex: 0 0 auto; align-self: center; }
+.lf-callout-note { color: var(--text-secondary); opacity: .85; }
+.lf-callout-actions { display: flex; flex: 0 0 auto; align-self: center; gap: 8px; }
+
+/* ── Split view ── */
+.lf-split {
+  display: grid;
+  flex: 1;
+  grid-template-columns: var(--list-w) minmax(0, 1fr);
+  min-height: 0;
+  margin-top: 12px;
+  border-top: 1px solid var(--border);
+}
+.lf-page > .lf-filters + .lf-split { margin-top: 0; border-top: 0; }
+
+.lf-list {
+  min-height: 0;
+  overflow-y: auto;
+  border-right: 1px solid var(--border);
+  background: var(--bg-base);
+}
+.lf-list ul { margin: 0; padding: 6px; list-style: none; }
+.lf-list .li-state { height: 100%; }
+
+.lf-detail { min-width: 0; min-height: 0; overflow-y: auto; scrollbar-gutter: stable; }
+.lf-detail > .li-state { height: 100%; }
+
+/* ── List rows ── */
+.lf-row {
+  display: flex;
+  align-items: flex-start;
+  gap: 11px;
+  width: 100%;
+  padding: 10px 10px;
+  border: 1px solid transparent;
+  border-radius: var(--radius-md);
+  background: none;
+  color: inherit;
+  text-align: left;
+  cursor: pointer;
+  transition: background .12s, border-color .12s;
+}
+.lf-row:hover { background: var(--bg-card); }
+.lf-row.is-selected { border-color: color-mix(in srgb, var(--brand) 40%, var(--border)); background: var(--bg-card); }
+.lf-row:focus-visible { outline: 2px solid var(--border-focus); outline-offset: -2px; }
+
+.lf-avatar {
+  display: grid;
+  place-items: center;
+  width: 34px;
+  height: 34px;
+  flex: 0 0 auto;
+  border: 1px solid var(--border);
+  border-radius: 9px;
+  background: var(--bg-elevated);
+  color: var(--text-primary);
+  font-size: 11px;
+  font-weight: 700;
+  letter-spacing: .03em;
+}
+.lf-avatar.is-large { width: 44px; height: 44px; border-radius: 12px; font-size: 13px; }
+.lf-row.is-selected .lf-avatar { border-color: color-mix(in srgb, var(--brand) 45%, var(--border)); color: var(--brand); }
+
+.lf-row-main { display: flex; flex: 1; flex-direction: column; gap: 3px; min-width: 0; }
+.lf-row-line { display: flex; align-items: center; justify-content: space-between; gap: 8px; min-width: 0; }
+.lf-row-line strong { overflow: hidden; color: var(--text-primary); font-size: 13.5px; font-weight: 600; text-overflow: ellipsis; white-space: nowrap; }
+.lf-row-sub { overflow: hidden; color: var(--text-secondary); font-size: 12px; text-overflow: ellipsis; white-space: nowrap; }
+.lf-row-score {
+  flex: 0 0 auto;
+  min-width: 30px;
+  padding: 1px 7px;
+  border-radius: 6px;
+  background: var(--bg-elevated);
+  color: var(--text-primary);
+  font-size: 12px;
+  font-weight: 600;
+  font-variant-numeric: tabular-nums;
+  text-align: center;
+}
+.lf-row-score.is-empty { background: none; color: var(--text-secondary); }
+.lf-row-signals { display: inline-flex; align-items: center; gap: 3px; color: var(--text-secondary); font-size: 11px; }
+
+/* Status: a coloured dot and a label. */
+.lf-status {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  flex: 0 0 auto;
+  color: var(--text-secondary);
+  font-size: 11.5px;
+  font-weight: 500;
+  white-space: nowrap;
+}
+.lf-status i { width: 7px; height: 7px; border-radius: 50%; background: var(--tone); box-shadow: 0 0 0 3px color-mix(in srgb, var(--tone) 18%, transparent); }
+.lf-status svg { color: var(--tone); }
+
+/* A card in the detail pane: a titled section with a short description. */
+.lf-stage {
+  display: flex;
+  flex-direction: column;
+  gap: 14px;
+  padding: 20px 22px;
+  border: 1px solid var(--border);
+  border-radius: var(--radius-lg);
+  background: var(--bg-card);
+}
+.lf-stage.is-stale { border-style: dashed; }
+.lf-stage-head { display: flex; flex-wrap: wrap; align-items: flex-start; justify-content: space-between; gap: 12px 16px; }
+.lf-stage-head > div { flex: 1 1 280px; min-width: 0; }
+.lf-stage-head h3 { display: flex; align-items: center; gap: 10px; margin: 0; color: var(--text-primary); font-size: 15px !important; font-weight: 600; }
+.lf-stage-head p { margin: 4px 0 0; color: var(--text-secondary); font-size: 12.5px; line-height: 1.5; }
+.lf-stage-head .btn { flex: 0 0 auto; }
+.lf-chip {
+  padding: 2px 8px;
+  border: 1px solid var(--border);
+  border-radius: 99px;
+  color: var(--text-secondary);
+  font-size: 11px;
+  font-weight: 500;
+  text-transform: none;
+}
+
+/* ── Narrow screens: stack the list above the detail and scroll the page. ── */
+@media (max-width: 1080px) {
+  .lf-page { --list-w: 280px; }
+}
+@media (max-width: 820px) {
+  .page-content:has(> .lf-page) { overflow-y: auto; }
+  .lf-toolbar { flex-wrap: wrap; padding: 14px 16px 10px; }
+  .lf-search { order: 3; width: 100%; }
+  .lf-title { flex-wrap: wrap; row-gap: 2px; }
+  .lf-title span { white-space: normal; }
+  .lf-filters { padding: 0 12px; }
+  .lf-page > .lf-callout { margin: 10px 16px 0; }
+  .lf-split { display: block; }
+  .lf-list { max-height: 300px; border-right: 0; border-bottom: 1px solid var(--border); }
+  .lf-detail { overflow: visible; }
+  .lf-callout { flex-wrap: wrap; }
+}

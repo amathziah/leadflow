@@ -96,11 +96,11 @@ flowchart LR
 
 ```text
 frontend/                        React 19 + TypeScript single-page app (Vite, Tailwind 4, React Router 7)
-  src/app/                       Router, route paths and URL helpers (routes.ts), navigation, layout (sidebar, topbar)
+  src/app/                       Router, route paths and URL helpers (routes.ts), navigation, layout (sidebar, topbar),
+                                 not-found and route-error pages (errors/)
   src/features/<domain>/         One folder per page with its components: leads, review, replies, icp, analytics
   src/shared/api/                Typed fetch client (client.ts) and API data shapes (types.ts)
   src/shared/ui/                 Shared UI pieces (PageHeader)
-  src/pages/                     Not-found and route-error pages
   src/styles/                    Global theme (index.css) and the shared list-and-detail workspace layout (workspace.css)
 
 backend/                         Node.js 20 + TypeScript, Express, Prisma, PostgreSQL
@@ -110,11 +110,14 @@ backend/                         Node.js 20 + TypeScript, Express, Prisma, Postg
   src/config/env.ts              Environment parsing and validation (Zod)
   prisma/schema.prisma           Tables, enums and relations
   evals/                         Evaluation suites and their reports (section 10)
+  scripts/testPipeline.ts        End-to-end smoke run (npm run smoke)
   tests/unit/, tests/queue/      Unit tests and the queue stress test
   models/                        Generated model files (not committed; appendix D)
 
-ml/industry-classifier/          Training script and evaluation reports for the industry classifier
-data/                            Real YC company data for imports and training (files not committed; appendix D)
+ml/industry-classifier/          Training, benchmark and Kaggle scripts for the industry classifier; reports;
+                                 requirements.txt
+data/                            sample-leads.csv (a small fictional CSV to try the import); the real YC data
+                                 lives here too but is not committed (appendix D)
 .github/workflows/ci.yml         CI: backend typecheck, unit tests and evaluations; queue stress test; frontend typecheck and build
 docker-compose.yml               Local PostgreSQL
 ```
@@ -1360,7 +1363,7 @@ In `frontend/`: `npm run build` (type-check and build) and `npm run lint`. CI (`
 
 The CSV columns are `Company Name, Domain, Industry, Employees, Country, City`; `Industry` is YC's industry and sub-industry (`Fintech - Payments`). There are no contacts: each row imports as a company lead with a placeholder contact, so no personal data is stored. Importing queues the full pipeline for each new lead at about $0.03–0.12 in model calls per lead, so import the 25-row sample, not the full file.
 
-**The industry model.** `python3 ml/industry-classifier/train.py` (Python 3.10+ with scikit-learn and numpy, under a minute) trains on `data/yc-companies-raw.json` and writes:
+**The industry model.** `python3 ml/industry-classifier/train.py` (Python 3.10+; `pip install -r ml/industry-classifier/requirements.txt`, though this script needs only scikit-learn and numpy; under a minute) trains on `data/yc-companies-raw.json` and writes:
 
 | File | What it is |
 | :--- | :--- |

@@ -7,8 +7,8 @@ import OutreachReviewPage from '@/features/review/OutreachReviewPage';
 import ReplyTriagePage from '@/features/replies/ReplyTriagePage';
 import IcpSettingsPage from '@/features/icp/IcpSettingsPage';
 import SalesAnalyticsPage from '@/features/analytics/SalesAnalyticsPage';
-import NotFoundPage from '@/pages/NotFoundPage';
-import RouteErrorPage from '@/pages/RouteErrorPage';
+import NotFoundPage from '@/app/errors/NotFoundPage';
+import RouteErrorPage from '@/app/errors/RouteErrorPage';
 
 const handle = (title: string): RouteHandle => ({ title });
 

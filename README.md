@@ -38,7 +38,7 @@ cd backend && npm install && cp .env.example .env && npx prisma db push && npm r
 cd frontend && npm install && npm run dev        # in another terminal; open http://localhost:5173
 ```
 
-Set `DATABASE_URL` (and `GEMINI_API_KEY`, optional) in `backend/.env`. Full setup, configuration and commands: [ARCHITECTURE.md, appendices B–C](ARCHITECTURE.md#appendix-b-configuration).
+Set `DATABASE_URL` (and `GEMINI_API_KEY`, optional) in `backend/.env`. To try it, import [data/sample-leads.csv](data/sample-leads.csv) on the Leads page. Full setup, configuration and commands: [ARCHITECTURE.md, appendices B–C](ARCHITECTURE.md#appendix-b-configuration).
 
 **Stack:** React 19, React Router 7, TypeScript, Vite, Tailwind 4 · Node.js 20, Express, Zod, Prisma, PostgreSQL 16 · Gemini · scikit-learn (training only).
 

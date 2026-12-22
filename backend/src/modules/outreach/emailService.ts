@@ -112,4 +112,3 @@ const escapeHtml = (s: string) =>
     .replace(/"/g, '&quot;');
 
 export const emailService = new EmailService();
-export default emailService;

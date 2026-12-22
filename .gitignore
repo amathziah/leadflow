@@ -50,3 +50,9 @@ data/*.csv
 data/*.json
 # Generated from that data by ml/industry-classifier/train.py
 backend/models/
+
+# Python environment for ml/ training
+ml/**/.venv/
+ml/**/runs/
+ml/**/kaggle-output/
+__pycache__/

@@ -1,8 +1,17 @@
 # LeadFlow AI — Agentic Architecture
 
-**Version:** 4.0 · **Updated:** 17 December 2026 · **Applies to:** `main` as of 17 December 2026. That covers the foundation (the leased multi-worker queue), Phase 2 (review data, the evidence store, cited drafts, the claim verifier), Phase 0 of the adopted multi-agent plan (step journal and resume, cost ledger and budget, OpenTelemetry tracing, version stamps), Phase 1 so far (hybrid retrieval and a bounded research worker), the seller profile that grounds the draft's offer, and the **customer-defined ideal customer profile**: qualification and scoring use only the rules the customer writes (scoring formula `v3.0.0`). A shorter guide is in [docs/PROJECT-GUIDE.md](docs/PROJECT-GUIDE.md); a designed overview is in [docs/LeadFlow-Project-Overview.pdf](docs/LeadFlow-Project-Overview.pdf).
+**Version:** 5.0 · **Updated:** 22 December 2026 · **Applies to:** `main` as of 22 December 2026.
 
-This document describes how LeadFlow is built today and where it is going. Where the code and an earlier design differ, this document follows the code. Limits are stated next to the feature they affect and collected in [section 11](#11-boundaries-and-known-limits). [Section 12](#12-lessons-and-audit-history) records what went wrong and what changed. [Section 13](#13-open-questions-and-next-steps) gives the state of the current phase and what comes next. [Section 14](#14-target-architecture-proposed) is the target: an autonomous, multi-step agent that earns its autonomy, with the phases that lead there ([14.15](#1415-migration-path-from-today)).
+This is LeadFlow's single design document: how the agentic system is built today, how to run and extend it, what it cannot yet do, what went wrong along the way, and the target architecture it is moving towards. Where an earlier design and the code differ, this document follows the code. The root [README](README.md) is only a short introduction that points here.
+
+**Contents**
+
+| Part | Sections |
+| :--- | :--- |
+| How it works today | [1 What LeadFlow is](#1-what-leadflow-is) · [2 System overview](#2-system-overview) · [3 The lead pipeline](#3-the-lead-pipeline) · [4 Agent stages](#4-agent-stages-in-detail) · [5 Evidence and provenance](#5-evidence-and-provenance) · [6 Human review and delivery](#6-human-review-and-delivery) · [7 Queue and reliability](#7-queue-and-reliability) · [8 Data model](#8-data-model) · [9 Observability](#9-observability) · [10 Evaluation](#10-evaluation) |
+| Limits and history | [11 Boundaries and known limits](#11-boundaries-and-known-limits) · [12 Lessons and audit history](#12-lessons-and-audit-history) · [13 Open questions and next steps](#13-open-questions-and-next-steps) |
+| Where it is going | [14 Target architecture](#14-target-architecture-proposed): an autonomous, multi-step agent that earns its autonomy, with the phases that lead there ([14.15](#1415-migration-path-from-today)) |
+| Reference | [A HTTP API](#appendix-a-http-api) · [B Configuration](#appendix-b-configuration) · [C Running it locally](#appendix-c-running-it-locally) · [D Test data and the industry model](#appendix-d-test-data-and-the-industry-model) |
 
 ---
 
@@ -17,7 +26,7 @@ It is built around one rule:
 | Deterministic (application code) | Model-assisted (Gemini) |
 | :--- | :--- |
 | ICP qualification against the customer's own rules (qualified, needs a person, or not a fit; a reason per rule) | Turning a plain-English customer description into draft ICP rules, which a person reviews and saves |
-| Lead scoring from the same rules (versioned formula, itemised) | Estimating missing company fields |
+| Lead scoring from the same rules (versioned formula, itemised) | Estimating missing company fields (a missing industry comes first from a small trained classifier that runs in code on the homepage; see [4.2](#42-enrichment-classifier-and-model)) |
 | Which pages to crawl, when, and whether a page is usable | Finding signals in stored pages, each with a quote |
 | Whether a signal's or research fact's quote appears in its page (verbatim check) | Proposing news articles (Google Search grounding) |
 | Whether a news article is about the company | Reading passages for one research fact at a time (no tools), then writing the research brief |
@@ -81,7 +90,52 @@ flowchart LR
 | Domain modules | `src/modules/` | companies (import, enrichment, signals), evidence (crawler, news, store, retrieval), icp (profiles, rule drafting), leads (rule evaluation, qualification, scoring), research (worker, brief), outreach (drafts, verifier, review), replies, jobs (queue), runtime (model gateway, journal, cost, embeddings), analytics |
 | Shared | `src/shared/` | Logging; outage detection for queued runs (`dependencyErrors.ts`) |
 | Data | `prisma/schema.prisma` | Tables, enums, relations |
-| Evaluation | `evals/`, `tests/` | Unit tests, the queue stress test, the qualification, outreach and verifier evaluations |
+| Evaluation | `evals/`, `tests/` | Unit tests, the queue stress test, the qualification, outreach, verifier and industry-classifier evaluations |
+
+### 2.1 Repository map
+
+```text
+frontend/                        React 19 + TypeScript single-page app (Vite, Tailwind 4, React Router 7)
+  src/app/                       Router, route paths and URL helpers (routes.ts), navigation, layout (sidebar, topbar)
+  src/features/<domain>/         One folder per page with its components: leads, review, replies, icp, analytics
+  src/shared/api/                Typed fetch client (client.ts) and API data shapes (types.ts)
+  src/shared/ui/                 Shared UI pieces (PageHeader)
+  src/pages/                     Not-found and route-error pages
+  src/styles/                    Global theme (index.css) and the shared list-and-detail workspace layout (workspace.css)
+
+backend/                         Node.js 20 + TypeScript, Express, Prisma, PostgreSQL
+  src/server.ts                  Express setup, database bootstrap, worker start and graceful shutdown
+  src/http/routes/               HTTP endpoints: parse, call a service, return { success, data }
+  src/modules/                   Domain modules (layer table above)
+  src/config/env.ts              Environment parsing and validation (Zod)
+  prisma/schema.prisma           Tables, enums and relations
+  evals/                         Evaluation suites and their reports (section 10)
+  tests/unit/, tests/queue/      Unit tests and the queue stress test
+  models/                        Generated model files (not committed; appendix D)
+
+ml/industry-classifier/          Training script and evaluation reports for the industry classifier
+data/                            Real YC company data for imports and training (files not committed; appendix D)
+.github/workflows/ci.yml         CI: backend typecheck, unit tests and evaluations; queue stress test; frontend typecheck and build
+docker-compose.yml               Local PostgreSQL
+```
+
+**Reading the code, in order:** `server.ts` (startup) → `http/routes/leadflowRoutes.ts` (how requests reach modules) → `leads/icpCriteria.ts` and `leads/qualificationService.ts` (the customer's rules) → `jobs/queueService.ts` (the pipeline and its trace) → `leads/scoringService.ts`, `research/researchWorker.ts`, `outreach/personalizationService.ts` and `outreach/claimVerifier.ts` (scoring and the model stages) → `outreach/reviewService.ts`, `outreach/emailService.ts`, `replies/responseAnalysisService.ts` (approval, delivery, replies) → `prisma/schema.prisma`.
+
+### 2.2 The frontend
+
+The UI is organised by feature: everything a page needs lives in `src/features/<domain>/`, and code used by several features in `src/shared/`. Imports use the `@/` alias for `src/`. Routing uses React Router (`src/app/router.tsx`): `AppLayout` renders the sidebar, the topbar and the current route, and each route's `handle.title` sets the breadcrumb and the browser tab title. **The URL holds the selection, filters and tabs**, so every view can be bookmarked, refreshed and reached with the Back button; links are built with the helpers in `src/app/routes.ts`.
+
+| Route | Page | What a person does there |
+| :--- | :--- | :--- |
+| `/` | — | Redirects to `/leads` |
+| `/leads/:leadId?` `?status=&q=&tab=` | Lead intelligence (`features/leads`) | Search and filter leads by status (each tab shows its count), import a CSV, open a lead: fit decision, company data, signals, score, research brief and draft, one pipeline stage per tab, plus its run history |
+| `/review/:messageId?` | Outreach review (`features/review`) | Check each claim's sources and verdict, edit, approve or reject with a reason, copy or export, send approved email |
+| `/replies/:leadId?` | Reply triage (`features/replies`) | Leads awaiting a reply or that replied; the sent emails and replies as a thread; log a reply, see how it was classified and the status and score change |
+| `/icp` `?tab=offer` | ICP Studio (`features/icp`) | *Who to target*: the qualification rules (written by hand or drafted from a sentence), with a live count of how many current leads each rule keeps; *What you sell*: the offer drafts may describe |
+| `/analytics` | Analytics (`features/analytics`) | What is waiting on you, headline numbers, the funnel, which ICP rules remove leads, reply outcomes and draft review quality |
+| any other path | Not found | Inside the app shell |
+
+The typed client in `src/shared/api` uses `VITE_API_BASE_URL` (default `http://localhost:4000/api`). Failed requests throw for the page to show; they are never turned into empty results, for the same reason the backend never hides a fallback. The sidebar polls `/api/health` and the model configuration status.
 
 ---
 
@@ -152,15 +206,36 @@ A rule names a **field**, an **operator** and values:
 
 **Missing data is not a failure.** When a lead needs review only because of fields enrichment can fill (industry, country, employees, funding stage, technologies, city), the pipeline runs enrichment first and checks again; only if a value is still unknown does the lead wait in `FIT_REVIEW`. There a person chooses **It's a fit** or **Not a fit** (`POST /leads/:id/fit-decision`, stored in `lead.metadata.fitOverride` with an optional note, undoable); the decision is applied on every later check. Moving a lead to review or disqualifying it retires its unsent drafts.
 
-**Matching.** Industry, country and role use the matchers in `leads/icpMatchers.ts`, which are token-based, never a raw substring test: a narrower label matches (`SaaS` vs `B2B SaaS`), a target plus generic words matches (`FinTech Solutions`), but `Agriculture Software` does **not** match `Software`; countries are normalised (`USA` → `us`, `England` → `uk`); a role is a whole-word phrase match plus equivalents (`Chief Financial Officer` = CFO), and support or past titles (`Executive Assistant to the CEO`, `Former CFO`) never match. Other text and list fields are whole-phrase and case-insensitive, so `Java` does not match `JavaScript`; numbers compare as numbers, including custom columns.
+**Matching.** Industry, country and role use the matchers in `leads/icpMatchers.ts`, which are token-based, never a raw substring test: a narrower label matches (`SaaS` vs `B2B SaaS`), a target plus generic words matches (`FinTech Solutions`), but `Agriculture Software` does **not** match `Software`; a label written as an industry and its sub-industry (`Fintech - Insurance`, `B2B -> Recruiting`, as directory exports write them) counts as both parts, while an unspaced hyphen (`E-commerce`) stays one word; countries are normalised (`USA` → `us`, `England` → `uk`); a role is a whole-word phrase match plus equivalents (`Chief Financial Officer` = CFO), and support or past titles (`Executive Assistant to the CEO`, `Former CFO`) never match. Other text and list fields are whole-phrase and case-insensitive, so `Java` does not match `JavaScript`; numbers compare as numbers, including custom columns.
 
 **Writing the rules.** The customer can write rules by hand, or describe their customer in plain English (or start from their saved offer) and click **Draft criteria**: one model call (prompt `icp-criteria-v1`, `icp/criteriaAssistant.ts`) proposes rules, which are validated in code (invalid ones are reported, not kept) and shown for review; nothing is saved until the person saves. **Preview on my leads** runs the unsaved rules against existing leads and shows how many would qualify, need review or be ruled out, with examples. Rules are validated with Zod on save and dropped if invalid when read back.
 
 **Upgrading older workspaces.** At startup, `IcpService.migrateLegacyProfiles` converts an ICP that still uses the four fixed fields: the untouched default seed is cleared (so the workspace shows "not set up" instead of someone else's targets), and a profile the customer had edited becomes the equivalent rules.
 
-### 4.2 Enrichment (model)
+### 4.2 Enrichment (classifier and model)
 
 Asks the model for industry, headcount, country, technologies, funding stage and total raised, **only for fields that are empty**. Imported values are never overwritten. Each filled field is stored in `enrichment_records` with its confidence and the source `Model estimate (<model>, no live web lookup)`. The model is called without a search tool, so these values are estimates, labelled as such. When stage 1 was waiting on these fields, qualification runs again straight after, and the run continues only if the lead is now `QUALIFIED`.
+
+**A missing industry is read from the company's own homepage first** (`companies/industryFromWebsite.ts`), alongside the model call. A small trained classifier (TF-IDF over words and word pairs, then logistic regression; trained on 4,851 YC company descriptions by `ml/industry-classifier/train.py` and run in TypeScript by `companies/industryClassifier.ts`, with no model call) reads the page's title, meta description and first 1,500 characters. It uses the stored homepage if the crawl already has one; otherwise it fetches the page with the evidence fetcher (so `robots.txt` and the address checks apply) and stores it, so the crawl later finds it unchanged. **Below 0.6 confidence it answers unknown** and the model's estimate is used as before; a confident answer becomes the industry, recorded with the source `Industry classifier (<homepage URL>)` and the classifier's confidence. The classifier answers with YC's eight industries; its class "B2B" is stored as "B2B SaaS", so rules written as "SaaS" or "B2B" match it. Without the generated model file (appendix D) the step returns nothing and enrichment behaves as before.
+
+| Measured on | Result |
+| :--- | :--- |
+| 1,213 held-out YC descriptions | 79.8% accurate (right answer in the top two: 93.4%); at confidence ≥ 0.6 it answers 70% and is right 88.9% of the time |
+| 210 live homepages of companies no model trained on | 79.0% (95% interval 73–85%); answering its 70% most confident pages, 89.8% |
+
+**Why TF-IDF, and not something newer.** On the same 210 homepages it was compared with BGE-small and BGE-base sentence embeddings plus logistic regression, a ModernBERT-base fine-tuned end to end (trained on a Kaggle T4 GPU), and Gemini 3.8 Flash classifying the same page text zero-shot ([COMPARISON.md](ml/industry-classifier/COMPARISON.md)):
+
+| Model | All 210 pages | Answering its 70% most confident | Per page |
+| :--- | :-: | :-: | :--- |
+| Gemini 3.8 Flash, zero-shot | 81.0% (76–86%) | 87.1% | 2.3 s, $0.0005 |
+| ModernBERT-base, fine-tuned | 80.5% (75–86%) | 86.4% | ~9 ms on a GPU |
+| **TF-IDF + logistic regression (shipped)** | 79.0% (73–85%) | **89.8%** | 0.03 ms in TypeScript |
+| BGE-base embeddings + logistic regression | 77.6% (71–83%) | 87.1% | ~31 ms on a GPU |
+| BGE-small embeddings + logistic regression | 74.3% (68–80%) | 85.7% | ~10 ms on a GPU |
+
+The fine-tuned ModernBERT matched Gemini at no API cost, but no model measurably beat TF-IDF: the intervals overlap, and where the backend operates (answering only when confident) TF-IDF was as accurate as any and the best calibrated of the top three, while ModernBERT was overconfident (at 0.6 it answered 93% of pages and was right on 81%). YC's own labels overlap, which caps every model near 80%. So the 1 MB model with no runtime dependencies ships; a heavier model would add a ~600 MB file and an ONNX runtime for no measured gain. Averaging the models' probabilities looked slightly better, but it was chosen after seeing this test set and would need a fresh one to claim.
+
+Sub-industries were tried and dropped: across 50 of them the same approach reached about 52% accuracy.
 
 ### 4.3 Evidence and signals (fetch, model, code checks)
 
@@ -442,13 +517,15 @@ erDiagram
 
 | Suite | Command | What it checks | Where it runs |
 | :--- | :--- | :--- | :--- |
-| Unit tests | `npm run test:unit` | 120 tests: ICP rules (must-have, exclude and nice-to-have outcomes, missing data and `ifUnknown`, whole-phrase and numeric matching, custom CSV columns, validation, drafted-rule parsing and the drafting prompt, the empty-ICP guard and the legacy upgrade, v3 score budgets that add up), CSV import of custom columns, price and cost rules (thinking tokens, cached input, dated prices, uncosted models), a guard that every model call goes through the gateway, qualification helpers, crawler discovery and ranking, robots, conditional fetch and backoff, rendering safety (a real browser locally), JSON-LD and canonical rules, news relevance and grounding-link resolution, signal quote checks, draft citations, claim verifier rules, outage detection | CI and locally |
+| Unit tests | `npm run test:unit` | 129 tests: ICP rules (must-have, exclude and nice-to-have outcomes, missing data and `ifUnknown`, whole-phrase and numeric matching, custom CSV columns, validation, drafted-rule parsing and the drafting prompt, the empty-ICP guard and the legacy upgrade, v3 score budgets that add up), CSV import of custom columns, price and cost rules (thinking tokens, cached input, dated prices, uncosted models), a guard that every model call goes through the gateway, qualification helpers, crawler discovery and ranking, robots, conditional fetch and backoff, rendering safety (a real browser locally), JSON-LD and canonical rules, news relevance and grounding-link resolution, signal quote checks, draft citations, claim verifier rules, outage detection, industry labels with sub-industries, and the industry classifier giving the same probabilities as the Python model it was exported from (to within 0.0001 on 61 held-out texts; skipped when no model file exists) | CI and locally |
 | Queue stress | `npm run test:queue` | Concurrency, crashes, leases, resume at the failed stage, the run budget, deferral ([section 7](#7-queue-and-reliability)) | CI, real Postgres |
 | Tier 1 — matching | `npm run evals` | A frozen 20-case baseline (5 adversarial) and a 69-case extended suite (22 adversarial) for the industry, country, role and size matchers, run through the four-check `qualify` function kept for this suite; a unit test runs the same 89 cases as customer rules and requires identical answers. CI fails if any F1 drops below 1.0 | CI |
 | Tier 2 — outreach | `npm run evals` | With a database and key: fallback rate, lexical grounding, filler, placeholders, length, citation coverage, on model output only; drafts generated as a dry run. Without them, the last real measurement is carried forward with its date | Locally |
-| Claim verifier | `npm run evals:verifier` | 200 claim–source pairs from 40 fictional companies: agreement, false-"supported" rate, and what the number rule adds | Locally (needs a key) |
+| Claim verifier | `npm run evals:verifier` | 200 claim–source pairs from 40 fictional companies: agreement, false-"supported" rate, and what the number rule adds ([VERIFIER-REPORT.md](backend/evals/VERIFIER-REPORT.md)) | Locally (needs a key) |
+| Industry classifier, held out | `python3 ml/industry-classifier/train.py` | Accuracy overall, by industry and by confidence threshold, with a confusion matrix ([REPORT.md](ml/industry-classifier/REPORT.md)) | Locally (needs the YC data) |
+| Industry models compared | `npm run evals:industry:fetch`, `npm run evals:industry:gemini`, then `compare.py` | TF-IDF, BGE embeddings, a fine-tuned ModernBERT and Gemini on the same 210 live homepages no model trained on: accuracy with 95% bootstrap intervals, accuracy at matched coverage, calibration, speed and cost ([COMPARISON.md](ml/industry-classifier/COMPARISON.md)) | Homepages and Gemini locally (network, key); GPU training on Kaggle |
 
-The qualification and verifier labels are the author's own; they guard against regressions rather than measuring real-world quality. Tier 2 grounding is lexical overlap; the verifier is the fact check.
+The latest Tier 1 and Tier 2 results are in [backend/evals/REPORT.md](backend/evals/REPORT.md). The qualification and verifier labels are the author's own; they guard against regressions rather than measuring real-world quality. Tier 2 grounding is lexical overlap; the verifier is the fact check.
 
 ---
 
@@ -459,7 +536,8 @@ The qualification and verifier labels are the author's own; they guard against r
 | Access | No authentication or authorisation; organisation fields do not isolate tenants. Single-workspace use only. |
 | Deployment | Several API processes can share one database; each runs its own worker. Per-host crawl pacing, the render budget and the daily grounding cap are kept in memory per process, so several processes multiply them. |
 | ICP rules | Rules see only the fields LeadFlow holds: a must-have on a field enrichment cannot fill (for example a custom CSV column missing from an import) sends the lead to a person. Drafted rules are only as good as the description, so a person reviews them before saving. One active ICP per workspace. |
-| Model knowledge | Signals and research facts quote stored pages when the company has any. Enrichment, and signals for companies without usable pages, come from model memory and are labelled so. |
+| Model knowledge | Signals and research facts quote stored pages when the company has any. Enrichment, and signals for companies without usable pages, come from model memory and are labelled so; a missing industry comes from the homepage classifier when it is confident. |
+| Industry classifier | Knows only YC's eight industries, and YC's labels overlap ("B2B" is a segment, not an industry), so most errors are B2B against Consumer or Fintech. Measured on 210 live homepages; sites that block crawlers or need JavaScript (25% of those tried, consumer sites most often) are not classified. It runs only when enrichment runs: a lead whose unknown industry meets an `ifUnknown: fail` rule is turned down before it. |
 | Evidence coverage | 57% of all signals (75% of recent ones) quote a stored page, below the 80% target: older signals and sites that block crawlers or are script-only stay unverified. |
 | Signal quality | Near-duplicate signals about one event (`closes $1.85B round` / `raises $1.85 billion`) are stored separately; only identical headlines merge. Scoring counts an unverified signal at half its points. |
 | Crawl cost | Discovery reads the homepage and sitemaps on every refresh (14–18 MB a run on a large sitemap such as posthog.com's); gzipped sitemaps are not read. |
@@ -481,7 +559,9 @@ Each design principle came from a failure. They are recorded because the failure
 
 Every model call failed with HTTP 404 for weeks after Google retired the hardcoded `gemini-2.0-flash`. Nothing alerted: each stage returned a template, the API answered `200 OK`, and the first evaluation even reported **100% grounding and 0% filler**, because it was scoring the fallback text.
 
-**What changed:** every stage reports `generatedBy` and `fallbackReason`; evaluations score model output only; model names became aliases; a startup check and a fallback-rate alert were added. Full write-up: [docs/POSTMORTEM-silent-model-outage.md](docs/POSTMORTEM-silent-model-outage.md).
+**Why it stayed invisible.** The root cause was a one-line fix; the detection gap had three layers. *Fallbacks swallowed the error:* every service caught its model failure and returned a well-formed template, so callers could not tell a total outage from normal operation. *Logs buried it:* each failure logged a warning followed by a success line, and nothing counted warning rates. *The evaluation measured the fallback:* the suite scored hand-written template text, which by construction has no filler and reuses its input, so it gave the broken system a perfect score. It was found while building that suite, not by monitoring.
+
+**What changed:** every stage reports `generatedBy` and `fallbackReason`, stored with its output and shown in the run trace; evaluations score model output only and report fallbacks separately; model names became aliases (`gemini-flash-latest`), overridable by environment; a real model call at startup catches a bad key or retired model before any lead runs; and a fallback-rate alert fires when more than 20% of recent results fell back ([section 9](#9-observability)).
 
 **Lesson:** *a metric that cannot tell a working system from a broken one is not a metric.*
 
@@ -565,7 +645,7 @@ The order follows the adopted plan's roadmap ([14.15](#1415-migration-path-from-
 
 ### What is on `main`
 
-Everything in sections 1–13 is on `main`. The research work (`phase-2-research`: the evidence store, cited drafts, the claim verifier, Phase 0 and Phase 1 so far) was merged on 17 December 2026, and the customer-defined ICP ([4.1](#41-icp-qualification-customer-rules-no-model), [12.5](#125-a-fixed-profile-is-leadflows-guess-not-the-customers)) was merged the same day. There is no separate unmerged branch to quote. The research and architecture plan of 16 December 2026 ([docs/leadflow-research-plan/](docs/leadflow-research-plan/README.md)) is kept as a dated record of the analysis and options behind this roadmap.
+Everything in sections 1–13 is on `main`. The research work (the evidence store, cited drafts, the claim verifier, Phase 0 and Phase 1 so far) and the customer-defined ICP ([4.1](#41-icp-qualification-customer-rules-no-model), [12.5](#125-a-fixed-profile-is-leadflows-guess-not-the-customers)) were merged on 17 December 2026. The frontend restructure and redesign ([2.2](#22-the-frontend)), the industry classifier ([4.2](#42-enrichment-classifier-and-model)) and the sub-industry matching fix were merged on 22 December 2026. The analysis behind the roadmap (a repository audit, competitive and technology reviews, agent contracts and the architecture decisions of 2 December 2026) is summarised in [section 14](#14-target-architecture-proposed).
 
 ### The central research question
 
@@ -975,7 +1055,7 @@ Plans are versioned rather than edited in place, so "why did the agent change co
 
 #### Evidence, hybrid retrieval and a temporal graph
 
-*Built so far (Phase 2):* fetch and clean (the crawler, news search and renderer in [5.2](#52-the-website-crawler)–[5.3](#53-news-beyond-the-companys-site)), chunks with URL, date and offsets, and Postgres full-text search ([5.4](#54-the-evidence-store)). Not built: embeddings and `pgvector`, reranking, entity extraction and the graph.
+*Built so far:* fetch and clean (the crawler, news search and renderer in [5.2](#52-the-website-crawler)–[5.3](#53-news-beyond-the-companys-site)), chunks with URL, date and offsets, embeddings with contextual headers, and hybrid search (Postgres full text plus vectors compared in the application, fused by rank) ([5.4](#54-the-evidence-store)). Not built: `pgvector`, reranking, entity extraction and the graph.
 
 ```mermaid
 flowchart LR
@@ -1164,3 +1244,141 @@ The goal is reached when all of these hold on real traffic, not just in simulati
 | Learning | Strategy notes with sample sizes improve the next campaign's results, measured against the previous version |
 
 **What does not change, at any phase:** qualification and scoring stay deterministic; opt-outs are handled by rules, immediately and globally; the policy engine and autonomy manager sit outside the model and have the last word; targeting changes are always a human decision; every claim points at a stored source; every external action is either approved by a person or allowed by an autonomy grant that was earned on measured evidence and can be revoked automatically; and one switch stops everything. The target design gives the agent far more freedom to act, and makes that freedom something the system has to keep earning.
+
+---
+
+## Appendix A. HTTP API
+
+The API is mounted under `/api` (also under `/api/leadflow`, for compatibility). Successful responses use `{ success: true, data }`; errors use an HTTP status and a message.
+
+| Method | Path | Purpose |
+| --- | --- | --- |
+| `GET` | `/health` or `/api/health` | Service health check |
+| `POST` | `/api/import/csv` | Parse/import CSV, keeping extra columns for custom rules; with `autoProcess`, enqueue new leads (only once the ICP has rules; otherwise a notice is returned) |
+| `POST` | `/api/import/json` | Import company/contact objects; optionally enqueue processing |
+| `GET`, `POST`, `PUT` | `/api/icp`, `/api/icp/:id` | Read the active ICP with its rules, whether it is configured and the custom CSV columns available; create; update (rules validated) |
+| `POST` | `/api/icp/criteria/draft` | Draft rules from a plain-English description (validated, not saved) |
+| `POST` | `/api/icp/criteria/preview` | Run unsaved rules against existing leads: counts and examples |
+| `POST` | `/api/leads/:id/fit-decision` | Record a person's fit decision (`QUALIFIED`, `DISQUALIFIED`, or `CLEAR` to undo) with an optional note |
+| `GET` | `/api/leads` | Search/filter leads by status, text and minimum score |
+| `GET` | `/api/leads/:id/360` | Lead, score, signals, dossier, history and agent trace |
+| `GET` | `/api/leads/:id/timeline` | Lead memory timeline |
+| `POST` | `/api/leads/:id/qualify` | Apply the customer's ICP rules |
+| `POST` | `/api/leads/:id/enrich` | Enrich company and detect signals |
+| `POST` | `/api/leads/:id/score` | Recalculate lead score |
+| `POST` | `/api/leads/:id/research` | Run research synthesis |
+| `POST` | `/api/leads/:id/outreach` | Generate outreach draft |
+| `POST` | `/api/leads/:id/pipeline` | Enqueue full pipeline job (`409 ICP_NOT_CONFIGURED` until the ICP has rules) |
+| `GET` | `/api/outreach/pending` | List drafts waiting for human review |
+| `POST` | `/api/outreach/:id/review-start` | Start the draft's review clock (first open only) |
+| `POST` | `/api/outreach/:id/approve` | Save edited draft and approve it; records edit distance against the generated original |
+| `POST` | `/api/outreach/:id/reject` | Reject draft with a `reasonCode` (fixed set) and optional `note` |
+| `POST` | `/api/companies/:id/evidence/collect` | Crawl the company's site: find pages from its feeds, sitemaps and homepage links, then fetch the homepage and the best 7 pages that are due into the evidence store |
+| `GET` | `/api/companies/:id/evidence/targets` | Pages the crawler knows about for the company, best first, with how each was found, its last outcome and next crawl time |
+| `POST` | `/api/companies/:id/evidence/news` | Search for news about the company beyond its own site now, and store the articles that are about it |
+| `GET` | `/api/analytics/runtime?days=7` | Model calls, tokens and cost (total, by purpose, per run), retried and resumed runs, and the Phase 0 gate: restarts from stage 1, share of calls costed and traced |
+| `GET` | `/api/companies/:id/evidence` | Stored evidence pages with source type, publish date and chunk count |
+| `GET` | `/api/companies/:id/evidence/search?q=` | Full-text search over the company's evidence chunks, best match first |
+| `GET` | `/api/analytics/evidence` | Share of signals that quote a stored page (target 80%), overall and for the last 30 days |
+| `GET` | `/api/analytics/review` | Approval rate, unedited-approval rate, edit size, review time and rejection reasons per prompt and model version |
+| `POST` | `/api/outreach/:id/dispatch` | Send an approved email over SMTP |
+| `POST` | `/api/leads/:id/response` | Classify and persist an inbound response; update and rescore lead |
+| `GET` | `/api/analytics/manager` | Manager funnel and outreach analytics |
+| `GET` | `/api/analytics/queue` | Queue and worker metrics (from the database, last 24 h) |
+| `GET` | `/api/health/model` | Startup model-call result, recent fallback rate and alert state |
+| `GET` | `/api/config/status` | Database, Gemini and SMTP configuration status (no secrets) |
+| `POST` | `/api/config/smtp/verify` | Verify SMTP configuration |
+
+## Appendix B. Configuration
+
+Backend settings are parsed and validated in `backend/src/config/env.ts`; the template is `backend/.env.example`. Only `DATABASE_URL` is required: without `GEMINI_API_KEY` every model stage uses its recorded fallback, and without SMTP dispatch refuses rather than pretending to send.
+
+| Variable | Use |
+| --- | --- |
+| `DATABASE_URL` | PostgreSQL connection string (required) |
+| `PORT`, `NODE_ENV` | HTTP port and runtime mode |
+| `GEMINI_API_KEY` | Enables Gemini-backed enrichment, signals, research and outreach |
+| `GEMINI_FAST_MODEL`, `GEMINI_DEEP_MODEL` | Override model aliases |
+| `SMTP_HOST`, `SMTP_PORT`, `SMTP_SECURE`, `SMTP_USER`, `SMTP_PASSWORD`, `SMTP_FROM` | Optional email delivery configuration |
+| `WORKER_CONCURRENCY` | Jobs each API instance runs at once (default `1`) |
+| `EVIDENCE_USER_AGENT` | User agent sent when fetching evidence pages (default `LeadFlowEvidenceBot/1.0`); add a contact URL or email |
+| `EVIDENCE_RENDER_JS` | Render pages that show almost no text without JavaScript in a headless browser (default `true`; set `false` to turn off) |
+| `NEWS_SEARCH_PROVIDER` | Where news about a company beyond its own site comes from: `gemini` (Google Search grounding with your Gemini key, default), `gdelt` (free, no key) or `none` |
+| `NEWS_SEARCH_DAILY_LIMIT` | Grounded news searches allowed per day per process (default `100`); stays below the plan's grounding allowance |
+| `PIPELINE_RUN_BUDGET_USD` | Most a pipeline job may spend on model calls, across its attempts (default `0.25`; `0` = no cap); past it the run stops |
+| `MODEL_PRICES_JSON` | Optional price table override for cost metering (array of `{ model, from, input, output, cachedInput?, searchPer1000?, source }`, USD per million tokens) |
+| `OTEL_EXPORTER_OTLP_ENDPOINT` / `OTEL_TRACES_EXPORTER` | Export OpenTelemetry traces over OTLP/HTTP, or `console` to print them; spans are recorded either way |
+| `ALERT_WEBHOOK_URL` | Optional; model-health alerts are POSTed here as `{"text": ...}` (Slack-compatible). Alerts are always logged |
+| `QUEUE_LEASE_MS` | Lease on a running job (default `60000`); a crashed instance's jobs return to the queue within this time |
+| `INDUSTRY_MODEL_PATH` | Where the industry classifier's model file is (default `backend/models/industry-classifier.json`); without the file the classifier is skipped |
+
+The frontend reads `VITE_API_BASE_URL` (default `http://localhost:4000/api`). To send real email, set the SMTP values and check them with `POST /api/config/smtp/verify`; `GET /api/config/status` shows what is configured, without secrets.
+
+## Appendix C. Running it locally
+
+Requirements: Node.js 20+, Docker with Compose (or another PostgreSQL 16), and optionally a Gemini API key.
+
+```bash
+docker compose up -d --wait            # PostgreSQL on :5432
+
+cd backend
+npm install
+cp .env.example .env                   # set DATABASE_URL, and GEMINI_API_KEY if you have one
+npx prisma db push
+npm run dev                            # API and queue worker on :4000
+
+cd ../frontend
+npm install
+npm run dev                            # UI on :5173
+```
+
+Open ICP Studio first: until the profile has rules, imports are stored but not processed. Then import a CSV on the Leads page (appendix D has real company data to try).
+
+| Command (in `backend/`) | Does |
+| :--- | :--- |
+| `npm run typecheck`, `npm run build` | Type-check; compile to `dist/` |
+| `npm run test:unit` | Unit tests (no database, network or key) |
+| `npm run evals` | Tier 1 matching suites (and Tier 2 with a database and key); rewrites `evals/REPORT.md` |
+| `npm run evals:verifier` | Claim verifier evaluation (needs a key) |
+| `npm run evals:industry:fetch` | Fetch the website set's homepages for the industry model comparison (needs network) |
+| `npm run evals:industry:gemini` | Gemini on the same homepages, costed in the ledger (needs a key) |
+| `npm run test:queue` | Queue stress test against a disposable Postgres database |
+| `npm run smoke` | End-to-end pipeline run on a configured backend |
+
+In `frontend/`: `npm run build` (type-check and build) and `npm run lint`. CI (`.github/workflows/ci.yml`) runs on `main`, `phase-*` branches and pull requests: backend typecheck, unit tests and evaluations; the queue stress test against Postgres; and the frontend typecheck and build.
+
+## Appendix D. Test data and the industry model
+
+**Real company data.** `data/` holds companies from the public Y Combinator directory, taken from the community mirror at <https://yc-oss.github.io/api/companies/all.json> (fetched 21 December 2026). The files are third-party data and are not committed (`data/*.csv` and `data/*.json` are in `.gitignore`); download the JSON again to rebuild them.
+
+| File | Rows | What it is |
+| :--- | :-: | :--- |
+| `yc-sample-25.csv` | 25 | In LeadFlow's import format: 8 US fintech companies of 50–1,000 people, 8 B2B companies of that size, 5 from other industries, 4 very small ones. Also the industry classifier's website test set, so it is left out of training |
+| `yc-companies-all.csv` | 4,249 | Every active or public company with a website and team size, in the import format |
+| `yc-companies-raw.json` | 6,423 | The mirror's raw JSON, with descriptions, industries and tags: the classifier's training data |
+| `website-eval-companies.json`, `website-eval-pages.json`, `website-eval-gemini.json` | 285 | The website set: companies left out of training, their fetched homepages (210 usable) and Gemini's answers |
+
+The CSV columns are `Company Name, Domain, Industry, Employees, Country, City`; `Industry` is YC's industry and sub-industry (`Fintech - Payments`). There are no contacts: each row imports as a company lead with a placeholder contact, so no personal data is stored. Importing queues the full pipeline for each new lead at about $0.03–0.12 in model calls per lead, so import the 25-row sample, not the full file.
+
+**The industry model.** `python3 ml/industry-classifier/train.py` (Python 3.10+ with scikit-learn and numpy, under a minute) trains on `data/yc-companies-raw.json` and writes:
+
+| File | What it is |
+| :--- | :--- |
+| `backend/models/industry-classifier.json` | The model, about 1 MB: vocabulary, IDF weights, coefficients, classes and the confidence threshold |
+| `backend/models/industry-parity.json` | Python's predictions on held-out texts; the unit test checks the TypeScript version against them |
+| `ml/industry-classifier/REPORT.md` | Held-out accuracy overall, by industry and by confidence, with a confusion matrix |
+
+The model files are generated from third-party data and are not committed (`backend/models/` is in `.gitignore`).
+
+**The model comparison.** The scripts in `ml/industry-classifier/` share one data module (`common.py`), so every model sees the same companies:
+
+| Step | Command | Where |
+| :--- | :--- | :--- |
+| Draw the website set (285 companies, never trained on) | `python make_split.py` | Locally, once |
+| Fetch their homepages | `npm run evals:industry:fetch` (backend) → `data/website-eval-pages.json` | Locally |
+| Train TF-IDF | `python train.py` | Locally (seconds, CPU) |
+| Train BGE-small, BGE-base and ModernBERT | `kaggle/push.sh`: uploads the data and scripts as a private Kaggle dataset and runs `kaggle/run.py` as a private GPU notebook; download with `kaggle kernels output <user>/leadflow-industry-training -p kaggle-output` | Kaggle (T4 GPU, about 14 minutes) |
+| Gemini on the same pages | `npm run evals:industry:gemini` (backend) | Locally, Gemini API (about $0.11) |
+| Compare | `python compare.py` → `COMPARISON.md` | Locally |
+
+Training outputs (`runs/`, `kaggle-output/`) and the Python environment (`.venv/`) are not committed.

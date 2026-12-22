@@ -10,7 +10,7 @@ import { generate } from '../runtime/modelGateway.js';
  * Every AI stage already records whether its output came from the model
  * (`generatedBy: 'llm'`) or from a template (`'fallback'`). That made a model
  * outage *visible*, but someone still had to look: the outage in
- * docs/POSTMORTEM-silent-model-outage.md went unnoticed for weeks. This
+ * ARCHITECTURE.md section 12.1 went unnoticed for weeks. This
  * service watches for it instead:
  *
  *   1. At startup it makes one real model call, so a bad key or a retired

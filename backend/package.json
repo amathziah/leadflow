@@ -18,7 +18,8 @@
     "test:queue": "tsx tests/queue/queueStress.ts",
     "typecheck": "tsc -p tsconfig.check.json",
     "smoke": "tsx scripts/testPipeline.ts",
-    "evals:industry": "tsx evals/industryWebsiteEval.ts"
+    "evals:industry:fetch": "tsx evals/fetchWebsitePages.ts",
+    "evals:industry:gemini": "tsx evals/industryGeminiEval.ts"
   },
   "dependencies": {
     "@google/generative-ai": "^0.11.0",

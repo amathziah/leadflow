@@ -1,7 +1,7 @@
 """
 Train the industry classifier: company description -> industry.
 
-Input:  data/yc-companies-raw.json (the yc-oss mirror of the YC directory; see data/README.md)
+Input:  data/yc-companies-raw.json (the yc-oss mirror of the YC directory; see ARCHITECTURE.md appendix D)
 Output: backend/models/industry-classifier.json   the model, run by the backend in TypeScript
         backend/models/industry-parity.json       Python's predictions on held-out texts,
                                                    used by a unit test to prove the TypeScript
@@ -15,72 +15,26 @@ Run from the repo root:  python3 ml/industry-classifier/train.py
 """
 
 import json
-import math
 import random
-import sys
+import time
 from collections import Counter
 from datetime import date
-from pathlib import Path
 
 import numpy as np
 import sklearn
 from sklearn.feature_extraction.text import ENGLISH_STOP_WORDS, TfidfVectorizer
 from sklearn.linear_model import LogisticRegression
 from sklearn.metrics import classification_report, confusion_matrix
-from sklearn.model_selection import train_test_split
 
-ROOT = Path(__file__).resolve().parents[2]
-DATA = ROOT / "data" / "yc-companies-raw.json"
-# Companies in this file are left out of training and testing entirely: the
-# website evaluation (backend/evals/industryWebsiteEval.ts) runs on their live
-# homepages, so the model must never have seen them.
-WEBSITE_EVAL = ROOT / "data" / "yc-sample-25.csv"
-MODEL_DIR = ROOT / "backend" / "models"
-REPORT = Path(__file__).resolve().parent / "REPORT.md"
+from common import (MODEL_DIR, THRESHOLD, THRESHOLDS, all_companies, full_text, page_text, save_predictions,
+                    short_text, splits, website_eval)
 
-SEED = 7
-TEST_SHARE = 0.2
+REPORT = __import__("pathlib").Path(__file__).resolve().parent / "REPORT.md"
+
 MAX_FEATURES = 10_000
 C = 3.0
-# Below this confidence the backend reports the industry as unknown, so the
-# ICP rule's "if unknown" setting decides, instead of acting on a guess.
-THRESHOLD = 0.6
-THRESHOLDS = [0.4, 0.5, 0.6, 0.7, 0.8]
 SIG_DIGITS = 6
-
-
-def full_text(c):
-    return f"{c.get('one_liner') or ''}. {c.get('long_description') or ''}".strip()
-
-
-def short_text(c):
-    return c.get("one_liner") or ""
-
-
-def load():
-    if not DATA.exists():
-        sys.exit(f"Missing {DATA}. Download https://yc-oss.github.io/api/companies/all.json to that path.")
-    rows = json.loads(DATA.read_text())
-    usable = [
-        c for c in rows
-        if c.get("industry") and c["industry"] != "Unspecified" and (c.get("one_liner") or c.get("long_description"))
-    ]
-    held_out = set()
-    if WEBSITE_EVAL.exists():
-        import csv
-        with WEBSITE_EVAL.open() as f:
-            held_out = {row["Domain"].lower().removeprefix("www.") for row in csv.DictReader(f)}
-    domain = lambda c: (c.get("website") or "").lower().split("://")[-1].removeprefix("www.").split("/")[0]
-    usable = [c for c in usable if domain(c) not in held_out]
-    # The directory lists a few companies twice; keep the first so one company
-    # cannot sit in both the training and the test split.
-    seen, unique = set(), []
-    for c in usable:
-        key = (c.get("website") or c.get("name") or "").lower()
-        if key and key not in seen:
-            seen.add(key)
-            unique.append(c)
-    return unique
+SEED = 7
 
 
 def evaluate(model, vec, companies, text_fn):
@@ -109,10 +63,8 @@ def rounded(x):
 
 
 def main():
-    companies = load()
-    train, test = train_test_split(
-        companies, test_size=TEST_SHARE, random_state=SEED, stratify=[c["industry"] for c in companies]
-    )
+    train, test = splits()
+    companies = train + test
 
     # Each training company appears twice, as its full description and as its
     # one-liner alone, so the model also copes with short text.
@@ -123,7 +75,17 @@ def main():
         ngram_range=(1, 2), min_df=2, max_features=MAX_FEATURES, sublinear_tf=True, stop_words="english"
     )
     X = vec.fit_transform(texts)
+    started = time.time()
     model = LogisticRegression(C=C, max_iter=5000, class_weight="balanced").fit(X, labels)
+    train_seconds = time.time() - started
+
+    site = website_eval()
+    save_predictions(
+        "tfidf-logreg", model.classes_,
+        model.predict_proba(vec.transform([full_text(c) for c in test])),
+        model.predict_proba(vec.transform([t for t, _, _ in site])),
+        {"label": "TF-IDF + logistic regression", "trainSeconds": round(train_seconds, 1), "sizeMB": None},
+    )
 
     full = evaluate(model, vec, test, full_text)
     short = evaluate(model, vec, [c for c in test if short_text(c)], short_text)
@@ -173,8 +135,8 @@ def main():
         "## Setup",
         "",
         f"- Data: {len(companies):,} YC companies with an industry and a description "
-        f"(\"Unspecified\" and duplicate websites removed, and the 25 companies of",
-        "  `data/yc-sample-25.csv` held out for the website evaluation below).",
+        f"(\"Unspecified\" and duplicate websites removed, and the 285 companies of the",
+        "  website set held out: see `common.py` and COMPARISON.md).",
         f"- Split: {len(train):,} train / {len(test):,} test, stratified by industry, seed {SEED}.",
         "  The shipped model is the one trained on the training split.",
         f"- Model: TF-IDF over words and word pairs ({len(vocab):,} features, English stop words removed,",
@@ -231,8 +193,9 @@ def main():
         "  sub-industries the same approach reached about 52% accuracy, and at 91% accuracy",
         "  it could answer only about 11% of companies, too few to be useful.",
         "- **Founder-written text.** YC descriptions are short and written by founders;",
-        "  website pages are longer and noisier. Only 4 of the 26 leads in the local",
-        "  database have crawled pages, too few to measure accuracy on website text yet.",
+        "  website pages are longer and noisier. On 210 live homepages it never saw it",
+        "  scored about as well as on descriptions; see COMPARISON.md, which also compares",
+        "  it with BGE embeddings, a fine-tuned ModernBERT and Gemini.",
         "- **Taxonomy.** The model answers with YC's eight industries. An ICP rule must",
         "  use those names (for example \"Fintech\", not \"SaaS\") to match its output.",
         "",

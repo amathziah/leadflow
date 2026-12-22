@@ -12,7 +12,7 @@
     "prisma:migrate": "prisma migrate dev",
     "prisma:studio": "prisma studio",
     "evals": "tsx evals/run.ts",
-    "test": "tsx evals/run.ts",
+    "test": "node --import tsx --test tests/unit/*.test.ts",
     "evals:verifier": "tsx evals/verifierEval.ts",
     "test:unit": "node --import tsx --test tests/unit/*.test.ts",
     "test:queue": "tsx tests/queue/queueStress.ts",
@@ -37,14 +37,12 @@
     "nodemailer": "^10.0.13",
     "playwright": "^1.44.0",
     "winston": "^3.13.0",
-    "ws": "^8.21.0",
     "zod": "^3.23.8"
   },
   "devDependencies": {
     "@types/cors": "^2.8.17",
     "@types/express": "^4.17.21",
     "@types/node": "^20.12.12",
-    "@types/ws": "^8.18.1",
     "prisma": "^5.14.0",
     "tsx": "^4.10.5",
     "typescript": "^5.4.5"

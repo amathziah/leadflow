@@ -1,0 +1,7 @@
+# TF-IDF model (train.py, make_split.py, compare.py)
+numpy>=2.0
+scikit-learn>=1.5
+# Embedding and transformer benchmarks (train_embeddings.py, train_modernbert.py; run on Kaggle, not locally)
+sentence-transformers>=3.0
+torch>=2.3
+transformers>=4.48

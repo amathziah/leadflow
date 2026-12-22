@@ -119,7 +119,6 @@ export const gdeltProvider: NewsProvider = {
 /** Grounded searches this process made today (UTC), against NEWS_SEARCH_DAILY_LIMIT. */
 let groundedDay = '';
 let groundedToday = 0;
-export const groundedSearchesToday = () => (groundedDay === new Date().toISOString().slice(0, 10) ? groundedToday : 0);
 
 const GROUNDING_REDIRECT_HOST = 'vertexaisearch.cloud.google.com';
 

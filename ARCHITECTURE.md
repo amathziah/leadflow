@@ -444,7 +444,7 @@ flowchart LR
     Verdict --> Reviewer["Reviewer sees claim,<br/>verdict, reason, source"]
 ```
 
-**Results so far.** 47 of 83 signals (57%) quote a stored page; for signals from the last 30 days the share is 75%, against an 80% target. On 200 labelled claim–source pairs the verifier agreed with the labels 96.5% and 95.5% of the time in two runs and passed none of 118 unsupported or contradicted claims as supported (`npm run evals:verifier`, [VERIFIER-REPORT.md](backend/evals/VERIFIER-REPORT.md)). Those runs measured `verifier-v1` on the flash model; **`verifier-v2` on the pro model has not been measured yet** ([section 10](#10-evaluation)). The labels are the author's own.
+**Results so far.** 47 of 83 signals (57%) quote a stored page; for signals from the last 30 days the share is 75%, against an 80% target. On 200 labelled claim–source pairs the verifier agreed with the labels 96.5% and 95.5% of the time in two runs and passed none of 118 unsupported or contradicted claims as supported (`npm run evals:verifier`, [VERIFIER-REPORT.md](backend/evals/VERIFIER-REPORT.md)). Those runs measured `verifier-v1` on the flash model. `verifier-v2`, now on the pro model, agreed 95.0% of the time (97.5% on supported or not) and also passed none of the 118. The labels are the author's own.
 
 **Limits.** A quote proves the page says it, not that the page is right or belongs to the company. Scoring still counts unverified signals from earlier versions at half weight. A fact a person adds is trusted with the source they give; LeadFlow does not open the link to check it.
 
@@ -603,7 +603,7 @@ erDiagram
 | Industry classifier, held out | `python3 ml/industry-classifier/train.py` | Accuracy overall, by industry and by confidence threshold, with a confusion matrix ([REPORT.md](ml/industry-classifier/REPORT.md)) | Locally (needs the YC data) |
 | Industry models compared | `npm run evals:industry:fetch`, `npm run evals:industry:gemini`, then `compare.py` | TF-IDF, BGE embeddings, a fine-tuned ModernBERT and Gemini on the same 210 live homepages no model trained on: accuracy with 95% bootstrap intervals, accuracy at matched coverage, calibration, speed and cost ([COMPARISON.md](ml/industry-classifier/COMPARISON.md)) | Homepages and Gemini locally (network, key); GPU training on Kaggle |
 
-**The gate is red today.** `verifier-v2` (now on the pro model) and `outreach-v5` have not been through their evaluations: the first attempt, in December 2026, stopped when the Gemini project reached its monthly spending cap. The last accepted results are for `verifier-v1` and `outreach-v3`. Run `npm run evals:verifier` and `npm run evals` once the cap is raised or resets. The gate covers these two only; signals, research, enrichment and reply triage have no evaluation yet.
+**Accepted on 25 December 2026:** `verifier-v2` on the pro model (95.0% agreement, 0 of 118 bad claims passed; its 5 wrong refusals were all true claims judged too strictly) and `outreach-v5` (4 drafts, all from the model, every claim cited; a small sample). The gate covers these two only; signals, research, enrichment and reply triage have no evaluation yet.
 
 The latest Tier 1 and Tier 2 results are in [backend/evals/REPORT.md](backend/evals/REPORT.md). The qualification and verifier labels are the author's own; they guard against regressions rather than measuring real-world quality. Tier 2 grounding is lexical overlap; the verifier is the fact check.
 
@@ -722,7 +722,7 @@ Reviewing the diagram of version 1 turned up steps with no way out, or a quiet o
 | :-: | :--- | :--- |
 | G1 Capture review data | **Done** | Original and final text, edit distance, review time and rejection reasons stored and reported per prompt and model version; too few real reviews yet to report rates |
 | G2 Store evidence | **Mostly done** | Crawler, news search, evidence store and hybrid retrieval built; 57% of all signals and 75% of recent ones quote a stored page (target 80%). Left: a reranker, near-duplicate signals, cheaper discovery |
-| G3 Verify claims | **Built; `verifier-v2` not yet measured** | Cited sentences, a separate model, a gate that blocks unsupported claims, edits checked again. `verifier-v1`: 96.5% / 95.5% agreement on 200 pairs, 0 false "supported" of 118. Left: the evaluation of `verifier-v2`, an independent second labeller |
+| G3 Verify claims | **Done** | Cited sentences, a separate model, a gate that blocks unsupported claims, edits checked again. `verifier-v1`: 96.5% / 95.5% agreement on 200 pairs, 0 false "supported" of 118; `verifier-v2`: 95.0%, also 0 of 118. Left: an independent second labeller |
 | G4 Research with tools | **In progress** (Phase 1) | Bounded research worker with quarantined reading and code-checked quotes replaced model-memory lookups; confirmed 1–3 of 4 checklist facts per test company, with a reason for every gap. Left: a hand-checked fact set, and more than 3 test companies |
 | G5 Resumable pipeline | **Done** (Phase 0) | Step journal; retries resume at the failed stage (fault-injection test, live restart test); outages defer. Left: one transaction per stage |
 | G6 Policy engine and suppression | Partly | Global do-not-contact list, daily limits, opt-out line and header. Left: a policy engine with a decision log, one-click unsubscribe |
@@ -735,7 +735,7 @@ The order follows the adopted plan's roadmap ([14.15](#1415-migration-path-from-
 
 | # | Change | Phase | How it is measured |
 | :-: | :--- | :-: | :--- |
-| 1 | Run the verifier and outreach evaluations for the new versions; then hold the Phase 0 gate for 7 days of normal use and cap the verifier's thinking budget | 0 | `npm run evals:gate` passes; 0 restarts from stage 1; 100% of calls costed and traced (`GET /analytics/runtime`); verifier cost per claim |
+| 1 | Hold the Phase 0 gate for 7 days of normal use and cap the verifier's thinking budget | 0 | 0 restarts from stage 1; 100% of calls costed and traced (`GET /analytics/runtime`); verifier cost per claim |
 | 2 | Finish G4: measure the research worker (built: ≤ 8 steps, quarantined reading, effort scaled by lead score) on a hand-checked fact set, and add parallel read calls | 1 | Fact recall on a hand-checked set; cost per lead within budget |
 | 3 | Finish G2: a reranker on the hybrid search (built, with contextual chunk headers); `pgvector` when search crosses companies; merge near-duplicate signals; cheaper discovery | 1 | Evidenced share from 57% to ≥ 80%; verifier false-"supported" ≤ 1% |
 | 4 | G6: policy engine (versioned TypeScript rules, decision log) with email compliance rules (Gmail and Yahoo sender rules, CAN-SPAM, UK PECR) on top of the do-not-contact list, one-click unsubscribe; two weeks in shadow, then enforced | 2 | Every send has a policy decision row; unsubscribes honoured within 48 h at p99 |

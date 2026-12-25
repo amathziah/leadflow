@@ -1,14 +1,23 @@
 {
   "verifier": {
-    "version": "verifier-v1",
-    "model": "gemini-flash-latest",
-    "measuredAt": "2026-12-21T16:32:54.498Z",
-    "metrics": { "agreement": 0.955, "falseSupported": 0 }
+    "version": "verifier-v2",
+    "model": "gemini-pro-latest",
+    "measuredAt": "2026-12-25T19:44:41.278Z",
+    "metrics": {
+      "agreement": 0.95,
+      "falseSupported": 0
+    }
   },
   "outreach": {
-    "version": "outreach-v3",
+    "version": "outreach-v5",
     "model": "gemini-flash-latest",
-    "measuredAt": "2026-12-01T22:27:23.162Z",
-    "metrics": { "groundingRate": 1, "citationCoverage": 1, "fluffRate": 0, "placeholderRate": 0, "generationFailureRate": 0 }
+    "measuredAt": "2026-12-25T19:44:36.127Z",
+    "metrics": {
+      "groundingRate": 1,
+      "citationCoverage": 1,
+      "fluffRate": 0,
+      "placeholderRate": 0,
+      "generationFailureRate": 0
+    }
   }
 }

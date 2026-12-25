@@ -27,7 +27,7 @@ LeadFlow turns a list of companies into qualified, researched prospects and fact
 | What | Result |
 | :--- | :--- |
 | ICP matching | 89 labelled cases (27 built to trip the matcher), all passing; CI fails on any regression |
-| Claim verifier | Version 1: 95.5–96.5% agreement on 200 labelled claim–source pairs; none of 118 bad claims passed as supported. Version 2, on a stronger model, is not measured yet, so `npm run evals:gate` fails until it is |
+| Claim verifier | 95% agreement on 200 labelled claim–source pairs; none of 118 bad claims passed as supported |
 | Industry classifier | On 210 unseen live websites, a fine-tuned ModernBERT matched Gemini (80.5% vs 81.0%) and the shipped 1 MB TF-IDF model matched both when answering only when confident (89.8% on 70% of pages) |
 | Queue | 4 processes × 4 slots: about 13× single-worker throughput, 0 duplicate runs, a killed worker's jobs recovered |
 | Cost | About $0.04–0.07 per full pipeline run, every model call costed and traced |

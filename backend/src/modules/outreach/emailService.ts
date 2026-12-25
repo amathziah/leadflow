@@ -1,5 +1,4 @@
 import nodemailer, { type Transporter } from 'nodemailer';
-import { env } from '../../config/env.js';
 import logger from '../../shared/logger.js';
 
 /**
@@ -9,21 +8,33 @@ import logger from '../../shared/logger.js';
  * SendGrid, Mailgun, Postmark, Amazon SES and self-hosted relays alike, so the
  * tool stays usable without binding anyone to one vendor.
  *
- * If SMTP is not configured, `send` throws. Callers must not record a message
- * as SENT in that case — a state machine that marks delivery it never performed
- * is worse than one that refuses to act.
+ * Which mailbox to send from is decided by EmailAccountService. A failed send
+ * throws, and callers must not record that message as SENT: a state machine
+ * that marks delivery it never performed is worse than one that refuses to act.
  */
 
-export class SmtpNotConfiguredError extends Error {
-  constructor() {
-    super(
-      'SMTP is not configured, so this message cannot be sent.\n' +
-        'Set SMTP_HOST, SMTP_USER, SMTP_PASSWORD and SMTP_FROM in backend/.env.\n' +
-        'Gmail example: SMTP_HOST=smtp.gmail.com, SMTP_PORT=587, and an App Password\n' +
-        '(https://myaccount.google.com/apppasswords) as SMTP_PASSWORD.\n' +
-        'Until then you can still copy or export approved drafts from the review screen.'
-    );
-    this.name = 'SmtpNotConfiguredError';
+export interface Sender {
+  host: string;
+  port: number;
+  /** TLS from the first byte; otherwise the connection is upgraded with STARTTLS. */
+  secure: boolean;
+  /** Refuse to sign in when the server does not offer STARTTLS. */
+  requireTLS: boolean;
+  username: string;
+  password: string;
+  from: { name: string; address: string };
+  /** Most emails from this mailbox in any 24 hours. */
+  dailyLimit: number;
+}
+
+/** Added under every outreach email; the review screen shows it. Replies are read, so it works. */
+export const OPT_OUT_LINE = 'If you would rather not hear from me again, reply "unsubscribe".';
+
+/** The connection was lost after sending began: the email may or may not have been accepted. */
+export class SendUnclearError extends Error {
+  constructor(reason: string) {
+    super(`The connection was lost while sending, so it is not known whether this email went out (${reason}). Check the mailbox's Sent folder, then say here whether it was sent.`);
+    this.name = 'SendUnclearError';
   }
 }
 
@@ -33,69 +44,79 @@ export interface SendResult {
   rejected: string[];
 }
 
+const createTransport = (sender: Sender): Transporter =>
+  nodemailer.createTransport({
+    host: sender.host,
+    port: sender.port,
+    secure: sender.secure,
+    requireTLS: !sender.secure && sender.requireTLS,
+    auth: { user: sender.username, pass: sender.password },
+    // The defaults wait up to ten minutes on a stalled server; a person is watching.
+    connectionTimeout: 15_000,
+    greetingTimeout: 15_000,
+    socketTimeout: 30_000,
+  });
+
+/** Turns the common SMTP failures into something a person can act on. */
+export const explainSmtpError = (err: any, sender: Pick<Sender, 'host' | 'port'>): Error => {
+  const where = `${sender.host}:${sender.port}`;
+  if (err?.code === 'EAUTH') {
+    const hint = /gmail|google|yahoo|me\.com|icloud/i.test(sender.host)
+      ? ' Use an app password, not your normal password.'
+      : /office365|outlook/i.test(sender.host)
+        ? ' Microsoft accounts work only if an administrator has enabled SMTP AUTH for the mailbox.'
+        : '';
+    return new Error(`${sender.host} refused the username or password.${hint}`);
+  }
+  if (err?.code === 'EDNS' || err?.code === 'ENOTFOUND') return new Error(`Mail server ${sender.host} was not found.`);
+  if (['ETIMEDOUT', 'ECONNECTION', 'ESOCKET', 'ECONNREFUSED'].includes(err?.code)) {
+    return new Error(`Could not connect to ${where}: ${err.message}`);
+  }
+  return err instanceof Error ? err : new Error(String(err));
+};
+
 class EmailService {
-  private transporter: Transporter | null = null;
-
-  public isConfigured(): boolean {
-    return Boolean(env.SMTP_HOST && env.SMTP_USER && env.SMTP_PASSWORD && env.SMTP_FROM);
-  }
-
-  /** Describes the active configuration for the UI, never exposing the password. */
-  public describe() {
-    return {
-      configured: this.isConfigured(),
-      host: env.SMTP_HOST || null,
-      port: env.SMTP_PORT,
-      from: env.SMTP_FROM || null,
-    };
-  }
-
-  private getTransporter(): Transporter {
-    if (!this.isConfigured()) throw new SmtpNotConfiguredError();
-    if (!this.transporter) {
-      this.transporter = nodemailer.createTransport({
-        host: env.SMTP_HOST,
-        port: env.SMTP_PORT,
-        secure: env.SMTP_SECURE || env.SMTP_PORT === 465,
-        auth: { user: env.SMTP_USER as string, pass: env.SMTP_PASSWORD as string },
-      });
-    }
-    return this.transporter;
-  }
-
-  /** Verifies credentials against the server so setup problems surface early. */
-  public async verify(): Promise<{ ok: boolean; error?: string }> {
-    if (!this.isConfigured()) return { ok: false, error: 'SMTP is not configured.' };
+  /** Signs in to the server without sending, so setup problems surface early. */
+  public async verify(sender: Sender): Promise<void> {
+    const transporter = createTransport(sender);
     try {
-      await this.getTransporter().verify();
-      return { ok: true };
-    } catch (err: any) {
-      return { ok: false, error: err.message };
+      await transporter.verify();
+    } catch (err) {
+      throw explainSmtpError(err, sender);
+    } finally {
+      transporter.close();
     }
   }
 
-  public async send(params: {
-    to: string;
-    subject: string;
-    body: string;
-    replyTo?: string;
-  }): Promise<SendResult> {
-    const transporter = this.getTransporter();
+  public async send(sender: Sender, params: { to: string; subject: string; body: string; optOut?: boolean }): Promise<SendResult> {
+    // Signing in first separates "could not connect" (not sent, safe to retry)
+    // from a connection lost while sending (unknown).
+    await this.verify(sender);
+    const transporter = createTransport(sender);
+    let info;
+    try {
+      info = await transporter.sendMail({
+        from: sender.from,
+        to: { name: '', address: params.to },
+        subject: params.subject,
+        text: params.body,
+        ...(params.optOut ? { headers: { 'List-Unsubscribe': `<mailto:${sender.from.address}?subject=unsubscribe>` } } : {}),
+        // Preserve the author's line breaks without inventing any other markup.
+        html: params.body
+          .split('\n')
+          .map((line) => escapeHtml(line))
+          .join('<br>'),
+      });
+    } catch (err: any) {
+      // An answer from the server, or a message it never got, is definite.
+      const definite = err?.responseCode || ['EAUTH', 'EENVELOPE', 'EMESSAGE', 'ESTREAM', 'EDNS', 'ENOTFOUND', 'ECONNREFUSED', 'ETLS'].includes(err?.code);
+      if (!definite) throw new SendUnclearError(String(err?.message || err).slice(0, 120));
+      throw explainSmtpError(err, sender);
+    } finally {
+      transporter.close();
+    }
 
-    const info = await transporter.sendMail({
-      from: env.SMTP_FROM,
-      to: params.to,
-      subject: params.subject,
-      text: params.body,
-      // Preserve the author's line breaks without inventing any other markup.
-      html: params.body
-        .split('\n')
-        .map((line) => escapeHtml(line))
-        .join('<br>'),
-      replyTo: params.replyTo || env.SMTP_FROM,
-    });
-
-    logger.info(`📧 Email sent to ${params.to} (messageId: ${info.messageId})`);
+    logger.info(`📧 Email sent to ${params.to} from ${sender.from.address} (messageId: ${info.messageId})`);
     return {
       messageId: info.messageId,
       accepted: (info.accepted || []).map(String),

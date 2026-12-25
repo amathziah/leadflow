@@ -18,8 +18,8 @@ export class LeadMemoryService {
         scores: { orderBy: { scoredAt: 'desc' } },
         outreachMessages: {
           orderBy: { createdAt: 'desc' },
-          include: { responses: true },
         },
+        inboundResponses: true,
         memoryItems: { orderBy: { timestamp: 'desc' } },
       },
     });
@@ -37,6 +37,8 @@ export class LeadMemoryService {
 
     // Memory items (score deltas, significant events)
     lead.memoryItems.forEach((m) => {
+      // The reply itself is listed below, with its text.
+      if (m.eventType === 'RESPONSE_RECEIVED') return;
       timeline.push({
         type: m.eventType as any,
         headline: m.eventType === 'SCORE_CHANGE' ? `Lead Score Recalibration` : `System Event: ${m.eventType}`,
@@ -66,16 +68,16 @@ export class LeadMemoryService {
         timestamp: msg.sentAt || msg.createdAt,
         metadata: { state: msg.state, usedSignals: msg.usedSignals },
       });
+    });
 
-      // Inbound responses
-      msg.responses.forEach((resp) => {
-        timeline.push({
-          type: 'RESPONSE_RECEIVED',
-          headline: `Prospect Reply: ${resp.classification}`,
-          detail: resp.rawContent,
-          timestamp: resp.receivedAt,
-          metadata: { intent: resp.classification, reasoning: resp.reasoning },
-        });
+    // Inbound responses, including those that answer no particular message
+    lead.inboundResponses.forEach((resp) => {
+      timeline.push({
+        type: 'RESPONSE_RECEIVED',
+        headline: `Prospect Reply: ${resp.classification}`,
+        detail: resp.rawContent,
+        timestamp: resp.receivedAt,
+        metadata: { responseId: resp.id, intent: resp.classification, reasoning: resp.reasoning, decidedBy: resp.decidedBy, needsReview: resp.needsReview },
       });
     });
 

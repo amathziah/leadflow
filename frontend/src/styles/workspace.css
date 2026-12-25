@@ -5,12 +5,15 @@
    scrolling on its own.
    ============================================================ */
 
-.lf-page {
+.lf-page, .outreach-review-page {
   --tone-neutral: #8B90A0;
   --tone-active: #9294E8;
   --tone-attention: #E2B66E;
   --tone-good: #7CC69E;
   --tone-stop: #E48A8A;
+}
+
+.lf-page {
   --list-w: 340px;
 
   display: flex;
@@ -271,6 +274,19 @@
   font-weight: 500;
   text-transform: none;
 }
+
+/* Small forms inside a callout or card: correct a field, add a fact. */
+.lf-inline-form { display: flex; flex-wrap: wrap; align-items: flex-end; gap: 8px 10px; margin-top: 10px; }
+.lf-inline-form label { display: flex; flex-direction: column; gap: 5px; min-width: 0; }
+.lf-inline-form label.is-wide { flex: 1 1 220px; }
+.lf-inline-form label > span { color: var(--text-primary); font-size: 12px; font-weight: 500; }
+.lf-inline-form small { margin-left: 4px; color: var(--text-secondary); font-size: 11.5px; font-weight: 400; }
+.lf-inline-form .form-input { width: 100%; min-width: 0; }
+.lf-inline-form .btn { align-self: flex-end; }
+.lf-inline-error { flex: 1 0 100%; margin: 0; color: var(--danger); font-size: 12px; }
+.lf-facts { display: flex; flex-direction: column; gap: 6px; margin: 10px 0 0 !important; padding: 0 !important; list-style: none !important; color: var(--text-secondary); font-size: 12.5px; }
+.lf-facts li { display: flex; align-items: flex-start; justify-content: space-between; gap: 10px; }
+.lf-facts a { color: var(--text-primary); text-decoration: underline; white-space: nowrap; }
 
 /* ── Narrow screens: stack the list above the detail and scroll the page. ── */
 @media (max-width: 1080px) {

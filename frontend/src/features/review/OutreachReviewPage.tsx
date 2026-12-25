@@ -1,8 +1,9 @@
 import { useState, useEffect } from 'react';
-import { useNavigate, useParams } from 'react-router';
+import { Link, useNavigate, useParams } from 'react-router';
 import { ROUTES } from '@/app/routes';
-import { api, REJECTION_REASON_LABELS } from '@/shared/api';
-import type { OutreachMessageItem, ConfigStatus, RejectionReason, ClaimVerdict } from '@/shared/api';
+import { api, refusedSentences, REJECTION_REASON_LABELS } from '@/shared/api';
+import type { OutreachMessageItem, EmailAccount, LeadFactItem, RefusedSentence, RejectionReason, ClaimVerdict, UnclearSend } from '@/shared/api';
+import AddFactForm from '@/shared/ui/AddFactForm';
 import PageHeader from '@/shared/ui/PageHeader';
 import {
   ShieldAlert,
@@ -31,6 +32,9 @@ const VERDICT_LABELS: Record<ClaimVerdict, string> = {
   UNCHECKED: 'Not checked',
 };
 
+/** Added below every email when it is sent (mirrors the backend). */
+const OPT_OUT_LINE = 'If you would rather not hear from me again, reply "unsubscribe".';
+
 /** RFC-4180 quoting so exported copy survives commas, quotes and newlines. */
 const csvCell = (value: unknown): string => {
   const s = value === null || value === undefined ? '' : String(value);
@@ -55,7 +59,15 @@ export default function OutreachReviewPage() {
   const [rejectReason, setRejectReason] = useState<RejectionReason | ''>('');
   const [reviewerNotes, setReviewerNotes] = useState('');
   const [actionStatus, setActionStatus] = useState<Status>(null);
-  const [config, setConfig] = useState<ConfigStatus | null>(null);
+  // null while loading, or when the list could not be read.
+  const [accounts, setAccounts] = useState<EmailAccount[] | null>(null);
+  const [accountId, setAccountId] = useState('');
+  const [recipient, setRecipient] = useState('');
+  /** Sentences the fact check refused on the last approval attempt. */
+  const [refused, setRefused] = useState<RefusedSentence[]>([]);
+  const [unclear, setUnclear] = useState<UnclearSend[]>([]);
+
+  const loadUnclear = () => api.fetchUnclearSends().then(setUnclear).catch(() => setUnclear([]));
 
   const loadPending = async (preserveSelection = false) => {
     try {
@@ -93,7 +105,13 @@ export default function OutreachReviewPage() {
 
   useEffect(() => {
     loadPending();
-    api.fetchConfigStatus().then(setConfig).catch(() => setConfig(null));
+    void loadUnclear();
+    api.fetchEmailAccounts()
+      .then((list) => {
+        setAccounts(list);
+        setAccountId(list.find((account) => account.isDefault)?.id ?? '');
+      })
+      .catch(() => setAccounts(null));
   }, []);
 
   /** Shows a draft and puts its id in the URL (replacing, unless the reviewer clicked it). */
@@ -102,8 +120,10 @@ export default function OutreachReviewPage() {
     setSelectedMessage(msg);
     setEditedSubject(msg.subject || '');
     setEditedBody(msg.body);
+    setRecipient(msg.lead?.email || '');
     setReviewerNotes('');
     setRejectReason('');
+    setRefused([]);
     setActionStatus(null);
     // Starts this draft's review clock (first open only); best effort.
     api.startReview(msg.id).catch(() => {});
@@ -112,12 +132,14 @@ export default function OutreachReviewPage() {
   const handleApprove = async () => {
     if (!selectedMessage) return;
     try {
-      setActionStatus({ kind: 'info', text: 'Approving...' });
+      setRefused([]);
+      setActionStatus({ kind: 'info', text: 'Checking the text against its sources…' });
       await api.approveOutreach(selectedMessage.id, reviewerNotes, editedSubject, editedBody);
-      setSelectedMessage({ ...selectedMessage, state: 'APPROVED', subject: editedSubject, body: editedBody });
+      setSelectedMessage({ ...selectedMessage, state: 'APPROVED', subject: editedSubject, body: editedBody, holdReason: null });
       await loadPending(true);
       setActionStatus({ kind: 'success', text: 'Approved. You can now send or copy it.' });
     } catch (err: any) {
+      setRefused(refusedSentences(err));
       setActionStatus({ kind: 'error', text: err.message });
     }
   };
@@ -145,22 +167,45 @@ export default function OutreachReviewPage() {
    */
   const handleSend = async () => {
     if (!selectedMessage) return;
-    const to = selectedMessage.lead?.email;
-    if (!window.confirm(`Send this email to ${to}? This delivers a real message.`)) return;
+    const to = recipient.trim();
+    const from = accounts?.find((account) => account.id === accountId)?.email;
+    if (!window.confirm(`Send this email from ${from} to ${to}? This delivers a real message.`)) return;
     try {
       setActionStatus({ kind: 'info', text: `Sending to ${to}...` });
-      await api.dispatchOutreach(selectedMessage.id);
+      await api.dispatchOutreach(selectedMessage.id, { accountId, to });
       await loadPending();
-      setActionStatus({ kind: 'success', text: `Sent to ${to}.` });
+      setActionStatus({ kind: 'success', text: `Sent to ${to} from ${from}.` });
     } catch (err: any) {
-      setActionStatus({ kind: 'error', text: `Not sent — ${err.message}` });
+      setActionStatus({ kind: 'error', text: err.message });
+      void loadUnclear();
+    }
+  };
+
+  const handleFactAdded = (fact: LeadFactItem) => {
+    if (!selectedMessage?.lead) return;
+    const lead = { ...selectedMessage.lead, facts: [...(selectedMessage.lead.facts ?? []), fact] };
+    setSelectedMessage({ ...selectedMessage, lead });
+    setMessages((list) => list.map((m) => (m.lead?.id === lead.id ? { ...m, lead: { ...m.lead, facts: lead.facts } } : m)));
+    setRefused([]);
+    setActionStatus({ kind: 'success', text: 'Fact saved. Approve again to check the text against it.' });
+  };
+
+  /** A person says whether a cut-off email arrived. LeadFlow never sends it again by itself. */
+  const handleResolve = async (item: UnclearSend, wasSent: boolean) => {
+    try {
+      await api.resolveUnclearSend(item.id, wasSent);
+      await Promise.all([loadUnclear(), loadPending(true)]);
+      setActionStatus({ kind: 'success', text: wasSent ? 'Recorded as sent.' : 'Recorded as not sent. It is back in the queue, approved, and can be sent again.' });
+    } catch (err: any) {
+      setActionStatus({ kind: 'error', text: err.message });
     }
   };
 
   /** Manual path: works regardless of whether SMTP is set up. */
   const handleCopy = async () => {
     if (!selectedMessage) return;
-    const text = editedSubject ? `Subject: ${editedSubject}\n\n${editedBody}` : editedBody;
+    const body = `${editedBody}\n\n${OPT_OUT_LINE}`;
+    const text = editedSubject ? `Subject: ${editedSubject}\n\n${body}` : body;
     try {
       await navigator.clipboard.writeText(text);
       setActionStatus({ kind: 'success', text: 'Copied to clipboard.' });
@@ -199,14 +244,20 @@ export default function OutreachReviewPage() {
     setActionStatus({ kind: 'success', text: `Exported ${messages.length} message(s).` });
   };
 
+  // The server sends the approved text, so a later edit must be approved first.
+  const editedSinceApproval = selectedMessage?.state === 'APPROVED'
+    && (editedSubject !== (selectedMessage.subject ?? '') || editedBody !== selectedMessage.body);
+
   // Why sending may be unavailable — shown to the user instead of a dead button.
   const sendBlockedReason = (): string | null => {
     if (!selectedMessage) return 'No message selected.';
     if (selectedMessage.state !== 'APPROVED') return 'Approve the message before sending.';
+    if (editedSinceApproval) return 'You changed the text. Approve it again before sending.';
     if (selectedMessage.channel !== 'EMAIL')
       return 'Automated sending supports email only — use Copy for LinkedIn.';
-    if (!selectedMessage.lead?.email) return 'This lead has no email address on record.';
-    if (config && !config.smtp.configured) return 'SMTP is not configured — use Copy or Export instead.';
+    if (accounts?.length === 0) return 'No mailbox is connected — use Copy or Export instead.';
+    if (!accountId) return 'Choose a mailbox to send from.';
+    if (!/^[^\s@,;<>]+@[^\s@,;<>]+\.[^\s@,;<>]+$/.test(recipient.trim())) return 'Enter one valid recipient address.';
     return null;
   };
   const blockedReason = sendBlockedReason();
@@ -217,7 +268,7 @@ export default function OutreachReviewPage() {
       <PageHeader
         eyebrow="Governance gate"
         title="Outreach review"
-        description={<>Review drafts before delivery. Every message moves through <strong>Draft → Approved → Sent</strong>. Each lead has at most one open draft: a newer run or a disqualification retires the older one.</>}
+        description={<>Best leads first. Every message moves through <strong>Draft → Approved → Sent</strong>. Each lead has at most one open draft: a newer run or a disqualification retires the older one.</>}
         icon={ShieldAlert}
         actions={<div className="or-header-actions">
           <button
@@ -234,16 +285,12 @@ export default function OutreachReviewPage() {
         </div>}
       />
 
-      {config && !config.smtp.configured && (
+      {accounts?.length === 0 && (
         <div className="or-manual-notice" role="status">
           <AlertTriangle size={17} />
           <div>
             <strong>Email is in manual mode</strong>
-            <p>No SMTP server is configured. Approved drafts can still be copied or exported and sent through your mail client or CRM.</p>
-            <details>
-              <summary>Configure live delivery</summary>
-              <p>Set <code>SMTP_HOST</code>, <code>SMTP_USER</code>, <code>SMTP_PASSWORD</code>, and <code>SMTP_FROM</code> in <code>backend/.env</code>.</p>
-            </details>
+            <p>No mailbox is connected. <Link to={ROUTES.email}>Connect one</Link> to send from here, or copy or export approved drafts and send them yourself.</p>
           </div>
         </div>
       )}
@@ -255,6 +302,20 @@ export default function OutreachReviewPage() {
         </div>
       )}
 
+      {unclear.map((item) => (
+        <div key={item.id} className="lf-callout tone-attention or-unclear" role="status">
+          <AlertTriangle size={16} />
+          <div>
+            <strong>Did this email arrive? {item.lead.companyName}{item.subject ? `: “${item.subject}”` : ''}</strong>
+            <p>{item.sendUnclear} Look in the sent folder of {item.sentFrom ?? 'the mailbox'} for a message to {item.sentTo ?? 'the lead'} on {formatDate(item.sentAt)}. LeadFlow will not send it again by itself.</p>
+          </div>
+          <div className="lf-callout-actions">
+            <button type="button" className="btn btn-secondary" onClick={() => handleResolve(item, true)}>It was sent</button>
+            <button type="button" className="btn btn-secondary" onClick={() => handleResolve(item, false)}>It was not</button>
+          </div>
+        </div>
+      ))}
+
       <div className="or-workspace">
         <section className="or-queue" aria-labelledby="or-queue-title">
           <header className="or-section-header">
@@ -264,9 +325,6 @@ export default function OutreachReviewPage() {
             </div>
             <span className="or-count">{messages.length}</span>
           </header>
-          {selectedMessage?.state === 'APPROVED' && !messages.some((message) => message.id === selectedMessage.id) && (
-            <div className="or-approved-note">Approved draft is open in the editor for delivery.</div>
-          )}
           <div className="or-queue-list">
             {loading && messages.length === 0 ? (
               <div className="or-queue-state">
@@ -276,7 +334,7 @@ export default function OutreachReviewPage() {
             ) : messages.length === 0 ? (
               <div className="or-queue-empty">
                 <CheckCircle2 size={22} />
-                <strong>No drafts pending review</strong>
+                <strong>Nothing to review or send</strong>
                 <p>New drafts will appear here after the lead pipeline generates them.</p>
               </div>
             ) : messages.map((message) => {
@@ -293,7 +351,7 @@ export default function OutreachReviewPage() {
                 >
                   <span className="or-item-topline">
                     <span className="or-person-name">{message.lead?.fullName || 'Target Lead'}</span>
-                    <span className={`or-state ${message.state.toLowerCase()}`}>{message.state}</span>
+                    <span className={`or-state ${message.state.toLowerCase()}`}>{message.holdReason ? 'HELD' : message.state}</span>
                   </span>
                   <span className="or-company-line">
                     {message.lead?.companyName || 'Company unavailable'}
@@ -301,6 +359,7 @@ export default function OutreachReviewPage() {
                   </span>
                   <span className="or-item-meta">
                     <span>{message.channel === 'EMAIL' ? <Mail size={13} /> : <Globe size={13} />}{message.channel === 'EMAIL' ? 'Email' : 'LinkedIn'}</span>
+                    {message.lead?.leadScore != null && <span title="Lead score">Score {message.lead.leadScore}</span>}
                     <span>{formatDate(message.createdAt)}</span>
                   </span>
                   <span className="or-item-subject">{message.subject || 'No subject line'}</span>
@@ -333,6 +392,12 @@ export default function OutreachReviewPage() {
               </header>
 
               <div className="or-editor-body">
+                {selectedMessage.holdReason && (
+                  <div className="lf-callout tone-attention" role="status">
+                    <AlertTriangle size={16} />
+                    <div><strong>Held by the fact check</strong><p>{selectedMessage.holdReason}</p></div>
+                  </div>
+                )}
                 <section className="or-evidence" aria-labelledby="or-evidence-title">
                   <div className="or-evidence-heading">
                     <span className="or-evidence-icon"><Sparkles size={15} /></span>
@@ -399,7 +464,7 @@ export default function OutreachReviewPage() {
                             {claim.factIds.map((id) => {
                               const fact = selectedMessage.facts?.find((f) => f.id === id);
                               if (!fact) return null;
-                              const label = { evidence: 'Verified source', unverified_signal: 'Unverified', record: 'Lead record', inference: 'Hypothesis' }[fact.kind];
+                              const label = { evidence: 'Verified source', unverified_signal: 'Unverified', record: 'Lead record', inference: 'Hypothesis', person: 'Added by your team' }[fact.kind];
                               const title = fact.quote ? `${fact.text}\n\nQuote: "${fact.quote}"` : fact.text;
                               return fact.sourceUrl && /^https?:\/\//i.test(fact.sourceUrl) ? (
                                 <a key={id} className={`or-fact-chip is-${fact.kind}`} href={fact.sourceUrl} target="_blank" rel="noreferrer" title={title}>
@@ -417,7 +482,49 @@ export default function OutreachReviewPage() {
                   </section>
                 )}
 
+                {selectedMessage.lead && (
+                  <details className="or-evidence or-facts">
+                    <summary>Facts added by your team ({selectedMessage.lead.facts?.length ?? 0})</summary>
+                    {Boolean(selectedMessage.lead.facts?.length) && (
+                      <ul className="lf-facts">
+                        {selectedMessage.lead.facts!.map((fact) => <li key={fact.id}><span>{fact.text} <a href={fact.sourceUrl} target="_blank" rel="noreferrer">source</a></span></li>)}
+                      </ul>
+                    )}
+                    <AddFactForm key={selectedMessage.lead.id} leadId={selectedMessage.lead.id} onAdded={handleFactAdded} />
+                  </details>
+                )}
+
                 <div className="or-form-grid">
+                  {selectedMessage.channel === 'EMAIL' && (
+                    <div className="or-address-row">
+                      <div className="or-field">
+                        <label htmlFor="or-from">From</label>
+                        <select
+                          id="or-from"
+                          className="form-input"
+                          disabled={actionBusy || !accounts?.length}
+                          value={accountId}
+                          onChange={(event) => setAccountId(event.target.value)}
+                        >
+                          {!accountId && <option value="">{accounts?.length === 0 ? 'No mailbox connected' : 'Choose a mailbox…'}</option>}
+                          {accounts?.map((account) => (
+                            <option key={account.id} value={account.id}>{account.fromName ? `${account.fromName} <${account.email}>` : account.email}</option>
+                          ))}
+                        </select>
+                      </div>
+                      <div className="or-field">
+                        <label htmlFor="or-to">To</label>
+                        <input
+                          id="or-to"
+                          type="email"
+                          className="form-input"
+                          disabled={actionBusy}
+                          value={recipient}
+                          onChange={(event) => setRecipient(event.target.value)}
+                        />
+                      </div>
+                    </div>
+                  )}
                   <div className="or-field">
                     <label htmlFor="or-subject">Subject line</label>
                     <input
@@ -439,7 +546,8 @@ export default function OutreachReviewPage() {
                       value={editedBody}
                       onChange={(event) => setEditedBody(event.target.value)}
                     />
-                    <span className="or-field-hint">Edits are saved when you approve the draft.</span>
+                    <span className="or-field-hint">Added below it when sent: {OPT_OUT_LINE}</span>
+                    <span className="or-field-hint">Edits are fact-checked and saved when you approve.</span>
                   </div>
                   <div className="or-field">
                     <label htmlFor="or-reject-reason">Rejection reason <span>Required to reject</span></label>
@@ -470,6 +578,17 @@ export default function OutreachReviewPage() {
                   </div>
                 </div>
 
+                {refused.length > 0 && (
+                  <div className="lf-callout tone-stop" role="alert">
+                    <AlertTriangle size={16} />
+                    <div>
+                      <strong>No source supports {refused.length === 1 ? 'this sentence' : 'these sentences'}</strong>
+                      <ul>{refused.map((r) => <li key={r.text}>“{r.text}” {r.reason}</li>)}</ul>
+                      <p>Change or remove {refused.length === 1 ? 'it' : 'them'}. If you know it is true, add the fact with its source under “Facts added by your team”.</p>
+                    </div>
+                  </div>
+                )}
+
                 <footer className="or-action-footer">
                   <div className="or-action-copy">
                     <strong>Review decision</strong>
@@ -484,16 +603,16 @@ export default function OutreachReviewPage() {
                     </button>
                     <button
                       onClick={handleApprove}
-                      disabled={actionBusy || selectedMessage.state === 'APPROVED'}
-                      className={`btn ${selectedMessage.state === 'APPROVED' ? 'btn-secondary' : 'btn-primary'} or-action-button`}
+                      disabled={actionBusy || (selectedMessage.state === 'APPROVED' && !editedSinceApproval)}
+                      className={`btn ${selectedMessage.state === 'APPROVED' && !editedSinceApproval ? 'btn-secondary' : 'btn-primary'} or-action-button`}
                     >
-                      <CheckCircle2 size={15} /> {selectedMessage.state === 'APPROVED' ? 'Approved' : 'Approve changes'}
+                      <CheckCircle2 size={15} /> {selectedMessage.state === 'APPROVED' && !editedSinceApproval ? 'Approved' : 'Approve'}
                     </button>
                     <button
                       onClick={handleSend}
                       disabled={Boolean(blockedReason) || actionBusy}
                       className={`btn ${!blockedReason ? 'btn-primary' : 'btn-secondary'} or-action-button`}
-                      title={blockedReason || `Send this email to ${selectedMessage.lead?.email}`}
+                      title={blockedReason || `Send this email to ${recipient.trim()}`}
                     >
                       <Send size={15} /> {selectedMessage.channel === 'EMAIL' ? 'Send email' : 'Email unavailable'}
                     </button>

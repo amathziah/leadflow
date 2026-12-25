@@ -1,6 +1,6 @@
 # LeadFlow AI — Agentic Architecture
 
-**Version:** 5.0 · **Updated:** 22 December 2026 · **Applies to:** `main` as of 22 December 2026.
+**Version:** 6.0 · **Updated:** 26 December 2026 · **Applies to:** the version 2 pipeline ([docs/agentic-architecture.svg](docs/agentic-architecture.svg)).
 
 This is LeadFlow's single design document: how the agentic system is built today, how to run and extend it, what it cannot yet do, what went wrong along the way, and the target architecture it is moving towards. Where an earlier design and the code differ, this document follows the code. The root [README](README.md) is only a short introduction that points here.
 
@@ -25,14 +25,14 @@ It is built around one rule:
 
 | Deterministic (application code) | Model-assisted (Gemini) |
 | :--- | :--- |
-| ICP qualification against the customer's own rules (qualified, needs a person, or not a fit; a reason per rule) | Turning a plain-English customer description into draft ICP rules, which a person reviews and saves |
-| Lead scoring from the same rules (versioned formula, itemised) | Estimating missing company fields (a missing industry comes first from a small trained classifier that runs in code on the homepage; see [4.2](#42-enrichment-classifier-and-model)) |
+| ICP qualification against the customer's own rules (qualified, needs a person, or not a fit; a reason per rule and the rules version used) | Turning a plain-English customer description into draft ICP rules, which a person reviews and saves |
+| Lead scoring from the same rules (versioned formula, itemised), and the route after it: research or park | Estimating missing company fields (a missing industry comes first from a small trained classifier that runs in code on the homepage; see [4.1](#41-enrichment-classifier-and-model)) |
 | Which pages to crawl, when, and whether a page is usable | Finding signals in stored pages, each with a quote |
 | Whether a signal's or research fact's quote appears in its page (verbatim check) | Proposing news articles (Google Search grounding) |
 | Whether a news article is about the company | Reading passages for one research fact at a time (no tools), then writing the research brief |
-| Rules that can only lower a claim's verdict (uncited, invented number) | Writing the outreach draft, sentence by sentence, with citations |
-| Pipeline order, the research worker's steps, retries, deferral during outages, idempotency | Judging each draft claim against its cited sources |
-| Review and send state machine; reply classification | — |
+| Rules that can only lower a claim's verdict (uncited, invented number), and the claim gate that decides what happens to a draft | Writing the outreach draft, sentence by sentence, with citations; one rewrite when claims fail |
+| Pipeline order, the research worker's steps, retries, waiting out outages, idempotency | Judging each draft claim, and each sentence a reviewer changed, against the sources (a different model from the writer) |
+| Review and send state machine, the do-not-contact list, daily limits; reply rules, opt-outs and bounces | Reading a reply the rules cannot place; below 0.8 confidence a person decides |
 
 ### What "agentic" means here
 
@@ -40,7 +40,7 @@ LeadFlow is an **orchestrated pipeline of agents**, not an autonomous agent:
 
 - **The orchestrator decides the order.** A queue worker runs six stages in a fixed sequence. The model never chooses the next step. Inside stage 5 the research worker loops, but code picks every step and the step budget; the model only reads passages. The model's one tool is web search (Google Search grounding), which proposes URLs that code then fetches and checks.
 - **Each stage is an agent with a contract.** It reads stored state, does one job (by rule or by model calls whose output code checks), writes its result with provenance, and records a trace event.
-- **A bad answer falls back; an outage waits.** If a model's output does not parse or validate, the stage produces a deterministic result and records `generatedBy: "fallback"` with the reason. If the model or network is *unavailable*, a queued run does not fall back at all: it stops and is retried later, so template output is never presented as research ([section 7](#7-queue-and-reliability)).
+- **A bad answer falls back; an outage waits.** If a model's output does not parse or validate, the stage produces a deterministic result (or, for a draft, a template that is held and cannot be approved as it stands) and records `generatedBy: "fallback"` with the reason. If the model or network is *unavailable*, a queued run does not fall back at all: it stops and is retried later, so template output is never presented as research ([section 7](#7-queue-and-reliability)).
 - **A human holds the only side effect that matters.** Nothing reaches a prospect without a person approving it and pressing send.
 
 This is a deliberate starting point, not the end state. [Section 14](#14-target-architecture-proposed) describes how LeadFlow becomes a goal-driven autonomous agent that plans and runs multi-step campaigns, with autonomy granted per action class only after measured gates are met.
@@ -53,12 +53,12 @@ The project's central property is that **it cannot quietly pretend to work.** Ea
 | :--- | :--- |
 | **Degradation is visible, not swallowed.** A fallback is correct; a fallback that looks like success is a bug. | Every model stage returns `generatedBy` and `fallbackReason`, stored and shown in the run trace; an alert fires when the fallback share rises ([section 9](#9-observability)). |
 | **An outage is not an answer.** | Queued runs defer on network errors, `429` and `5xx` instead of finishing on templates ([section 7](#7-queue-and-reliability)). |
-| **Claims point at sources.** | Signals must quote a stored page, checked verbatim in code; draft sentences cite the facts they use; a separate verifier judges each claim ([section 5](#5-evidence-and-provenance)). |
-| **Decisions are computed, not generated.** | Qualification and scoring are pure functions with itemised reasons ([4.1](#41-icp-qualification-customer-rules-no-model), [4.4](#44-scoring-rules-formula-v300)). |
-| **Fail closed on real-world actions.** | Email is marked `SENT` only after SMTP accepts it; without SMTP, dispatch refuses ([section 6](#6-human-review-and-delivery)). |
+| **Claims point at sources.** | Signals must quote a stored page, checked verbatim in code; draft sentences cite the facts they use; a separate model judges each claim, and a draft with an unsupported claim cannot be approved ([section 5](#5-evidence-and-provenance)). |
+| **Decisions are computed, not generated.** | Qualification, scoring, parking and the claim gate are code with recorded reasons ([4.2](#42-icp-qualification-customer-rules-no-model), [4.4](#44-score-and-route-rules-formula-v400), [4.6](#46-draft-and-claim-gate-prompt-outreach-v5-verifier-verifier-v2)). |
+| **Fail closed on real-world actions.** | Email is marked `SENT` only after SMTP accepts it; nothing goes to an address on the do-not-contact list; a send whose outcome is unknown is never repeated without a person checking ([section 6](#6-human-review-and-delivery)). |
 | **No invented numbers.** | Rates with no denominator are `null`, unknown data scores 0, score reasons quote their evidence, and a number in a claim that its sources do not contain makes the claim unsupported. |
-| **Every metric must be able to fail.** | Evaluation suites contain cases built to fail, report model output separately from fallback output, and fail CI on regression ([section 10](#10-evaluation)). |
-| **Say what is unverified.** | Model-memory fields and signals are labelled as such; a signal is `EVIDENCED` only when its quote is found in a stored page. |
+| **Every metric must be able to fail.** | Evaluation suites contain cases built to fail, report model output separately from fallback output, and fail CI on regression; a new verifier or outreach prompt or model fails CI until its evaluation is accepted ([section 10](#10-evaluation)). |
+| **Say what is unverified.** | Estimated fields are labelled as such and can never stop a lead by themselves; a signal is stored only when its quote is found in a stored page. |
 | **Be a polite, safe crawler.** | `robots.txt`, rate limits, conditional requests, backoff on `429`/`503`, and address checks on every URL and redirect hop ([5.2](#52-the-website-crawler)). |
 
 ---
@@ -77,17 +77,18 @@ flowchart LR
     Services -->|news search| Grounding["Google Search grounding<br/>(via Gemini)"]
     Services -->|polite fetch| Web["Company sites<br/>news outlets"]
     Services -->|pages that need JS| Chromium["Headless Chromium<br/>(locked down)"]
-    Services -->|optional| SMTP["SMTP server"]
+    Services -->|send| SMTP["SMTP servers"]
+    Services -->|read replies and bounces| IMAP["IMAP inboxes"]
 ```
 
-- **One process type.** Each Node process serves HTTP and runs a queue worker. The queue lives in PostgreSQL, so jobs survive restarts and several processes can share it.
+- **One process type.** Each Node process serves HTTP, runs a queue worker, and every 5 minutes reads the connected inboxes and sends parked leads whose re-check is due back to the queue (`jobs/maintenance.ts`). The queue lives in PostgreSQL, so jobs survive restarts and several processes can share it.
 - **External services.** Gemini writes text and judges claims; Google Search grounding (through the same key) proposes news articles; the evidence fetcher reads company sites and news outlets; a headless browser renders the few pages that need JavaScript. Without `GEMINI_API_KEY` every model stage uses its fallback. Without SMTP, approved drafts can be copied out, and dispatch refuses instead of pretending to send.
 - **No authentication.** A default organisation and user are created at startup, with an ideal customer profile that has **no rules**: LeadFlow ships no target industries, countries, roles or company sizes. Until the customer saves rules, the API refuses to start a pipeline run (`409 ICP_NOT_CONFIGURED`) and imports are stored without being processed. See [section 11](#11-boundaries-and-known-limits).
 
 | Layer | Location | Responsibility |
 | :--- | :--- | :--- |
 | HTTP | `src/http/` | Parse requests, call services, return `{ success, data }` |
-| Domain modules | `src/modules/` | companies (import, enrichment, signals), evidence (crawler, news, store, retrieval), icp (profiles, rule drafting), leads (rule evaluation, qualification, scoring), research (worker, brief), outreach (drafts, verifier, review), replies, jobs (queue), runtime (model gateway, journal, cost, embeddings), analytics |
+| Domain modules | `src/modules/` | companies (import, enrichment, signals), evidence (crawler, news, store, retrieval), icp (profiles, rule drafting), leads (rule evaluation, qualification, scoring, routing), research (worker, brief), outreach (drafts, verifier, claim gate, review, do-not-contact, sending), inbox (IMAP), replies, outcomes (outcome log, tuning), jobs (queue), runtime (model gateway, journal, cost, embeddings), analytics |
 | Shared | `src/shared/` | Logging; outage detection for queued runs (`dependencyErrors.ts`) |
 | Data | `prisma/schema.prisma` | Tables, enums, relations |
 | Evaluation | `evals/`, `tests/` | Unit tests, the queue stress test, the qualification, outreach, verifier and industry-classifier evaluations |
@@ -98,7 +99,8 @@ flowchart LR
 frontend/                        React 19 + TypeScript single-page app (Vite, Tailwind 4, React Router 7)
   src/app/                       Router, route paths and URL helpers (routes.ts), navigation, layout (sidebar, topbar),
                                  not-found and route-error pages (errors/)
-  src/features/<domain>/         One folder per page with its components: leads, review, replies, icp, analytics
+  src/features/<domain>/         One folder per page with its components: leads, review, replies, contacts,
+                                 icp, quality, email, analytics
   src/shared/api/                Typed fetch client (client.ts) and API data shapes (types.ts)
   src/shared/ui/                 Shared UI pieces (PageHeader)
   src/styles/                    Global theme (index.css) and the shared list-and-detail workspace layout (workspace.css)
@@ -122,7 +124,7 @@ data/                            sample-leads.csv (a small fictional CSV to try 
 docker-compose.yml               Local PostgreSQL
 ```
 
-**Reading the code, in order:** `server.ts` (startup) → `http/routes/leadflowRoutes.ts` (how requests reach modules) → `leads/icpCriteria.ts` and `leads/qualificationService.ts` (the customer's rules) → `jobs/queueService.ts` (the pipeline and its trace) → `leads/scoringService.ts`, `research/researchWorker.ts`, `outreach/personalizationService.ts` and `outreach/claimVerifier.ts` (scoring and the model stages) → `outreach/reviewService.ts`, `outreach/emailService.ts`, `replies/responseAnalysisService.ts` (approval, delivery, replies) → `prisma/schema.prisma`.
+**Reading the code, in order:** `server.ts` (startup) → `http/routes/leadflowRoutes.ts` (how requests reach modules) → `leads/icpCriteria.ts` and `leads/qualificationService.ts` (the customer's rules) → `jobs/queueService.ts` (the pipeline and its trace) → `leads/scoringService.ts`, `research/researchWorker.ts`, `outreach/personalizationService.ts`, `outreach/claimVerifier.ts` and `outreach/claimGate.ts` (scoring and the model stages) → `outreach/reviewService.ts`, `outreach/emailService.ts`, `inbox/inboxService.ts`, `replies/responseAnalysisService.ts` (approval, delivery, replies) → `outcomes/` (what happened, and what it suggests) → `prisma/schema.prisma`.
 
 ### 2.2 The frontend
 
@@ -131,11 +133,14 @@ The UI is organised by feature: everything a page needs lives in `src/features/<
 | Route | Page | What a person does there |
 | :--- | :--- | :--- |
 | `/` | — | Redirects to `/leads` |
-| `/leads/:leadId?` `?status=&q=&tab=` | Lead intelligence (`features/leads`) | Search and filter leads by status (each tab shows its count), import a CSV, open a lead: fit decision, company data, signals, score, research brief and draft, one pipeline stage per tab, plus its run history |
-| `/review/:messageId?` | Outreach review (`features/review`) | Check each claim's sources and verdict, edit, approve or reject with a reason, copy or export, send approved email |
-| `/replies/:leadId?` | Reply triage (`features/replies`) | Leads awaiting a reply or that replied; the sent emails and replies as a thread; log a reply, see how it was classified and the status and score change |
-| `/icp` `?tab=offer` | ICP Studio (`features/icp`) | *Who to target*: the qualification rules (written by hand or drafted from a sentence), with a live count of how many current leads each rule keeps; *What you sell*: the offer drafts may describe |
+| `/leads/:leadId?` `?status=&q=&tab=` | Lead intelligence (`features/leads`) | Search and filter leads by status (each tab shows its count), import a CSV, open a lead: fit decision or a corrected field, company data, signals, score, research brief and draft, one pipeline stage per tab, plus its run history; park a lead, bring a parked one back, add a fact with its source |
+| `/review/:messageId?` | Outreach review (`features/review`) | Best leads first: check each claim's sources and verdict, edit (changed sentences are checked again), add a missing fact, approve or reject with a reason, send approved email, and answer whether an unclear send went out |
+| `/replies/:leadId?` | Reply triage (`features/replies`) | Replies waiting for a person to say what they mean; leads awaiting a reply or that replied; the emails and replies as a thread, with who or what decided each; check inboxes now, or log a reply by hand |
+| `/do-not-contact` | Do not contact (`features/contacts`) | See, add and remove addresses and whole domains, one or many at a time |
+| `/icp` `?tab=offer` | ICP Studio (`features/icp`) | *Who to target*: the qualification rules (written by hand or drafted from a sentence) with their version, a live count of how many current leads each rule keeps, and the score below which leads are parked; *What you sell*: the offer drafts may describe |
+| `/quality` | Quality (`features/quality`) | Check a sample of stopped leads; quality figures (false claims, wrong stops, edits, replies, cost per lead); approve or ignore suggested score weights and cutoff |
 | `/analytics` | Analytics (`features/analytics`) | What is waiting on you, headline numbers, the funnel, which ICP rules remove leads, reply outcomes and draft review quality |
+| `/email` | Email accounts (`features/email`) | Connect, test and remove the mailboxes approved email is sent from and replies are read from; set each one's daily limit; choose the default |
 | any other path | Not found | Inside the app shell |
 
 The typed client in `src/shared/api` uses `VITE_API_BASE_URL` (default `http://localhost:4000/api`). Failed requests throw for the page to show; they are never turned into empty results, for the same reason the backend never hides a fallback. The sidebar polls `/api/health` and the model configuration status.
@@ -146,30 +151,34 @@ The typed client in `src/shared/api` uses `VITE_API_BASE_URL` (default `http://l
 
 The whole system on one page, with what each part does: [docs/agentic-architecture.svg](docs/agentic-architecture.svg).
 
-A lead enters through import (`POST /import/csv` or `/import/json`) or is re-run from the UI (`POST /leads/:id/pipeline`). Either way the API enqueues one `PROCESS_LEAD_PIPELINE` job and returns immediately. If the ICP has no rules yet, the API does not enqueue: a re-run answers `409 ICP_NOT_CONFIGURED`, and an import stores the leads and returns a notice saying they will be processed once rules are saved. The worker runs the stages in order (`QueueService.executeJobLogic`), with dependencies required: an outage stops the run for a later retry instead of letting a stage fall back.
+A lead enters through import (`POST /import/csv` or `/import/json`) or is re-run from the UI (`POST /leads/:id/pipeline`). Import merges duplicates into the existing lead and drops rows whose address or company domain is on the **do-not-contact list**. Only new leads are queued: one `PROCESS_LEAD_PIPELINE` job each. If the ICP has no rules yet, nothing is queued: a re-run answers `409 ICP_NOT_CONFIGURED`, and an import stores the leads and says they will be processed once rules are saved. The worker runs the stages in order (`QueueService.executeJobLogic`), with dependencies required: an outage stops the run for a later retry instead of letting a stage fall back.
 
 ```mermaid
 flowchart TD
-    Import["Import<br/>CSV / JSON"] --> Cand["Lead: CANDIDATE"]
-    Cand --> Job[["PROCESS_LEAD_PIPELINE job"]]
-    Job --> S1{"1 · ICP qualification<br/>the customer's rules"}
-    S1 -- "a rule fails" --> Disq["Lead: DISQUALIFIED<br/>pipeline stops"]
-    S1 -- "a must-have is unknown<br/>and cannot be enriched" --> FR["Lead: FIT_REVIEW<br/>a person decides"]
-    S1 -- "qualified, or unknown<br/>fields enrichment can fill" --> S2["2 · Enrichment<br/>model, fills gaps only"]
-    S2 --> RC{"Re-check<br/>if stage 1 waited on data"}
-    RC -- "now fails" --> Disq
-    RC -- "still unknown" --> FR
-    RC -- qualified --> S3["3 · Evidence and signals<br/>crawl site + news search,<br/>quoted signals checked in code"]
-    S3 --> S4["4 · Scoring<br/>formula v3.0.0"]
-    S4 --> S5["5 · Research<br/>bounded worker + brief"]
-    S5 --> S6["6 · Draft and fact-check<br/>cited sentences, then verifier"]
-    S6 --> Draft["Draft: DRAFT<br/>Lead: OUTREACH_PENDING_APPROVAL"]
-    Draft --> Human{"Human review<br/>sees each claim's verdict"}
-    Human -- approve --> Approved["Draft: APPROVED"]
+    Import["Import<br/>duplicates merged,<br/>do-not-contact dropped"] --> Job[["PROCESS_LEAD_PIPELINE job"]]
+    Job --> S1["1 · Enrichment<br/>skipped when imported data<br/>already rules the lead out"]
+    S1 --> S2{"2 · ICP qualification<br/>the customer's rules, once"}
+    S2 -- "fails on known data" --> Disq["DISQUALIFIED<br/>1 in 10 sampled for a person"]
+    S2 -- "fails on an estimate,<br/>or a must-have is unknown" --> FR["FIT_REVIEW<br/>a person decides or<br/>corrects the field"]
+    FR -- "it fits,<br/>or field corrected" --> S1
+    S2 -- qualified --> S3["3 · Evidence and signals<br/>crawl site + news search,<br/>quotes checked in code"]
+    S3 --> S4{"4 · Score and route<br/>formula v4.0.0"}
+    S4 -- "below the cutoff" --> Parked["PARKED<br/>re-checked after 14 days"]
+    Parked -.-> S3
+    S4 -- "at or above it" --> S5["5 · Research<br/>bounded worker + brief"]
+    S5 --> S6{"6 · Draft and claim gate<br/>cited sentences, verifier,<br/>one rewrite"}
+    S6 -- "no confirmed fact" --> Facts["NEEDS_FACTS<br/>a person adds one or parks it"]
+    Facts -.-> S6
+    S6 --> Human{"Human review<br/>edits are checked again"}
     Human -- reject --> Rejected["Draft: REJECTED"]
-    Approved -- "dispatch (SMTP accepts)" --> Sent["Draft: SENT<br/>Lead: OUTREACH_SENT"]
-    Sent --> Reply["Reply submitted"] --> Classify["Keyword classifier"] --> Rescore["Update lead + re-score"]
-    Job -. "model or network down" .-> Defer["Deferred 1, 2, 4 … min<br/>no attempt used"]
+    Human -- approve --> Send{"Send<br/>do-not-contact, daily limit"}
+    Send -- "SMTP accepts" --> Sent["Draft: SENT<br/>Lead: OUTREACH_SENT"]
+    Send -- "connection lost" --> Unclear["A person checks<br/>the Sent folder"]
+    Sent --> Reply["Reply or bounce<br/>read over IMAP"] --> Triage["Rules, then model,<br/>then a person"]
+    Triage --> Log[("Outcome log")]
+    Human --> Log
+    Log --> Tune["Suggested weights and cutoff<br/>a person approves"]
+    Job -. "model or network down" .-> Defer["Waits 1, 2, 4 … 30 min<br/>for as long as it lasts"]
     Defer -.-> Job
 ```
 
@@ -177,49 +186,34 @@ flowchart TD
 
 | # | Stage | Service | Kind | Reads | Writes | If it fails or degrades |
 | :-- | :--- | :--- | :--- | :--- | :--- | :--- |
-| 1 | ICP qualification | `QualificationService.evaluateLead` | Rules | Company, lead (including custom CSV columns), the customer's ICP rules, any fit decision a person recorded | Lead + company status (`QUALIFIED`, `FIT_REVIEW` or `DISQUALIFIED`), a result per rule | `FIT_REVIEW`: run stops and waits for a person, unless enrichment can fill the missing fields. Throws → job retries |
-| 2 | Enrichment | `EnrichmentService.enrichCompany` | Model and industry classifier, then rules | Company | Missing fields, `enrichment_records`; then, if stage 1 waited on those fields, a second qualification result | Bad answer: keep imported data. Re-check not `QUALIFIED`: run stops. Outage: defer |
-| 3 | Evidence and signals | `SignalEngine.detectSignalsWithProvenance` | Fetch + model + code checks | Stored pages (refreshed if over 7 days old), news | `evidence_*`, `crawl_targets`, `company_signals` | No usable pages: model-memory signals marked `UNVERIFIED`. Bad answer: no signals. Outage: defer |
-| 4 | Scoring | `ScoringService.scoreLead` | Rules | Company, signals, lead, the customer's ICP rules | `lead_scores`, `Lead.leadScore` | Throws → job retries |
-| 5 | Research | `ResearchAgentService.runResearch` (worker: `researchWorker.ts`) | Bounded code-driven loop + quarantined model reads + one brief call | Stored passages (hybrid search), grounded web search for gaps, profile, signals, history | `research_dossiers` with verified facts, the gaps and every step | Facts it cannot confirm are reported as gaps, never guessed. Bad brief: template brief from stored data. Outage: defer |
-| 6 | Draft and fact-check | `PersonalizationService.generateOutreach` | Model + verifier model + rules | Facts (evidenced signals, record data, brief) | `outreach_messages` (DRAFT) with citations and verdicts | Bad answer: cited template. Verifier failure: claims stored as *unchecked*, never supported. Outage: defer |
+| 1 | Enrichment | `EnrichmentService.enrichCompany` | Industry classifier, then model | Company | Missing fields; `enrichment_records` with a source and confidence for every value, imported ones included | Imported data already fails a rule: nothing is spent. Bad answer: keep imported data. Outage: wait |
+| 2 | ICP qualification | `QualificationService.evaluateLead` | Rules | Company, lead (including custom CSV columns), which values are estimates, the ICP rules, any decision a person recorded | Lead + company status (`QUALIFIED`, `FIT_REVIEW` or `DISQUALIFIED`), a result per rule, the rules version; for 1 in 10 stops, a `stop_checks` row | `FIT_REVIEW` and `DISQUALIFIED` end the run. Throws → job retries |
+| 3 | Evidence and signals | `SignalEngine.detectSignalsWithProvenance` | Fetch + model + code checks | Stored pages (refreshed if over 7 days old), news | `evidence_*`, `crawl_targets`, `company_signals` | No usable pages: no signals, with the reason. Bad answer: no signals. Outage: wait |
+| 4 | Score and route | `ScoringService.scoreLead`, `leads/routing.ts` | Rules | Company, fresh signals, lead, the ICP rules and cutoff, approved weights | `lead_scores`, `Lead.leadScore`; below the cutoff, `PARKED` and a re-check date | Throws → job retries |
+| 5 | Research | `ResearchAgentService.runResearch` (worker: `researchWorker.ts`) | Bounded code-driven loop + quarantined model reads + one brief call | Stored passages (hybrid search), grounded web search for gaps, profile, signals, history | `research_dossiers` with verified facts, the gaps and every step | Unconfirmed facts are gaps, never guessed. Bad brief: only what is on record and confirmed. Budget spent: facts kept, draft skipped. Outage: wait |
+| 6 | Draft and claim gate | `PersonalizationService.generateOutreach`, `claimGate.ts` | Writer model + verifier model + rules | Facts (evidenced signals, facts a person added, record data, brief) | `outreach_messages` (DRAFT) with citations, verdicts, removed claims and any reason it is held | No confirmed fact: `NEEDS_FACTS`, no draft. Claims that fail twice are removed. Nothing left, unchecked claims or a template: held. Outage: wait |
 
-A model stage that falls back on a bad answer still **completes**, with the fallback recorded. A stage that **throws**, or a run that hits an outage, does not complete; the queue retries it ([section 7](#7-queue-and-reliability)). Every stage writes `RUNNING` and `COMPLETED`/`FAILED` trace events, shown in the lead panel as a six-step strip (done, failed, waiting, stopped for a fit review, skipped because disqualified, or not reached).
+**Where a run can end.** Every exit has a status, a reason and a next step:
+
+| Exit | When | What happens next |
+| :--- | :--- | :--- |
+| Do not contact | The address or company domain is on the list when a run starts, or is added during it | The lead is closed and its unsent drafts retired. No override: a person must first take the entry off the list |
+| Stopped (`DISQUALIFIED`) | A rule fails on imported or confirmed data | Rule and value recorded. A random 10% go to a person on the Quality page; a wrong stop marks the lead as a fit and starts it again |
+| Fit review (`FIT_REVIEW`) | A rule fails on an *estimated* value, or a must-have has no value | A person says it fits or not, or corrects the field. A corrected value counts as known; the run then starts again, keeps what is already filled, and goes on or stops |
+| Parked (`PARKED`) | Score below the ICP's cutoff (default 40; 0 turns it off) | No research, draft or cost. Back to stage 3 after 14 days, or at once when a person asks |
+| Not enough facts (`NEEDS_FACTS`) | No fact quoted from a fresh page or added by a person | A person adds a fact with its source and asks for the draft (stage 6), or parks the lead |
+| Budget spent | The run reaches its cost limit | Facts are kept and the draft is skipped; a person can ask for the draft in a new run |
+| Outage | A model or network service is down | The job waits and retries for as long as it lasts; people are alerted after 24 hours |
+
+A run can begin at stage 1, at stage 3 (a parked lead) or at stage 6 (a draft asked for after adding a fact). A stage that falls back on a bad answer still **completes**, with the fallback recorded; one that **throws** is retried ([section 7](#7-queue-and-reliability)). Every stage writes `RUNNING` and `COMPLETED`/`FAILED` trace events, shown in the lead panel as a six-step strip.
 
 ---
 
 ## 4. Agent stages in detail
 
-### 4.1 ICP qualification (customer rules, no model)
+### 4.1 Enrichment (classifier and model)
 
-**The ideal customer profile is only what the customer says it is.** LeadFlow ships no target industries, countries, roles or headcount range; every company sells to a different market. The customer writes the profile as **rules** in ICP Studio, and `evaluateCriteria(subject, rules)` (`leads/icpCriteria.ts`) applies them. It is a pure function: no model, no database, the same answer every time.
-
-A rule names a **field**, an **operator** and values:
-
-| Part | Options |
-| :--- | :--- |
-| Field | Industry, country, contact role, employees, funding stage, technologies, city, company name, website domain, contact email, or **any column of the customer's own CSV** (`custom:<header>`, kept on import) |
-| Operator | `any_of`, `all_of`, `between`, `at_least`, `at_most`, `is_known` |
-| Kind | **Must have** decides the fit; **Exclude** rules a lead out when it matches; **Nice to have** adds fit points (a weight from 1 to 100) |
-| If unknown (must-haves) | `review` (default): ask, after trying enrichment; `fail`: not a fit; `pass`: accept for now |
-
-| Outcome | When |
-| :--- | :--- |
-| `QUALIFIED` | Every must-have passes and no exclusion matches |
-| `DISQUALIFIED` | A must-have fails, an exclusion matches, or an unknown value meets an `ifUnknown: fail` rule |
-| `FIT_REVIEW` | Nothing failed, but a must-have with `ifUnknown: review` has no value; or the ICP has no rules yet |
-
-**Missing data is not a failure.** When a lead needs review only because of fields enrichment can fill (industry, country, employees, funding stage, technologies, city), the pipeline runs enrichment first and checks again; only if a value is still unknown does the lead wait in `FIT_REVIEW`. There a person chooses **It's a fit** or **Not a fit** (`POST /leads/:id/fit-decision`, stored in `lead.metadata.fitOverride` with an optional note, undoable); the decision is applied on every later check. Moving a lead to review or disqualifying it retires its unsent drafts.
-
-**Matching.** Industry, country and role use the matchers in `leads/icpMatchers.ts`, which are token-based, never a raw substring test: a narrower label matches (`SaaS` vs `B2B SaaS`), a target plus generic words matches (`FinTech Solutions`), but `Agriculture Software` does **not** match `Software`; a label written as an industry and its sub-industry (`Fintech - Insurance`, `B2B -> Recruiting`, as directory exports write them) counts as both parts, while an unspaced hyphen (`E-commerce`) stays one word; countries are normalised (`USA` → `us`, `England` → `uk`); a role is a whole-word phrase match plus equivalents (`Chief Financial Officer` = CFO), and support or past titles (`Executive Assistant to the CEO`, `Former CFO`) never match. Other text and list fields are whole-phrase and case-insensitive, so `Java` does not match `JavaScript`; numbers compare as numbers, including custom columns.
-
-**Writing the rules.** The customer can write rules by hand, or describe their customer in plain English (or start from their saved offer) and click **Draft criteria**: one model call (prompt `icp-criteria-v1`, `icp/criteriaAssistant.ts`) proposes rules, which are validated in code (invalid ones are reported, not kept) and shown for review; nothing is saved until the person saves. **Preview on my leads** runs the unsaved rules against existing leads and shows how many would qualify, need review or be ruled out, with examples. Rules are validated with Zod on save and dropped if invalid when read back.
-
-**Upgrading older workspaces.** At startup, `IcpService.migrateLegacyProfiles` converts an ICP that still uses the four fixed fields: the untouched default seed is cleared (so the workspace shows "not set up" instead of someone else's targets), and a profile the customer had edited becomes the equivalent rules.
-
-### 4.2 Enrichment (classifier and model)
-
-Asks the model for industry, headcount, country, technologies, funding stage and total raised, **only for fields that are empty**. Imported values are never overwritten. Each filled field is stored in `enrichment_records` with its confidence and the source `Model estimate (<model>, no live web lookup)`. The model is called without a search tool, so these values are estimates, labelled as such. When stage 1 was waiting on these fields, qualification runs again straight after, and the run continues only if the lead is now `QUALIFIED`.
+Asks the model for industry, headcount, country, technologies, funding stage and total raised, **only for fields that are empty**. Imported values are never overwritten. Each filled field is stored in `enrichment_records` with its confidence and the source `Model estimate (<model>, no live web lookup)`. The model is called without a search tool, so these values are estimates, labelled as such. What was imported is recorded there too (`Imported data`), and so is a value a person corrected (`Confirmed by a person`), so stage 2 can tell what is known from what is estimated. **Enrichment is skipped when imported data alone already rules the lead out**: no model call is spent on a lead that cannot qualify.
 
 **A missing industry is read from the company's own homepage first** (`companies/industryFromWebsite.ts`), alongside the model call. A small trained classifier (TF-IDF over words and word pairs, then logistic regression; trained on 4,851 YC company descriptions by `ml/industry-classifier/train.py` and run in TypeScript by `companies/industryClassifier.ts`, with no model call) reads the page's title, meta description and first 1,500 characters. It uses the stored homepage if the crawl already has one; otherwise it fetches the page with the evidence fetcher (so `robots.txt` and the address checks apply) and stores it, so the crawl later finds it unchanged. **Below 0.6 confidence it answers unknown** and the model's estimate is used as before; a confident answer becomes the industry, recorded with the source `Industry classifier (<homepage URL>)` and the classifier's confidence. The classifier answers with YC's eight industries; its class "B2B" is stored as "B2B SaaS", so rules written as "SaaS" or "B2B" match it. Without the generated model file (appendix D) the step returns nothing and enrichment behaves as before.
 
@@ -242,6 +236,35 @@ The fine-tuned ModernBERT matched Gemini at no API cost, but no model measurably
 
 Sub-industries were tried and dropped: across 50 of them the same approach reached about 52% accuracy.
 
+### 4.2 ICP qualification (customer rules, no model)
+
+**The ideal customer profile is only what the customer says it is.** LeadFlow ships no target industries, countries, roles or headcount range; every company sells to a different market. The customer writes the profile as **rules** in ICP Studio, and `evaluateCriteria(subject, rules)` (`leads/icpCriteria.ts`) applies them. It is a pure function: no model, no database, the same answer every time.
+
+A rule names a **field**, an **operator** and values:
+
+| Part | Options |
+| :--- | :--- |
+| Field | Industry, country, contact role, employees, funding stage, technologies, city, company name, website domain, contact email, or **any column of the customer's own CSV** (`custom:<header>`, kept on import) |
+| Operator | `any_of`, `all_of`, `between`, `at_least`, `at_most`, `is_known` |
+| Kind | **Must have** decides the fit; **Exclude** rules a lead out when it matches; **Nice to have** adds fit points (a weight from 1 to 100) |
+| If unknown (must-haves) | `review` (default): ask, after trying enrichment; `fail`: not a fit; `pass`: accept for now |
+
+| Outcome | When |
+| :--- | :--- |
+| `QUALIFIED` | Every must-have passes and no exclusion matches |
+| `DISQUALIFIED` | A must-have fails, an exclusion matches, or an unknown value meets an `ifUnknown: fail` rule |
+| `FIT_REVIEW` | A rule failed, or an exclusion matched, only on an **estimated** value; or a must-have with `ifUnknown: review` has no value; or the ICP has no rules yet |
+
+**Missing data is not a failure, and an estimate is not a fact.** The rules run once, after enrichment. A rule that fails on imported or confirmed data stops the lead. One that fails on a value the classifier or the model estimated only sends it to a person, because the estimate may be what is wrong. In a fit review the person sees the value and where it came from, and chooses **It's a fit** or **Not a fit** (`POST /leads/:id/fit-decision`, stored in `lead.metadata.fitOverride`, undoable), or corrects or confirms the field (`POST /leads/:id/fit-fix`). A corrected value is kept, no later enrichment replaces it, and it is counted in the classifier's accuracy on this customer's own leads ([4.8](#48-outcomes-and-tuning)). Moving a lead to review or disqualifying it retires its unsent drafts.
+
+**Rules are versioned.** Saving changed rules raises `rulesVersion` and stores the rules in `icp_rules_versions`, so every decision names the exact rules behind it. A contact title missing from an import stays unknown; it is no longer filled with "Key Decision Maker".
+
+**Matching.** Industry, country and role use the matchers in `leads/icpMatchers.ts`, which are token-based, never a raw substring test: a narrower label matches (`SaaS` vs `B2B SaaS`), a target plus generic words matches (`FinTech Solutions`), but `Agriculture Software` does **not** match `Software`; a label written as an industry and its sub-industry (`Fintech - Insurance`, `B2B -> Recruiting`, as directory exports write them) counts as both parts, while an unspaced hyphen (`E-commerce`) stays one word; countries are normalised (`USA` → `us`, `England` → `uk`); a role is a whole-word phrase match plus equivalents (`Chief Financial Officer` = CFO), and support or past titles (`Executive Assistant to the CEO`, `Former CFO`) never match. Other text and list fields are whole-phrase and case-insensitive, so `Java` does not match `JavaScript`; numbers compare as numbers, including custom columns.
+
+**Writing the rules.** The customer can write rules by hand, or describe their customer in plain English (or start from their saved offer) and click **Draft criteria**: one model call (prompt `icp-criteria-v1`, `icp/criteriaAssistant.ts`) proposes rules, which are validated in code (invalid ones are reported, not kept) and shown for review; nothing is saved until the person saves. **Preview on my leads** runs the unsaved rules against existing leads and shows how many would qualify, need review or be ruled out, with examples. Rules are validated with Zod on save and dropped if invalid when read back.
+
+**Upgrading older workspaces.** At startup, `IcpService.migrateLegacyProfiles` converts an ICP that still uses the four fixed fields: the untouched default seed is cleared (so the workspace shows "not set up" instead of someone else's targets), and a profile the customer had edited becomes the equivalent rules.
+
 ### 4.3 Evidence and signals (fetch, model, code checks)
 
 1. **Refresh evidence** when the newest stored page is over 7 days old: crawl the company's own site ([5.2](#52-the-website-crawler)) and search for news about it ([5.3](#53-news-beyond-the-companys-site)).
@@ -249,21 +272,25 @@ Sub-industries were tried and dropped: across 50 of them the same approach reach
 3. **Ask the model** for signals of known types (`HIRING_GROWTH`, `FUNDING_ROUND`, `GEO_EXPANSION`, `LEADERSHIP_CHANGE`, `TECH_ADOPTION`, `MARKET_MOVE`, `PRODUCT_LAUNCH`, `PARTNERSHIP`, `AWARD`), each citing one excerpt and quoting it.
 4. **Check in code** that each quote appears verbatim in its excerpt (whitespace, typographic quotes and case aside; at least 20 characters). A signal that fails is refused, with the reason in the trace. Accepted signals are stored as `EVIDENCED` with the chunk, quote and page date; the source names the outlet for news (`… (techcrunch.com)`) and says `company website` otherwise.
 
-With no usable pages, detection falls back to model memory and stores `UNVERIFIED` signals with the reason. Duplicate headlines are not stored twice (only exact duplicates; see [section 11](#11-boundaries-and-known-limits)).
+With no usable pages there are **no signals**, and the trace says why. Earlier versions asked the model what it remembered; nobody could check those answers. Rows from then stay `UNVERIFIED`, count half in the score and are never given to the writer. Duplicate headlines are not stored twice (only exact duplicates; see [section 11](#11-boundaries-and-known-limits)).
 
-### 4.4 Scoring (rules, formula `v3.0.0`)
+### 4.4 Score and route (rules, formula `v4.0.0`)
 
 `ScoringService.computeScore(input)` is a pure function. The fit part is the **customer's own rules**, the same rules that qualify the lead, so scoring and qualification cannot disagree. Missing data earns 0.
 
-| Part | Max | Points |
+| Part | Default points | How they are earned |
 | :--- | :-: | :--- |
 | Fit with the customer's rules | 65 | Must-haves share the budget equally (half of it when there are nice-to-haves, all of it otherwise); nice-to-haves share the rest by their weights. A must-have accepted without data (`ifUnknown: pass`) earns 0, because the fit is unconfirmed. Exclusions only gate and score nothing. With no rules, 0 and a reason saying so |
-| Buying signals | 25 | One signal per type: funding and hiring 10, expansion, leadership, technology and market moves 5, others 5; a signal from model memory (`UNVERIFIED`) counts half; capped at 25 |
-| Engagement | 10 | From conversation stage: meeting requested, booked or converted 10, engaged 8, connected 6, objection 4, new or unresponsive 0 |
+| Buying signals | 25 | One signal per type: funding and hiring 10, expansion, leadership, technology and market moves 5, others 5; a signal from model memory (`UNVERIFIED`) counts half; capped at 25, then scaled to the points available. Evidence fetched over 90 days ago, or news published over 180 days ago, is ignored |
+| Engagement | 10 | Counted only after first contact. From conversation stage: meeting requested, booked or converted 10, engaged 8, connected 6, objection 4, new or unresponsive 0 |
+
+**A new lead is not marked down for our silence.** Before first contact, engagement's 10 points are shared between fit and signals (72 and 28), so a new lead can reach 100. The split between fit and signals can change only when a person approves a suggestion ([4.8](#48-outcomes-and-tuning)).
+
+**Route.** At or above the ICP's cutoff (`parkBelowScore`, default 40) the lead goes to research, and its score sets the research depth. Below it, the lead is `PARKED` with a re-check date 14 days on. A person can override the cutoff for one lead, and a lead that has already been contacted is never parked.
 
 Budgets are split with the largest-remainder method (`allocate`), so the parts are whole numbers that add up exactly. Each rule is its own row in the breakdown with its points and reason; each signal row quotes its headline, marked `(unverified)` where it applies. One signal counts per type, and it is the **best** one: evidenced before unverified, then signals whose source is dated, newest first. Detection time says when LeadFlow looked, not when the event happened, so undated signals come last. Every run stores a `lead_scores` row; a change records which parts moved, and a formula change is named as the reason (`formula changed v2.0.0 → v3.0.0`).
 
-`v2.0.0` measured six fixed factors (industry 25, size 20, growth 20, technology 15, role 10, engagement 10) against fixed ICP fields; `v1` hardcoded its own industries, headcount band and personas.
+`v3.0.0` counted engagement from the start, so no new lead could score over 90. `v2.0.0` measured six fixed factors (industry 25, size 20, growth 20, technology 15, role 10, engagement 10) against fixed ICP fields; `v1` hardcoded its own industries, headcount band and personas.
 
 ### 4.5 Research: a bounded worker, then the brief
 
@@ -288,24 +315,49 @@ flowchart LR
 | Effort follows the score | Step budget 3, 5 or 8 for lead scores under 60, 60 to 79, and 80 or more |
 | Gaps are an answer | A fact the worker cannot confirm is listed as *not confirmed* with the reason, never guessed |
 
-**The brief** (prompt `research-brief-v1`) is written from the profile, stored signals, history, the verified facts and the list of gaps, and told to call unconfirmed things unconfirmed. It must pass a schema (summary, pain points, signals, qualification reasons, confidence) or a template brief from stored data is used, with the reason recorded. The worker's steps, facts and gaps are saved with the dossier. The brief's inferences reach the writer only as *hypotheses*, which drafts may not state as fact. The worker replaced `search_company`, which answered from model memory.
+**The brief** (prompt `research-brief-v1`) is written from the profile, stored signals, history, the verified facts and the list of gaps, and told to call unconfirmed things unconfirmed. It must pass a schema (summary, pain points, signals, qualification reasons, confidence) or a brief holding only recorded data and confirmed facts is used, with no pain points or reasons made up, and the cause recorded. If the run's budget is spent here, the facts are kept and the draft is skipped. The worker's steps, facts and gaps are saved with the dossier. The brief's inferences reach the writer only as *hypotheses*, which drafts may not state as fact. The worker replaced `search_company`, which answered from model memory.
 
-### 4.6 Draft and fact-check (prompt `outreach-v3`, verifier `verifier-v1`)
+### 4.6 Draft and claim gate (prompt `outreach-v5`, verifier `verifier-v2`)
 
-**The writer cites facts sentence by sentence.** It is given a numbered list of facts, each labelled by kind: *evidence* (a signal quoted from a stored page), *unverified signal*, *record* (imported or enriched data) and *hypothesis* (the brief's inferences). It returns JSON sentences, each with a role (`greeting`, `claim`, `offer`, `cta`, `closing`) and the fact ids it relies on, within a 120-word limit. Code assembles the body, keeps each sentence's position, drops citations to unknown facts, and flags claims that cite nothing. The fallback template has the same structure and never invents facts.
+**No confirmed fact, no draft.** A draft needs at least one fact quoted from a fresh stored page, or added by a person with its source (`MIN_DRAFT_FACTS`). Otherwise the lead waits in `NEEDS_FACTS`.
 
-**A separate verifier judges every claim.** A second model call, at temperature 0, with today's date, judges each claim sentence against the text of the facts it cites, and only those: *supported*, *unsupported* (says more than the sources, such as an added number, date, cause or superlative) or *contradicted*. For an evidenced signal the verifier reads the stored page excerpt, not the headline the signal model wrote. Code decides what code can and may only lower a verdict: a claim citing nothing, or only a hypothesis, is unsupported without a model call, and a number its sources do not contain turns *supported* into *unsupported*. If the verifier call fails on a bad answer, the remaining claims are stored as *unchecked*, never as supported. Verdicts are stored on the draft and in the trace, and shown in the review screen and the lead panel ("Fact-check: 1 of 1 claim supported by the cited sources").
+**The writer cites facts sentence by sentence.** It is given a numbered list of facts, each labelled by kind: *evidence* (a signal quoted from a stored page), *person* (added by the team, with a source), *record* (imported or enriched data) and *hypothesis* (the brief's inferences). It returns JSON sentences, each with a role (`greeting`, `claim`, `offer`, `cta`, `closing`) and the fact ids it relies on, within a 120-word limit that code checks. Code assembles the body, keeps each sentence's position, drops citations to unknown facts, and flags claims that cite nothing.
 
-### 4.7 Reply classification (rules)
+**A different model verifies every claim.** `gemini-flash-latest` writes and `gemini-pro-latest` verifies, at temperature 0, with today's date. The verifier sees each claim sentence, the subject line and the text of the facts they cite, never the writer's reasoning, and answers *supported*, *unsupported* (says more than the sources) or *contradicted*. For an evidenced signal it reads the stored page excerpt, not the headline the signal model wrote. Code may only lower a verdict: a claim citing nothing, or only a hypothesis, is unsupported without a model call, and a number its sources do not contain turns *supported* into *unsupported*. If the call fails, claims are *unchecked*, never supported.
 
-`ResponseAnalysisService.classify(text)` checks keyword patterns in a fixed order, so negative phrases are ruled out before positive words are considered:
+**The claim gate** (`outreach/claimGate.ts`, code) decides what happens next:
 
-1. **Opt-out** (`unsubscribe`, `remove me`, `stop emailing`, …) → `UNSUBSCRIBE`
-2. **Decline** (`not interested`, `no thanks`, `don't call`, `already use`, …) → `NOT_INTERESTED`
-3. **Interest** (`interested`, `demo`, `a call`, `are you free`, `let's talk`, …) → `INTERESTED`
-4. **Anything else** → `FOLLOW_UP`, for a person to read
+| Result | Then |
+| :--- | :--- |
+| Everything supported, at most 120 words | The draft goes to review |
+| A claim fails, or it is too long | One rewrite, told exactly what was wrong, and checked again. The rewrite is kept unless it is worse |
+| Claims still fail | They are removed and listed for the reviewer; a failing subject becomes a neutral one |
+| No claim about the company is left, claims could not be checked, or the text is a template | The draft is **held**: a person sees it with the reason, and approving it checks the text again |
 
-The lead's status and conversation stage are updated and the lead is re-scored. Replies are submitted through the API (`POST /leads/:id/response`); there is no inbox listener yet.
+### 4.7 Reply triage (rules, then model, then a person)
+
+Replies arrive on their own from connected inboxes ([section 6](#6-human-review-and-delivery)) or are logged by hand (`POST /leads/:id/response`). `ResponseAnalysisService.triage` goes from cheapest to most careful:
+
+1. **Rules**, in a fixed order: opt-out (`unsubscribe`, `remove me`, …), then decline (`not interested`, `already use`, …), then interest (`demo`, `a call`, `are you free`, …). A decline that also shows interest ("not now, but call me in May") counts as unsure.
+2. **The model** (prompt `reply-triage-v1`), only for replies the rules cannot place. It has no tools and can only choose one of four labels: interested, follow up, not interested, unsubscribe.
+3. **A person**, when the model is under 0.8 confident or cannot answer. They can also correct any earlier reading.
+
+| Meaning | Effect |
+| :--- | :--- |
+| `UNSUBSCRIBE` | Written to the do-not-contact list before anything else: the lead's address, the address emailed, and the one that replied. Lead `LOST` |
+| `NOT_INTERESTED` | Lead `LOST` |
+| `INTERESTED` | Lead `RESPONDED`, meeting requested; the team is told (log, and `ALERT_WEBHOOK_URL` if set) |
+| `FOLLOW_UP` | Lead `RESPONDED`, for a person to answer |
+
+The lead is re-scored each time. A meeting that was booked is recorded with one button.
+
+### 4.8 Outcomes and tuning
+
+**The outcome log** (`outcome_events`) records approvals, edits, rejections, fit fixes, stop checks, sends, replies, bounces, meetings and tuning changes, each with the prompt, model, verifier, formula and rules versions behind it.
+
+**The Quality page** (`GET /tuning`) turns it into rates over a window (90 days by default): drafts rejected for a false claim, stopped leads that should not have been, drafts edited and rejected, replies, interest, bounces, meetings, cost per lead, and how often the classifier's and the model's estimates were right when a person checked them. A rate with nothing to measure is empty, not zero.
+
+**Suggestions.** With at least 30 contacted leads and 5 interested ones, code tests other fit and signal weights on what actually happened. It suggests new weights only when they separate interested leads from the rest clearly better (AUC up by 0.03), and a higher cutoff only when it would not have parked any lead that showed interest. Nothing changes until a person approves it, and the change is logged. Leads under today's cutoff were never emailed, so the data can only argue for raising it.
 
 ---
 
@@ -327,7 +379,7 @@ Every pipeline run leaves a record that answers: **what ran, in what order, how 
 | Draft provenance | `outreach_messages` + `OUTREACH_DRAFTED` event | Facts, cited sentences, citation coverage, claim checks, verifier version, original text, model, prompt version |
 | Job history | `job_queue_items` | Status, attempts, deferrals, retry time, last error |
 
-`GET /leads/:id/360` assembles these, with the company's stored pages and crawl state, for the lead panel: a stage strip and per-stage timeline, a *Website evidence* list (each page's label, outlet, JSON-LD type, publish date, passages, and pages that are gone), and a banner explaining why a lead stopped: not a fit (the failed rules), or waiting for a person's fit decision (the unknown fields, with **It's a fit** and **Not a fit** buttons). Model names are aliases (`GEMINI_FAST_MODEL`, default `gemini-flash-latest`), so a retired model version cannot silently push every stage into fallback ([12.1](#121-the-silent-model-outage)).
+`GET /leads/:id/360` assembles these, with the company's stored pages and crawl state, for the lead panel: a stage strip and per-stage timeline, a *Website evidence* list (each page's label, outlet, JSON-LD type, publish date, passages, and pages that are gone), and a banner explaining why a lead stopped: not a fit (the failed rules), or waiting for a person's fit decision (the uncertain fields and where each value came from), parked (with the re-check date), or short of facts. Model names are aliases (`GEMINI_FAST_MODEL`, default `gemini-flash-latest`), so a retired model version cannot silently push every stage into fallback ([12.1](#121-the-silent-model-outage)).
 
 ### 5.2 The website crawler
 
@@ -361,7 +413,7 @@ Every pipeline run leaves a record that answers: **what ran, in what order, how 
 
 When a company's evidence is refreshed, and at most every 3 days per company, `EvidenceService.collectCompanyNews` (also `POST /companies/:id/evidence/news`) looks for coverage elsewhere.
 
-1. **A provider proposes URLs.** The default (`NEWS_SEARCH_PROVIDER=gemini`) uses **Google Search grounding** through the existing Gemini key. Only the source links Google returns are used, never the model's summary: each is resolved from Google's redirect without downloading the page, then address-checked. `NEWS_SEARCH_DAILY_LIMIT` (default 100) caps grounded searches per day, well below the plan's allowance (1,500 a day for Gemini 3 and newer on this project's tier). GDELT, a free news index, is the keyless alternative; in testing it refused 7 of 8 requests even a minute apart.
+1. **A provider proposes URLs.** The default (`NEWS_SEARCH_PROVIDER=gemini`) uses **Google Search grounding** through the existing Gemini key. Only the source links Google returns are used, never the model's summary: each is resolved from Google's redirect without downloading the page, then address-checked. `NEWS_SEARCH_DAILY_LIMIT` (default 100) caps grounded searches per day across all processes and both stages that search, well below the plan's allowance (1,500 a day for Gemini 3 and newer on this project's tier). When 20% or less of the day's quota is left, only leads scoring 60 or more may search. Results are kept per company for 7 days, so a re-run does not ask again. GDELT, a free news index, is the keyless alternative; in testing it refused 7 of 8 requests even a minute apart.
 2. **Each new article is fetched** by the same fetcher, so `robots.txt`, limits and address checks apply. Paywalled or script-only pages are skipped.
 3. **Code decides whether it is about the company** (`newsRelevance.ts`): the article names the company's domain, or names the company, capitalised and as a whole word, at least twice with business words nearby. A planet called Mercury or a wheelchair ramp is not news about Mercury or Ramp.
 4. **Kept articles are stored** as `NEWS` with their `publisher`; articles already stored or rejected are remembered and not fetched again.
@@ -392,9 +444,9 @@ flowchart LR
     Verdict --> Reviewer["Reviewer sees claim,<br/>verdict, reason, source"]
 ```
 
-**Results so far.** 47 of 83 signals (57%) quote a stored page; for signals from the last 30 days the share is 75%, against an 80% target. On 200 labelled claim–source pairs the verifier agreed with the labels 96.5% and 95.5% of the time in two runs and passed none of 118 unsupported or contradicted claims as supported (`npm run evals:verifier`, [VERIFIER-REPORT.md](backend/evals/VERIFIER-REPORT.md)). The labels are the author's own.
+**Results so far.** 47 of 83 signals (57%) quote a stored page; for signals from the last 30 days the share is 75%, against an 80% target. On 200 labelled claim–source pairs the verifier agreed with the labels 96.5% and 95.5% of the time in two runs and passed none of 118 unsupported or contradicted claims as supported (`npm run evals:verifier`, [VERIFIER-REPORT.md](backend/evals/VERIFIER-REPORT.md)). Those runs measured `verifier-v1` on the flash model; **`verifier-v2` on the pro model has not been measured yet** ([section 10](#10-evaluation)). The labels are the author's own.
 
-**Limits.** A quote proves the page says it, not that the page is right or belongs to the company. Scoring still counts unverified signals (after evidenced ones). The verifier judges the generated draft; a reviewer's edits are not re-checked.
+**Limits.** A quote proves the page says it, not that the page is right or belongs to the company. Scoring still counts unverified signals from earlier versions at half weight. A fact a person adds is trusted with the source they give; LeadFlow does not open the link to check it.
 
 ---
 
@@ -403,22 +455,26 @@ flowchart LR
 ```mermaid
 stateDiagram-v2
     [*] --> DRAFT: model or template writes draft
-    DRAFT --> SUPERSEDED: a re-run writes a newer draft, or the lead is disqualified or sent to fit review
+    DRAFT --> SUPERSEDED: a newer draft, or the lead is stopped, parked, sent to fit review or added to do-not-contact
     APPROVED --> SUPERSEDED: same, while still unsent
-    DRAFT --> APPROVED: approve (optionally edit)
+    DRAFT --> APPROVED: approve, once every changed sentence passes the check
     DRAFT --> REJECTED: reject with a reason code
     APPROVED --> APPROVED: re-approve with edits
     APPROVED --> REJECTED: reject
-    APPROVED --> SENT: dispatch, after SMTP accepts
+    APPROVED --> SENT: dispatch, after SMTP accepts (or a person confirms an unclear send)
     SENT --> [*]
 ```
 
-- **The review screen** shows each draft with its claims, each claim's sources (verified ones link to the page), its verdict and reason, and a *Fact-check: X of Y supported* summary. Uncited and unsupported claims are marked.
-- **Approve** accepts `DRAFT`, `REVIEW` or `APPROVED` messages and refuses anything rejected, sent, or mid-send. It records the reviewer and an audit log, and moves the lead to `OUTREACH_READY`.
+- **The review screen** lists the best-scoring leads first and shows each draft with its claims, each claim's sources (verified ones link to the page), its verdict and reason, any statements the gate removed, and why a draft is held.
+- **Approve** accepts `DRAFT`, `REVIEW` or `APPROVED` messages and refuses anything rejected, sent, or mid-send. **Edits are checked like the draft was:** every sentence that is not word for word one the verifier already passed goes to the verifier with all the draft's facts. If any is unsupported the approval is refused (`422`, listing the sentences); if the check cannot run it is refused too (`503`). A reviewer who knows better adds the fact with its source, and the check then uses it. Approval records the reviewer and an audit log, and moves the lead to `OUTREACH_READY`.
 - **Reject** requires one of a fixed set of reasons (`FACTUALLY_WRONG`, `UNSUPPORTED_CLAIM`, `WRONG_PERSON_OR_COMPANY`, `TOO_GENERIC`, `TONE_OR_STYLE`, `TOO_LONG`, `BAD_TIMING`, `OTHER`) plus an optional note.
-- **Superseded:** a re-run retires the lead's earlier unsent drafts (draft, in review or approved), so only the newest draft can ever be sent and the queue holds one current draft per lead. Disqualifying a lead, or sending it to fit review, retires its unsent drafts the same way. Sent messages are never changed.
-- **Offer grounding:** the draft prompt (`outreach-v4`) writes on behalf of the seller named in the seller profile (ICP Studio, *Your offer*), and offer sentences may use only that profile. With no profile, the prompt says so instead of inventing an offer; the fallback template uses the profile's offer sentence.
-- **Dispatch** requires `APPROVED`, the `EMAIL` channel and an address. It first claims the message (sets `sentAt` only if empty), so two requests cannot both send; it marks `SENT` only after SMTP accepts, and releases the claim on failure.
+- **Superseded:** a re-run retires the lead's earlier unsent drafts (draft, in review or approved), so only the newest draft can ever be sent and the queue holds one current draft per lead. Disqualifying or parking a lead, sending it to fit review or adding it to the do-not-contact list retires its unsent drafts the same way. Sent messages are never changed.
+- **Offer grounding:** the draft prompt (`outreach-v5`) writes on behalf of the seller named in the seller profile (ICP Studio, *Your offer*), and offer sentences may use only that profile. With no profile, the prompt says so instead of inventing an offer; the fallback template uses the profile's offer sentence.
+- **The do-not-contact list** (`outreach/doNotContactService.ts`) holds addresses and whole domains: opt-outs, hard bounces, existing customers and anything added by hand. It is checked at import, when a run starts, before a draft is written and on the final recipient just before sending. Subdomains and `name+tag` addresses match too, and sending to another address does not get around the lead's own opt-out. Nothing overrides it. Shared providers such as `gmail.com` cannot be listed as a domain.
+- **Dispatch** requires `APPROVED`, the `EMAIL` channel and an address that is not on the list. It first claims the message (sets `sentAt` only if empty), so two requests cannot both send, then checks the mailbox's **daily limit** (default 50 in any 24 hours). It adds the opt-out line shown in the review screen and a `List-Unsubscribe` header. It marks `SENT` only after SMTP accepts, and releases the claim on a definite failure. The reviewer chooses the sending mailbox and may change the recipient; the timeline records both.
+- **An unclear send is never repeated.** If the connection drops while sending, or the server stops part-way, nobody knows whether the email arrived. The message waits in the review screen for a person to look in the mailbox's Sent folder and answer *it was sent* or *it was not*; only then can it be sent again.
+- **Replies and bounces** (`modules/inbox`) are read from connected mailboxes over IMAP every 5 minutes, or on request. The inbox is opened read-only: nothing is marked, moved or deleted. Mail is matched to a sent message by its thread headers, then by address; everything else is ignored and neither stored nor logged. Quoted text is cut off first, so our own opt-out line is not read as an opt-out. Automatic replies are skipped. A bounce saying the address does not exist closes the lead and adds the address to the list; a full mailbox or a refusal is only recorded.
+- **Sending mailboxes** (`outreach/emailAccountService.ts`) are connected on the Email accounts page with their own SMTP sign-in (and, optionally, IMAP with the same sign-in), which is checked before saving. A message can only be sent as an address someone has signed in to. Passwords are encrypted with `EMAIL_ENCRYPTION_KEY` (AES-256-GCM) and never returned by the API. The `SMTP_*` variables, when set, add one shared sender.
 - **LinkedIn** drafts can be reviewed but not dispatched.
 
 **Review data (G1).** Each draft keeps the generator's text beside the final text, with model, prompt version and `generatedBy`. Opening a draft starts its review clock; approving or rejecting stops it. On approval the edit distance and share of text changed are stored. `GET /analytics/review` reports, per prompt and model version: approval rate, share approved without edits, median edit size, review time and rejection reasons. These are the inputs to the autonomy gates in [section 14.2](#142-what-autonomous-means-here-and-what-it-does-not).
@@ -437,15 +493,15 @@ The queue is a PostgreSQL table (`job_queue_items`). Each API process runs a `Qu
 | Lease | A running job's worker renews `lockedUntil` every third of `QUEUE_LEASE_MS` (default 60 s). |
 | Fenced outcome | Completed, retry, deferral and dead-letter writes require `lockedBy` to still name this worker. |
 | Retries | Up to `maxAttempts` (default 3), delay `min(30 s, 1.5 s × 2^attempt + jitter)`; then `DLQ` with the error. |
-| Outages | Queued jobs run with dependencies required (`shared/dependencyErrors.ts`). When a model call fails with a network error, `429` or `5xx`, the stage does not fall back; the job is **deferred** 1, 2, 4 … minutes (up to 30) without using an attempt (`deferrals`), and dead-lettered after 10 deferrals, about 3 hours. A bad answer still falls back, as does any manual action outside the queue. The lead panel shows a deferred job's reason and retry time. |
+| Outages | Queued jobs run with dependencies required (`shared/dependencyErrors.ts`). When a model call fails with a network error, `429` or `5xx`, the stage does not fall back; the job **waits** 1, 2, 4 … minutes (up to 30) without using an attempt, and keeps retrying for as long as the outage lasts. After 24 hours people are alerted, at most once a day however many jobs are waiting. A bad answer still falls back, as does any manual action outside the queue. The lead panel shows a waiting job's reason and retry time. |
 | Crash recovery | Any worker re-queues `ACTIVE` jobs whose lease lapsed; a job lapsing on its final attempt goes to `DLQ`, so a job that kills its worker cannot loop forever. |
 | Shutdown | `stop()` waits for any claim already in flight, hands running jobs back at once, and releases a job claimed after stopping without counting an attempt. |
 | Step journal (resume) | Each stage of a job is journaled in `step_journal` (`runtime/stepJournal.ts`): status, output, the prompt and model versions behind it, its model calls, tokens and cost, and its trace id. A retry of the same job, after a failure, an outage deferral, a lost lease or a shutdown, **skips the stages already completed and resumes at the one that did not finish**. The trace marks reused stages. Tested by fault injection in CI, and live: the backend was restarted while Ramp's stage 3 ran; the job came back, reused stages 1–2 and resumed at stage 3. |
-| Budget | Each pipeline job may spend at most `PIPELINE_RUN_BUDGET_USD` (default $0.25) on model calls, across its attempts. The model gateway checks before every call; a call past the budget throws `BudgetExceededError`, which no stage turns into a fallback and the worker dead-letters at once, without retries. |
+| Budget | Each pipeline job may spend at most `PIPELINE_RUN_BUDGET_USD` (default $0.25) on model calls, across its attempts. The gateway **reserves each call's estimated cost before making it**, so parallel calls cannot overspend together, and keeps 30% for the claim verifier, so a draft is never written that cannot be checked. A model with no known price is budgeted at a high assumed one. When the budget runs out in research or drafting, the facts are kept and the draft is skipped; anywhere else `BudgetExceededError` dead-letters the job at once. |
 
 Delivery is **at-least-once**; stages are written to be re-runnable. A stage's own writes and its journal row are separate transactions, so a crash between them repeats that one stage; it cannot repeat earlier ones.
 
-`npm run test:queue` checks this in CI against a real Postgres with separate worker processes: a single-worker baseline; 4 processes × 4 slots with one joining mid-run; the same with injected failures and a worker killed with `SIGKILL`; a resume check (fault injection at stage 2; the retry must skip stage 1); a budget check (a spent budget stops the call before the model, and the worker dead-letters without retrying); and a deferral check (an outage defers without using an attempt and dead-letters after 10 deferrals). It fails if any job runs twice (other than after a kill), runs in two places at once, or never completes. The scaled phase runs about 8–13× the single-worker throughput.
+`npm run test:queue` checks this in CI against a real Postgres with separate worker processes: a single-worker baseline; 4 processes × 4 slots with one joining mid-run; the same with injected failures and a worker killed with `SIGKILL`; a resume check (fault injection at stage 2; the retry must skip stage 1); a budget check (a spent budget stops the call before the model, and the worker dead-letters without retrying); and a deferral check (an outage defers without using an attempt and is still waiting after many deferrals, with one alert after a day). It fails if any job runs twice (other than after a kill), runs in two places at once, or never completes. The scaled phase runs about 8–13× the single-worker throughput.
 
 ---
 
@@ -457,6 +513,9 @@ erDiagram
     ORGANIZATION ||--o{ ICP_PROFILE : defines
     ORGANIZATION ||--o{ COMPANY : owns
     ORGANIZATION ||--o{ JOB_QUEUE_ITEM : runs
+    ORGANIZATION ||--o{ EMAIL_ACCOUNT : "sends from"
+    ORGANIZATION ||--o{ DO_NOT_CONTACT : "never emails"
+    ICP_PROFILE ||--o{ ICP_RULES_VERSION : "past rules"
     ORGANIZATION ||--o{ AUDIT_LOG : records
     COMPANY ||--o{ LEAD : employs
     COMPANY ||--o{ ENRICHMENT_RECORD : "field provenance"
@@ -470,24 +529,34 @@ erDiagram
     LEAD ||--o{ OUTREACH_MESSAGE : drafts
     LEAD ||--o{ INBOUND_RESPONSE : replies
     LEAD ||--o{ LEAD_MEMORY_ITEM : "memory + trace"
+    LEAD ||--o{ LEAD_FACT : "facts people added"
+    LEAD ||--o{ STOP_CHECK : "sampled stops"
+    LEAD ||--o{ OUTCOME_EVENT : "what happened"
     OUTREACH_MESSAGE ||--o{ INBOUND_RESPONSE : answered_by
     USER ||--o{ LEAD : assigned
 ```
 
 | Table | Role |
 | :--- | :--- |
-| `organizations`, `users`, `icp_profiles` | Workspace, reviewer, and the ideal customer profile. `icp_profiles.criteria` (JSON) holds the customer's rules; it is seeded empty. The older fixed columns (`targetIndustries`, `targetCountries`, `targetRoles`, employee range, `requiredTechnologies`) remain for upgrade and are not used for decisions |
+| `organizations`, `users`, `icp_profiles` | Workspace, reviewer, and the ideal customer profile. `icp_profiles.criteria` (JSON) holds the customer's rules; it is seeded empty. `rulesVersion` goes up when they change and `parkBelowScore` is the cutoff. Approved score weights are in `organizations.settings`. The older fixed columns (`targetIndustries`, `targetCountries`, `targetRoles`, employee range, `requiredTechnologies`) remain for upgrade and are not used for decisions |
+| `icp_rules_versions` | The rules as they stood at each version |
+| `do_not_contact` | Addresses and domains nobody may email, with the reason and the lead that caused it |
+| `lead_facts` | Facts people added to a lead, each with its source |
+| `stop_checks` | Stopped leads sampled for a person, and the answer |
+| `outcome_events` | The outcome log, with the versions behind each event |
+| `search_usage`, `search_cache` | Grounded searches used per day; results kept per company for 7 days |
 | `companies` | Unique per `(orgId, domain)`; status; `newsCheckedAt` (last news search) |
-| `leads` | Contact; status (including `FIT_REVIEW`), cached `leadScore`, conversation stage; `metadata` holds custom CSV columns and any `fitOverride` |
+| `leads` | Contact; status (including `FIT_REVIEW`, `PARKED` with its re-check date, and `NEEDS_FACTS`), cached `leadScore`, conversation stage; `metadata` holds custom CSV columns and any `fitOverride` |
 | `enrichment_records` | One row per filled field, with source and confidence |
 | `company_signals` | Signals with `verification` (`EVIDENCED` / `UNVERIFIED`), evidence chunk, quote and page date |
 | `evidence_documents`, `evidence_chunks`, `crawl_targets` | The evidence store and crawl state ([5.4](#54-the-evidence-store)) |
 | `lead_scores` | Every scoring run: `fitScore`, signals (`growthFitScore`), `engagementScore`, total, formula version and a row per rule in the explanation; the other v2 factor columns are kept for older rows and written as 0 |
 | `research_dossiers` | Brief, tool outputs and run provenance |
-| `outreach_messages` | Draft lifecycle; original and final text; facts, cited sentences, citation coverage; claim checks, unsupported-claim count, verifier version; review timing, edit distance, rejection reason |
-| `inbound_responses` | Reply text, classification, reasoning |
+| `outreach_messages` | Draft lifecycle; original and final text; facts, cited sentences, citation coverage; claim checks, unsupported-claim count, verifier version, why it is held; review timing, edit distance, rejection reason; sending and receiving address, provider message id, whether the send is unclear |
+| `inbound_responses` | Reply text, classification, reasoning, who or what decided it, whether a person is needed, the email's Message-ID |
+| `email_accounts` | Connected mailboxes: address, SMTP and IMAP servers, encrypted password, default flag, daily limit, how far the inbox has been read |
 | `lead_memory_items` | Event log: stage trace, qualification, drafts, sends, replies, score changes |
-| `job_queue_items` | Queue: status, attempts, deferrals, lease, retry time, last error, idempotency key |
+| `job_queue_items` | Queue: status, attempts, deferrals, when the current outage began and was alerted, lease, retry time, last error, idempotency key |
 | `step_journal` | One row per job and stage: status, attempt, output, versions, usage, trace id; used to resume |
 | `model_calls` | The cost ledger: one row per model call with purpose, prompt version, requested and answering model, tokens (input, output, thinking, cached), grounded searches, cost, price version, duration, trace and span ids, and the job, run, stage, lead and company |
 | `audit_logs` | Company discovery and draft approval |
@@ -506,13 +575,15 @@ erDiagram
 | Review quality | `GET /analytics/review` | Approval, edit and review-time metrics per prompt and model version |
 | Manager dashboard | `GET /analytics/manager` | Funnel counts and conversion rates (`null` without a denominator), draft states, reply classes |
 | Queue | `GET /analytics/queue` | Waiting / active / completed / DLQ counts, retries, latency (from the jobs table, the same on every instance) |
+| Quality and tuning | `GET /tuning?days=90` | False claims, wrong stops, edits, replies, bounces, cost per lead; suggested weights and cutoff |
+| Waiting on a person | `GET /attention` | Counts of fit reviews, leads short of facts, drafts, unclear sends, replies to read and stop checks |
 | Config | `GET /config/status` | Database reachable, Gemini key present and working, SMTP configured |
 | Model health | `GET /health/model` | Startup model check; fallback share of the last 50 AI stage results (24 h); alert state |
 | Runtime and cost | `GET /analytics/runtime?days=7` | The Phase 0 exit gate (restarts from stage 1; share of calls costed; share traced), model calls, tokens, grounded searches and cost in total and by purpose, cost per run, retried jobs and resumed stages |
 
 **Model-failure alerting.** At startup the backend makes one real model call, so a bad key or retired model is caught before any lead is processed. Every 5 minutes it checks the share of recent AI stage results that fell back; above 20% (at least 5 results) it raises an alert, logged, shown as a banner and posted to `ALERT_WEBHOOK_URL` if set. 
 
-**The model gateway and cost ledger.** Every model call goes through `runtime/modelGateway.ts` (a unit test fails on any direct `generateContent` call). It checks the run's budget, opens a `chat` span, and writes a `model_calls` row whether the call succeeds or fails. Cost comes from a dated price table (`runtime/modelPrices.ts`) keyed by the model the API reports answering (`gemini-flash-latest` resolves to `gemini-3.8-flash`); thinking tokens bill as output; a model with no price is recorded as *uncosted*, never guessed. Prices come from third-party aggregators, checked 2 December 2026 ($0.75 / $3.75 per million input / output tokens to 31 December 2026, then $1.50 / $7.50); `MODEL_PRICES_JSON` overrides them. Grounded searches are priced at the list rate without netting the plan's free allowance, so their cost is an upper bound. A full Ramp run cost about $0.04–0.05; the claim verifier was its most expensive call (about 5,500 output tokens, almost all thinking, for a one-claim draft), which is the first saving to make.
+**The model gateway and cost ledger.** Every model call goes through `runtime/modelGateway.ts` (a unit test fails on any direct `generateContent` call). It reserves the call's cost from the run's budget, opens a `chat` span, and writes a `model_calls` row whether the call succeeds or fails. Cost comes from a dated price table (`runtime/modelPrices.ts`) keyed by the model the API reports answering (`gemini-flash-latest` resolves to `gemini-3.8-flash`); thinking tokens bill as output; a model with no price is recorded as *uncosted*, never guessed. Prices come from third-party aggregators, checked 2 December 2026 ($0.75 / $3.75 per million input / output tokens to 31 December 2026, then $1.50 / $7.50); `MODEL_PRICES_JSON` overrides them. Grounded searches are priced at the list rate without netting the plan's free allowance, so their cost is an upper bound. A full Ramp run cost about $0.04–0.05; the claim verifier was its most expensive call (about 5,500 output tokens, almost all thinking, for a one-claim draft), which is the first saving to make.
 
 **Tracing.** Spans follow the OpenTelemetry GenAI conventions, version pinned to the installed `@opentelemetry/semantic-conventions` 1.45.0 because they are still at Development stability: `invoke_workflow lead_pipeline` per run, `invoke_agent <stage>` per stage, `chat <model>` per model call with token usage, and `execute_tool` for `web.fetch`, `web.render` and `news.search`. A tracer provider is always registered, so every ledger and journal row carries a real trace id; spans are exported when `OTEL_EXPORTER_OTLP_ENDPOINT` (OTLP over HTTP) or `OTEL_TRACES_EXPORTER=console` is set. The lead panel shows each stage's model calls, tokens, cost, prompt versions and model, and each run's total.
 
@@ -522,13 +593,17 @@ erDiagram
 
 | Suite | Command | What it checks | Where it runs |
 | :--- | :--- | :--- | :--- |
-| Unit tests | `npm run test:unit` | 129 tests: ICP rules (must-have, exclude and nice-to-have outcomes, missing data and `ifUnknown`, whole-phrase and numeric matching, custom CSV columns, validation, drafted-rule parsing and the drafting prompt, the empty-ICP guard and the legacy upgrade, v3 score budgets that add up), CSV import of custom columns, price and cost rules (thinking tokens, cached input, dated prices, uncosted models), a guard that every model call goes through the gateway, qualification helpers, crawler discovery and ranking, robots, conditional fetch and backoff, rendering safety (a real browser locally), JSON-LD and canonical rules, news relevance and grounding-link resolution, signal quote checks, draft citations, claim verifier rules, outage detection, industry labels with sub-industries, and the industry classifier giving the same probabilities as the Python model it was exported from (to within 0.0001 on 61 held-out texts; skipped when no model file exists) | CI and locally |
+| Unit tests | `npm run test:unit` | 163 tests: the do-not-contact list, the claim gate, reply triage and mail parsing, reading an inbox from a local IMAP server, routing, the evaluation baseline, mailbox settings, password encryption and SMTP sending, ICP rules (must-have, exclude and nice-to-have outcomes, missing data and `ifUnknown`, whole-phrase and numeric matching, custom CSV columns, validation, drafted-rule parsing and the drafting prompt, the empty-ICP guard and the legacy upgrade, score budgets that add up, estimates that only ask a person), CSV import of custom columns, price and cost rules (thinking tokens, cached input, dated prices, uncosted models), a guard that every model call goes through the gateway, qualification helpers, crawler discovery and ranking, robots, conditional fetch and backoff, rendering safety (a real browser locally), JSON-LD and canonical rules, news relevance and grounding-link resolution, signal quote checks, draft citations, claim verifier rules, outage detection, industry labels with sub-industries, and the industry classifier giving the same probabilities as the Python model it was exported from (to within 0.0001 on 61 held-out texts; skipped when no model file exists) | CI and locally |
 | Queue stress | `npm run test:queue` | Concurrency, crashes, leases, resume at the failed stage, the run budget, deferral ([section 7](#7-queue-and-reliability)) | CI, real Postgres |
 | Tier 1 — matching | `npm run evals` | A frozen 20-case baseline (5 adversarial) and a 69-case extended suite (22 adversarial) for the industry, country, role and size matchers, run through the four-check `qualify` function kept for this suite; a unit test runs the same 89 cases as customer rules and requires identical answers. CI fails if any F1 drops below 1.0 | CI |
 | Tier 2 — outreach | `npm run evals` | With a database and key: fallback rate, lexical grounding, filler, placeholders, length, citation coverage, on model output only; drafts generated as a dry run. Without them, the last real measurement is carried forward with its date | Locally |
-| Claim verifier | `npm run evals:verifier` | 200 claim–source pairs from 40 fictional companies: agreement, false-"supported" rate, and what the number rule adds ([VERIFIER-REPORT.md](backend/evals/VERIFIER-REPORT.md)) | Locally (needs a key) |
+| Claim verifier | `npm run evals:verifier` | 200 claim–source pairs from 40 fictional companies: agreement, false-"supported" rate, and what the number rule adds ([VERIFIER-REPORT.md](backend/evals/VERIFIER-REPORT.md)). If the model stops answering, the run is reported as incomplete and records nothing | Locally (needs a key) |
+| Release gate | `npm run evals:gate` | Fails while the verifier or outreach prompt or model in the code differs from the last accepted evaluation in [baseline.json](backend/evals/baseline.json). The two evaluations above record a result there only when no metric got worse | CI (no key needed) |
+| Replay | `npm run evals:replay` | Applies the current rules, weights and cutoff to stored leads and lists what would change; `-- --claims` also re-checks stored claims with the current verifier | Locally (needs a database; `--claims` needs a key) |
 | Industry classifier, held out | `python3 ml/industry-classifier/train.py` | Accuracy overall, by industry and by confidence threshold, with a confusion matrix ([REPORT.md](ml/industry-classifier/REPORT.md)) | Locally (needs the YC data) |
 | Industry models compared | `npm run evals:industry:fetch`, `npm run evals:industry:gemini`, then `compare.py` | TF-IDF, BGE embeddings, a fine-tuned ModernBERT and Gemini on the same 210 live homepages no model trained on: accuracy with 95% bootstrap intervals, accuracy at matched coverage, calibration, speed and cost ([COMPARISON.md](ml/industry-classifier/COMPARISON.md)) | Homepages and Gemini locally (network, key); GPU training on Kaggle |
+
+**The gate is red today.** `verifier-v2` (now on the pro model) and `outreach-v5` have not been through their evaluations: the first attempt, in December 2026, stopped when the Gemini project reached its monthly spending cap. The last accepted results are for `verifier-v1` and `outreach-v3`. Run `npm run evals:verifier` and `npm run evals` once the cap is raised or resets. The gate covers these two only; signals, research, enrichment and reply triage have no evaluation yet.
 
 The latest Tier 1 and Tier 2 results are in [backend/evals/REPORT.md](backend/evals/REPORT.md). The qualification and verifier labels are the author's own; they guard against regressions rather than measuring real-world quality. Tier 2 grounding is lexical overlap; the verifier is the fact check.
 
@@ -538,21 +613,21 @@ The latest Tier 1 and Tier 2 results are in [backend/evals/REPORT.md](backend/ev
 
 | Area | Limit |
 | :--- | :--- |
-| Access | No authentication or authorisation; organisation fields do not isolate tenants. Single-workspace use only. |
-| Deployment | Several API processes can share one database; each runs its own worker. Per-host crawl pacing, the render budget and the daily grounding cap are kept in memory per process, so several processes multiply them. |
-| ICP rules | Rules see only the fields LeadFlow holds: a must-have on a field enrichment cannot fill (for example a custom CSV column missing from an import) sends the lead to a person. Drafted rules are only as good as the description, so a person reviews them before saving. One active ICP per workspace. |
-| Model knowledge | Signals and research facts quote stored pages when the company has any. Enrichment, and signals for companies without usable pages, come from model memory and are labelled so; a missing industry comes from the homepage classifier when it is confident. |
-| Industry classifier | Knows only YC's eight industries, and YC's labels overlap ("B2B" is a segment, not an industry), so most errors are B2B against Consumer or Fintech. Measured on 210 live homepages; sites that block crawlers or need JavaScript (25% of those tried, consumer sites most often) are not classified. It runs only when enrichment runs: a lead whose unknown industry meets an `ifUnknown: fail` rule is turned down before it. |
+| Access | No authentication or authorisation; organisation fields do not isolate tenants. Single-workspace use only. Anyone who can reach the API can send from every connected mailbox. |
+| Deployment | Several API processes can share one database; each runs its own worker. Per-host crawl pacing and the render budget are kept in memory per process, so several processes multiply them; the daily search quota is shared. |
+| ICP rules | Rules see only the fields LeadFlow holds: a must-have on a field with no value after enrichment (for example a custom CSV column missing from an import) sends the lead to a person. Drafted rules are only as good as the description, so a person reviews them before saving. One active ICP per workspace. |
+| Model knowledge | Signals and research facts always quote stored pages. Enriched fields come from the homepage classifier when it is confident and from model memory otherwise; both are labelled as estimates and cannot stop a lead alone. |
+| Industry classifier | Knows only YC's eight industries, and YC's labels overlap ("B2B" is a segment, not an industry), so most errors are B2B against Consumer or Fintech. Measured on 210 live homepages; sites that block crawlers or need JavaScript (25% of those tried, consumer sites most often) are not classified. Its accuracy on this customer's own leads is measured only when a person confirms or corrects a value. |
 | Evidence coverage | 57% of all signals (75% of recent ones) quote a stored page, below the 80% target: older signals and sites that block crawlers or are script-only stay unverified. |
 | Signal quality | Near-duplicate signals about one event (`closes $1.85B round` / `raises $1.85 billion`) are stored separately; only identical headlines merge. Scoring counts an unverified signal at half its points. |
 | Crawl cost | Discovery reads the homepage and sitemaps on every refresh (14–18 MB a run on a large sitemap such as posthog.com's); gzipped sitemaps are not read. |
 | Retrieval | Hybrid search compares vectors in the application, which is fine for one company's passages but not for search across companies; `pgvector` is not installed in the local or CI database. No reranker yet. |
 | News | Paywalled outlets yield nothing; 5 new articles per company per run; relevance is a rule, so an unusual company name can still let an off-topic article through for the signal check to catch. |
 | Autonomy | The model never chooses actions or recipients; the pipeline order, and the research worker's steps, are fixed in code. |
-| Reply handling | Keyword rules; replies are submitted via API, not read from an inbox; no labelled reply set yet. |
-| Delivery | SMTP acceptance is a server handoff, not proof of delivery. Email only. No global suppression list yet. |
+| Reply handling | Inboxes are read over IMAP with a password; there is no OAuth. The model step has no labelled evaluation set yet. Replies sent from another address without thread headers are not matched. |
+| Delivery | Mailboxes connect with an SMTP password; there is no OAuth sign-in, so personal Outlook.com accounts cannot be used. SMTP acceptance is a server handoff, not proof of delivery. Email only. No follow-up emails, and the opt-out is by reply, not one click. The daily limit is per mailbox and does not warm up a new one. |
 | Data consistency | A retry resumes at the failed stage, but a stage's own writes are not one transaction with its journal row, so a crash inside a stage repeats that stage. |
-| Cost | Metered per call, stage and run, with a per-run cap. Prices are from third-party aggregators until checked against Google's page; grounding cost ignores the free allowance; there is no per-campaign or per-day budget yet (no campaigns exist). |
+| Cost | Metered per call, stage and run, with a per-run cap. Prices are from third-party aggregators until checked against Google's page; grounding cost ignores the free allowance; the cap uses an estimate of each call, so a long answer can pass it slightly; there is no per-campaign or per-day budget yet (no campaigns exist). |
 
 ---
 
@@ -619,6 +694,24 @@ Qualification used four fixed checks (industry, size, country, role), and the de
 
 **Lesson:** a default is a decision. If a value decides who gets contacted, the customer should set it.
 
+### 12.6 Version 2: every failure gets a path
+
+Reviewing the diagram of version 1 turned up steps with no way out, or a quiet one:
+
+| Weakness | Change |
+| :--- | :--- |
+| Rules ran before enrichment and again after, and a guess could disqualify a lead | Enrich first, qualify once; a failure on an estimate goes to a person |
+| Nobody would ever learn that a stop was wrong | 1 stop in 10 is checked by a person |
+| Every qualified lead was researched, however weak | Low scores are parked and re-checked for news |
+| With no evidence, drafts were written from model memory | No confirmed fact, no draft |
+| One model wrote and checked; bad claims were flagged but could be approved, and edits were not checked | A different model verifies; the gate rewrites, removes or holds; edits are checked too |
+| An outage gave up after about 3 hours | It waits, and alerts after a day |
+| A lost connection could lead to a second copy of an email | Unclear sends wait for a person |
+| Opt-outs closed one lead only | A list that import, drafting and sending all obey |
+| Results went nowhere | An outcome log, suggestions a person approves, and a gate on prompt changes |
+
+**Lesson:** draw the exits, not only the stages. Most of the changes above are what happens when a step says no.
+
 ---
 
 ## 13. Open questions and next steps
@@ -629,12 +722,12 @@ Qualification used four fixed checks (industry, size, country, role), and the de
 | :-: | :--- | :--- |
 | G1 Capture review data | **Done** | Original and final text, edit distance, review time and rejection reasons stored and reported per prompt and model version; too few real reviews yet to report rates |
 | G2 Store evidence | **Mostly done** | Crawler, news search, evidence store and hybrid retrieval built; 57% of all signals and 75% of recent ones quote a stored page (target 80%). Left: a reranker, near-duplicate signals, cheaper discovery |
-| G3 Verify claims | **Done** | Cited sentences, per-claim verdicts in the review screen; 96.5% / 95.5% agreement on 200 pairs, 0 false "supported" of 118. Left: an independent second labeller |
+| G3 Verify claims | **Built; `verifier-v2` not yet measured** | Cited sentences, a separate model, a gate that blocks unsupported claims, edits checked again. `verifier-v1`: 96.5% / 95.5% agreement on 200 pairs, 0 false "supported" of 118. Left: the evaluation of `verifier-v2`, an independent second labeller |
 | G4 Research with tools | **In progress** (Phase 1) | Bounded research worker with quarantined reading and code-checked quotes replaced model-memory lookups; confirmed 1–3 of 4 checklist facts per test company, with a reason for every gap. Left: a hand-checked fact set, and more than 3 test companies |
 | G5 Resumable pipeline | **Done** (Phase 0) | Step journal; retries resume at the failed stage (fault-injection test, live restart test); outages defer. Left: one transaction per stage |
-| G6 Policy engine and suppression | Not started | — |
-| G7 Meter cost | **Done** (Phase 0) | Every model call costed and traced (16 of 16 in the first window); per-run budget cap that stops a run; cost shown per stage and run. Left: per-campaign budgets with campaigns |
-| G8 Stronger evaluation | Partly | Verifier set built; Tier 2 still small; no confidence intervals; no reply set |
+| G6 Policy engine and suppression | Partly | Global do-not-contact list, daily limits, opt-out line and header. Left: a policy engine with a decision log, one-click unsubscribe |
+| G7 Meter cost | **Done** (Phase 0) | Every model call costed and traced (16 of 16 in the first window); per-run budget that reserves before each call; cost shown per stage and run. Left: per-campaign budgets with campaigns |
+| G8 Stronger evaluation | Partly | Verifier set built; a release gate and a replay tool; Tier 2 still small; no confidence intervals; no reply set |
 
 ### Next, in order
 
@@ -642,15 +735,15 @@ The order follows the adopted plan's roadmap ([14.15](#1415-migration-path-from-
 
 | # | Change | Phase | How it is measured |
 | :-: | :--- | :-: | :--- |
-| 1 | Hold the Phase 0 gate for 7 days of normal use; cap the verifier's thinking budget | 0 | 0 restarts from stage 1; 100% of calls costed and traced (`GET /analytics/runtime`); verifier cost per claim |
+| 1 | Run the verifier and outreach evaluations for the new versions; then hold the Phase 0 gate for 7 days of normal use and cap the verifier's thinking budget | 0 | `npm run evals:gate` passes; 0 restarts from stage 1; 100% of calls costed and traced (`GET /analytics/runtime`); verifier cost per claim |
 | 2 | Finish G4: measure the research worker (built: ≤ 8 steps, quarantined reading, effort scaled by lead score) on a hand-checked fact set, and add parallel read calls | 1 | Fact recall on a hand-checked set; cost per lead within budget |
 | 3 | Finish G2: a reranker on the hybrid search (built, with contextual chunk headers); `pgvector` when search crosses companies; merge near-duplicate signals; cheaper discovery | 1 | Evidenced share from 57% to ≥ 80%; verifier false-"supported" ≤ 1% |
-| 4 | G6: policy engine (versioned TypeScript rules, decision log) with email compliance rules (Gmail and Yahoo sender rules, CAN-SPAM, UK PECR), a global suppression list, one-click unsubscribe; two weeks in shadow, then enforced | 2 | Every send has a policy decision row; unsubscribes honoured within 48 h at p99 |
+| 4 | G6: policy engine (versioned TypeScript rules, decision log) with email compliance rules (Gmail and Yahoo sender rules, CAN-SPAM, UK PECR) on top of the do-not-contact list, one-click unsubscribe; two weeks in shadow, then enforced | 2 | Every send has a policy decision row; unsubscribes honoured within 48 h at p99 |
 | 5 | G8 and the provenance reviewer study: confidence intervals; Tier 2 on ≥ 50 fixed companies; a labelled reply set; trajectory evals with MAST failure labels; journal replay as a regression harness | 4 | Pre-registered study effect reported; every rate with its interval |
 
 ### What is on `main`
 
-Everything in sections 1–13 is on `main`. The research work (the evidence store, cited drafts, the claim verifier, Phase 0 and Phase 1 so far) and the customer-defined ICP ([4.1](#41-icp-qualification-customer-rules-no-model), [12.5](#125-a-fixed-profile-is-leadflows-guess-not-the-customers)) were merged on 17 December 2026. The frontend restructure and redesign ([2.2](#22-the-frontend)), the industry classifier ([4.2](#42-enrichment-classifier-and-model)) and the sub-industry matching fix were merged on 22 December 2026. The analysis behind the roadmap (a repository audit, competitive and technology reviews, agent contracts and the architecture decisions of 2 December 2026) is summarised in [section 14](#14-target-architecture-proposed).
+Everything in sections 1–13 is on `main`. The research work (the evidence store, cited drafts, the claim verifier, Phase 0 and Phase 1 so far) and the customer-defined ICP ([4.2](#42-icp-qualification-customer-rules-no-model), [12.5](#125-a-fixed-profile-is-leadflows-guess-not-the-customers)) were merged on 17 December 2026. The frontend restructure and redesign ([2.2](#22-the-frontend)), the industry classifier ([4.1](#41-enrichment-classifier-and-model)) and the sub-industry matching fix were merged on 22 December 2026. The version 2 pipeline (this document) followed on 26 December 2026. The analysis behind the roadmap (a repository audit, competitive and technology reviews, agent contracts and the architecture decisions of 2 December 2026) is summarised in [section 14](#14-target-architecture-proposed).
 
 ### The central research question
 
@@ -688,8 +781,8 @@ LeadFlow now has the whole apparatus: drafts whose claims cite stored sources, a
 | :--- | :--- | :--- | :--- | :--- |
 | Campaign Planner | Plan-then-execute | Goal, ICP configuration, aggregate metrics, approved playbook; never page or reply text | 1 plan or revision per trigger, ≤ 1 an hour | Versioned plan of steps from the fixed vocabulary, with a rationale per step |
 | Research worker | Bounded ReAct with parallel read-only calls and quarantined reading | Lead record, the runtime's fact checklist, evidence ids | ≤ 8 steps; token cap scaled by lead score | Facts with evidence ids and verbatim quotes, and explicit gaps |
-| Writer | Evaluator–optimizer (generator) | Numbered facts, preference examples, approved angle | ≤ 2 revisions | Sentences with roles and fact ids, ≤ 120 words (today's `outreach-v3`) |
-| Verifier | Evaluator–optimizer (judge), clean context | Claims and cited fact text only, today's date | Single pass, temperature 0 | Per-claim verdict and reason; code may only lower it (today's `verifier-v1`) |
+| Writer | Evaluator–optimizer (generator) | Numbered facts, preference examples, approved angle | ≤ 2 revisions | Sentences with roles and fact ids, ≤ 120 words (today's `outreach-v5`, with 1 rewrite) |
+| Verifier | Evaluator–optimizer (judge), clean context | Claims and cited fact text only, today's date | Single pass, temperature 0 | Per-claim verdict and reason; code may only lower it (today's `verifier-v2`) |
 | Reply extractor | Routing / action selector | One reply, after deterministic opt-out rules | Single pass | Intent, confidence, evidence span, structured fields; it can only add caution |
 
 Prospect discovery filters, the sequencer, the scheduler, memory consolidation, the reply keyword classifier, a Thompson-sampling bandit over pre-approved arms, and the post-campaign review job are deterministic code.
@@ -1225,7 +1318,7 @@ flowchart LR
 | Before the plan | **Done** | Six-stage pipeline, customer-defined ICP rules and scoring, leased queue, review data (G1), crawler and news evidence store (G2, most of it), cited drafts and the claim verifier (G3), outage deferral, the lead panel and run trace | — |
 | **0 · Harden the runtime** (G5, G7) | **Built; gate met so far** (7-day window running) | Step journal with resume at the failed step; a cost row for every model call and a per-run budget; OpenTelemetry GenAI spans; prompt, model and price versions stamped on every output | 0 restarts from stage 1 in 7 days; 100% of calls costed and traced (`GET /analytics/runtime`) |
 | **1 · Research and retrieval** (G4, G2) | **In progress**: hybrid retrieval (full-text + embeddings, rank fusion, contextual chunk headers) and the bounded research worker are built | Bounded research worker with quarantined page reading; full-text + embeddings + rerank; contextual chunk headers | Evidenced signals from 57% to 80%; verifier false-"supported" 1% or less |
-| **2 · Policy and suppression** (G6) | Planned | Policy engine with email compliance rules (Gmail, Yahoo, CAN-SPAM, PECR), global suppression list, one-click unsubscribe; two weeks in shadow, then enforced | Every send has a policy decision row; unsubscribes honoured within 48 h at p99 |
+| **2 · Policy and suppression** (G6) | Started: do-not-contact list, daily limits, opt-out line | Policy engine with email compliance rules (Gmail, Yahoo, CAN-SPAM, PECR), global suppression list, one-click unsubscribe; two weeks in shadow, then enforced | Every send has a policy decision row; unsubscribes honoured within 48 h at p99 |
 | **3 · Campaign runtime** (autonomy A0 and A1) | Planned | Plan DAG and validator; `WAIT` timers and event wake-ups; trusted-input Planner; reply routing; kill switches at global, campaign and action-class level | 0 duplicate sends in crash drills; 0 tool-flow changes in the red-team suite |
 | **4 · Evaluation** (G8) | Planned | Provenance reviewer study; trajectory evals with MAST failure labels; journal replay as the regression harness | Pre-registered effect reported; the verifier blocks release below 95% agreement |
 | **5 · Earned autonomy A2** | Planned | Shadow mode, then promotion for low-risk action classes first; bandit over approved arms | Gates met at a 95% lower bound; demotion tested in game days |
@@ -1259,12 +1352,23 @@ The API is mounted under `/api` (also under `/api/leadflow`, for compatibility).
 | Method | Path | Purpose |
 | --- | --- | --- |
 | `GET` | `/health` or `/api/health` | Service health check |
-| `POST` | `/api/import/csv` | Parse/import CSV, keeping extra columns for custom rules; with `autoProcess`, enqueue new leads (only once the ICP has rules; otherwise a notice is returned) |
+| `POST` | `/api/import/csv` | Parse/import CSV, merging duplicates, dropping do-not-contact rows and keeping extra columns for custom rules; with `autoProcess`, enqueue new leads (only once the ICP has rules; otherwise a notice is returned) |
 | `POST` | `/api/import/json` | Import company/contact objects; optionally enqueue processing |
 | `GET`, `POST`, `PUT` | `/api/icp`, `/api/icp/:id` | Read the active ICP with its rules, whether it is configured and the custom CSV columns available; create; update (rules validated) |
 | `POST` | `/api/icp/criteria/draft` | Draft rules from a plain-English description (validated, not saved) |
 | `POST` | `/api/icp/criteria/preview` | Run unsaved rules against existing leads: counts and examples |
 | `POST` | `/api/leads/:id/fit-decision` | Record a person's fit decision (`QUALIFIED`, `DISQUALIFIED`, or `CLEAR` to undo) with an optional note |
+| `POST` | `/api/leads/:id/fit-fix` | Correct or confirm one field (`field`, `value`) and apply the rules again |
+| `GET`, `PUT` | `/api/seller-profile` | Read or save what the customer sells |
+| `POST` | `/api/leads/:id/park`, `/api/leads/:id/unpark` | Park a lead; bring it back to stage 3 whatever its score |
+| `GET`, `POST` | `/api/leads/:id/facts` | List facts people added; add one with its source |
+| `DELETE` | `/api/leads/:id/facts/:factId` | Remove an added fact |
+| `POST` | `/api/leads/:id/draft` | Run stage 6 alone, from the facts already gathered |
+| `POST` | `/api/leads/:id/meeting` | Record a booked meeting |
+| `GET`, `POST` | `/api/stop-checks`, `/api/stop-checks/:id` | Stopped leads sampled for a check; answer whether the stop was right |
+| `GET`, `POST` | `/api/do-not-contact` | List entries; add addresses or domains |
+| `DELETE` | `/api/do-not-contact/:id` | Remove an entry |
+| `GET` | `/api/attention` | Counts of everything waiting on a person |
 | `GET` | `/api/leads` | Search/filter leads by status, text and minimum score |
 | `GET` | `/api/leads/:id/360` | Lead, score, signals, dossier, history and agent trace |
 | `GET` | `/api/leads/:id/timeline` | Lead memory timeline |
@@ -1274,9 +1378,10 @@ The API is mounted under `/api` (also under `/api/leadflow`, for compatibility).
 | `POST` | `/api/leads/:id/research` | Run research synthesis |
 | `POST` | `/api/leads/:id/outreach` | Generate outreach draft |
 | `POST` | `/api/leads/:id/pipeline` | Enqueue full pipeline job (`409 ICP_NOT_CONFIGURED` until the ICP has rules) |
-| `GET` | `/api/outreach/pending` | List drafts waiting for human review |
+| `GET` | `/api/outreach/pending` | Drafts waiting for review and approved ones not sent yet, best leads first |
+| `GET`, `POST` | `/api/outreach/unclear`, `/api/outreach/:id/resolve` | Sends with an unknown outcome; answer with `wasSent` |
 | `POST` | `/api/outreach/:id/review-start` | Start the draft's review clock (first open only) |
-| `POST` | `/api/outreach/:id/approve` | Save edited draft and approve it; records edit distance against the generated original |
+| `POST` | `/api/outreach/:id/approve` | Check changed sentences, then save and approve (`422` lists unsupported ones, `503` when they cannot be checked); records edit distance against the generated original |
 | `POST` | `/api/outreach/:id/reject` | Reject draft with a `reasonCode` (fixed set) and optional `note` |
 | `POST` | `/api/companies/:id/evidence/collect` | Crawl the company's site: find pages from its feeds, sitemaps and homepage links, then fetch the homepage and the best 7 pages that are due into the evidence store |
 | `GET` | `/api/companies/:id/evidence/targets` | Pages the crawler knows about for the company, best first, with how each was found, its last outcome and next crawl time |
@@ -1286,13 +1391,20 @@ The API is mounted under `/api` (also under `/api/leadflow`, for compatibility).
 | `GET` | `/api/companies/:id/evidence/search?q=` | Full-text search over the company's evidence chunks, best match first |
 | `GET` | `/api/analytics/evidence` | Share of signals that quote a stored page (target 80%), overall and for the last 30 days |
 | `GET` | `/api/analytics/review` | Approval rate, unedited-approval rate, edit size, review time and rejection reasons per prompt and model version |
-| `POST` | `/api/outreach/:id/dispatch` | Send an approved email over SMTP |
-| `POST` | `/api/leads/:id/response` | Classify and persist an inbound response; update and rescore lead |
+| `POST` | `/api/outreach/:id/dispatch` | Send an approved email over SMTP (`409` on the do-not-contact list, `429` at the daily limit); optional `accountId` (mailbox) and `to` (recipient) |
+| `GET`, `POST` | `/api/email-accounts` | List mailboxes; connect one after checking its sign-in, with IMAP to read replies |
+| `POST` | `/api/email-accounts/:id/limit` | Set the mailbox's daily limit (`dailyLimit`) |
+| `POST` | `/api/inbox/read` | Read the connected inboxes now |
+| `POST` | `/api/email-accounts/:id/default`, `/api/email-accounts/:id/test` | Make it the default; send a test message to `to` |
+| `DELETE` | `/api/email-accounts/:id` | Remove a mailbox and its saved password |
+| `POST` | `/api/leads/:id/response` | Record a reply by hand; triage it, update and rescore the lead |
+| `GET`, `POST` | `/api/replies/awaiting`, `/api/replies/:id/decide` | Replies that need a person; say what one means (`intent`) |
+| `GET`, `POST` | `/api/tuning`, `/api/tuning/apply` | Quality figures and suggestions; apply weights or a cutoff a person approved |
 | `GET` | `/api/analytics/manager` | Manager funnel and outreach analytics |
 | `GET` | `/api/analytics/queue` | Queue and worker metrics (from the database, last 24 h) |
 | `GET` | `/api/health/model` | Startup model-call result, recent fallback rate and alert state |
 | `GET` | `/api/config/status` | Database, Gemini and SMTP configuration status (no secrets) |
-| `POST` | `/api/config/smtp/verify` | Verify SMTP configuration |
+| `POST` | `/api/config/smtp/verify` | Check the default sender's sign-in |
 
 ## Appendix B. Configuration
 
@@ -1303,21 +1415,23 @@ Backend settings are parsed and validated in `backend/src/config/env.ts`; the te
 | `DATABASE_URL` | PostgreSQL connection string (required) |
 | `PORT`, `NODE_ENV` | HTTP port and runtime mode |
 | `GEMINI_API_KEY` | Enables Gemini-backed enrichment, signals, research and outreach |
-| `GEMINI_FAST_MODEL`, `GEMINI_DEEP_MODEL` | Override model aliases |
-| `SMTP_HOST`, `SMTP_PORT`, `SMTP_SECURE`, `SMTP_USER`, `SMTP_PASSWORD`, `SMTP_FROM` | Optional email delivery configuration |
+| `GEMINI_FAST_MODEL`, `GEMINI_DEEP_MODEL` | Override model aliases; the fast model writes and the deep model verifies, so keep them different |
+| `SMTP_HOST`, `SMTP_PORT`, `SMTP_SECURE`, `SMTP_USER`, `SMTP_PASSWORD`, `SMTP_FROM` | Optional shared sender, offered next to the connected mailboxes |
+| `EMAIL_ENCRYPTION_KEY` | Encrypts connected mailboxes' passwords (at least 32 characters; `openssl rand -base64 32`). Required to connect one; changing it means connecting them again |
+| `EMAIL_DAILY_LIMIT` | Most emails one mailbox may send in 24 hours unless set for that mailbox (default `50`) |
 | `WORKER_CONCURRENCY` | Jobs each API instance runs at once (default `1`) |
 | `EVIDENCE_USER_AGENT` | User agent sent when fetching evidence pages (default `LeadFlowEvidenceBot/1.0`); add a contact URL or email |
 | `EVIDENCE_RENDER_JS` | Render pages that show almost no text without JavaScript in a headless browser (default `true`; set `false` to turn off) |
 | `NEWS_SEARCH_PROVIDER` | Where news about a company beyond its own site comes from: `gemini` (Google Search grounding with your Gemini key, default), `gdelt` (free, no key) or `none` |
-| `NEWS_SEARCH_DAILY_LIMIT` | Grounded news searches allowed per day per process (default `100`); stays below the plan's grounding allowance |
-| `PIPELINE_RUN_BUDGET_USD` | Most a pipeline job may spend on model calls, across its attempts (default `0.25`; `0` = no cap); past it the run stops |
+| `NEWS_SEARCH_DAILY_LIMIT` | Grounded searches allowed per day, shared by all processes (default `100`); stays below the plan's grounding allowance |
+| `PIPELINE_RUN_BUDGET_USD` | Most a pipeline job may spend on model calls, across its attempts (default `0.25`; `0` = no cap); 30% is kept for checking claims |
 | `MODEL_PRICES_JSON` | Optional price table override for cost metering (array of `{ model, from, input, output, cachedInput?, searchPer1000?, source }`, USD per million tokens) |
 | `OTEL_EXPORTER_OTLP_ENDPOINT` / `OTEL_TRACES_EXPORTER` | Export OpenTelemetry traces over OTLP/HTTP, or `console` to print them; spans are recorded either way |
-| `ALERT_WEBHOOK_URL` | Optional; model-health alerts are POSTed here as `{"text": ...}` (Slack-compatible). Alerts are always logged |
+| `ALERT_WEBHOOK_URL` | Optional; model-health, long-outage and interested-reply alerts are POSTed here as `{"text": ...}` (Slack-compatible). Alerts are always logged |
 | `QUEUE_LEASE_MS` | Lease on a running job (default `60000`); a crashed instance's jobs return to the queue within this time |
 | `INDUSTRY_MODEL_PATH` | Where the industry classifier's model file is (default `backend/models/industry-classifier.json`); without the file the classifier is skipped |
 
-The frontend reads `VITE_API_BASE_URL` (default `http://localhost:4000/api`). To send real email, set the SMTP values and check them with `POST /api/config/smtp/verify`; `GET /api/config/status` shows what is configured, without secrets.
+The frontend reads `VITE_API_BASE_URL` (default `http://localhost:4000/api`). To send real email, set `EMAIL_ENCRYPTION_KEY` and connect a mailbox on the Email accounts page; `GET /api/config/status` shows what is configured, without secrets.
 
 ## Appendix C. Running it locally
 
@@ -1337,6 +1451,8 @@ npm install
 npm run dev                            # UI on :5173
 ```
 
+**Upgrading a database from before version 2:** the version 2 changes only add tables, columns and statuses. `npx prisma db push` still asks for `--accept-data-loss`, because it adds a unique rule on `inbound_responses.externalId`; that column is new and empty, so nothing is lost. Preview the changes first with `npx prisma migrate diff --from-url "$DATABASE_URL" --to-schema-datamodel prisma/schema.prisma --script`.
+
 Open ICP Studio first: until the profile has rules, imports are stored but not processed. Then import a CSV on the Leads page (appendix D has real company data to try).
 
 | Command (in `backend/`) | Does |
@@ -1345,12 +1461,14 @@ Open ICP Studio first: until the profile has rules, imports are stored but not p
 | `npm run test:unit` | Unit tests (no database, network or key) |
 | `npm run evals` | Tier 1 matching suites (and Tier 2 with a database and key); rewrites `evals/REPORT.md` |
 | `npm run evals:verifier` | Claim verifier evaluation (needs a key) |
+| `npm run evals:gate` | Fails while a verifier or outreach version in use has no accepted evaluation |
+| `npm run evals:replay` | What the current rules, weights and cutoff would change on stored leads |
 | `npm run evals:industry:fetch` | Fetch the website set's homepages for the industry model comparison (needs network) |
 | `npm run evals:industry:gemini` | Gemini on the same homepages, costed in the ledger (needs a key) |
 | `npm run test:queue` | Queue stress test against a disposable Postgres database |
 | `npm run smoke` | End-to-end pipeline run on a configured backend |
 
-In `frontend/`: `npm run build` (type-check and build) and `npm run lint`. CI (`.github/workflows/ci.yml`) runs on `main`, `phase-*` branches and pull requests: backend typecheck, unit tests and evaluations; the queue stress test against Postgres; and the frontend typecheck and build.
+In `frontend/`: `npm run build` (type-check and build) and `npm run lint`. CI (`.github/workflows/ci.yml`) runs on `main`, `phase-*` branches and pull requests: backend typecheck, unit tests, evaluations and the release gate; the queue stress test against Postgres; and the frontend typecheck and build.
 
 ## Appendix D. Test data and the industry model
 

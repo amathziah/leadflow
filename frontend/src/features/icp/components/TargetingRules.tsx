@@ -80,6 +80,10 @@ type Props = {
   /** False until the ICP has saved rules. */
   configured: boolean;
   customFields: string[];
+  /** Version of the saved rules; each decision on a lead records the one it used. */
+  version: number;
+  /** Leads scoring below this are parked before research; 0 parks none. */
+  cutoff: number;
   onSaved: (criteria: IcpCriterion[]) => void;
 };
 
@@ -87,7 +91,7 @@ type Props = {
  * The customer's targeting rules, with their effect on the current leads
  * recomputed as they are edited (the preview is code only, no model call).
  */
-export default function TargetingRules({ icpId, initial, configured, customFields, onSaved }: Props) {
+export default function TargetingRules({ icpId, initial, configured, customFields, version, cutoff, onSaved }: Props) {
   const [criteria, setCriteria] = useState<IcpCriterion[]>(initial);
   const [description, setDescription] = useState('');
   const [drafterOpen, setDrafterOpen] = useState(!configured);
@@ -178,6 +182,19 @@ export default function TargetingRules({ icpId, initial, configured, customField
     }
   };
 
+  const saveCutoff = async (value: string) => {
+    const next = Math.round(Number(value));
+    if (value.trim() === '' || next === cutoff) return;
+    setMessage(null);
+    try {
+      await api.updateIcp(icpId, { parkBelowScore: next });
+      onSaved(criteria);
+      setMessage({ kind: 'success', text: next > 0 ? `Leads scoring below ${next} are now parked before research.` : 'No lead is parked for a low score now.' });
+    } catch (error) {
+      setMessage({ kind: 'error', text: error instanceof Error ? error.message : 'Could not save the cutoff.' });
+    }
+  };
+
   const save = async () => {
     setSaving(true);
     setMessage(null);
@@ -198,7 +215,7 @@ export default function TargetingRules({ icpId, initial, configured, customField
       <section className="lf-stage ic-rules" aria-labelledby="ic-rules-title">
         <header className="lf-stage-head">
           <div>
-            <h3 id="ic-rules-title">Rules</h3>
+            <h3 id="ic-rules-title">Rules{configured && <span className="lf-chip" title="Each decision on a lead records the version it used">version {version}</span>}</h3>
             <p className="ic-legend">
               {(Object.keys(KIND_LABELS) as CriterionKind[]).map((k) => (
                 <span key={k} className={`ic-kind is-${k}`}><i aria-hidden="true" /><strong>{KIND_LABELS[k].replace(' if', '')}</strong> {KIND_HELP[k]}</span>
@@ -310,6 +327,14 @@ export default function TargetingRules({ icpId, initial, configured, customField
             {saving && <RefreshCw size={14} className="animate-spin" />}{saving ? 'Saving…' : 'Save rules'}
           </button>
         </footer>
+
+        {configured && (
+          <label className="ic-cutoff">
+            Park leads scoring below
+            <input key={cutoff} className="ic-num" type="number" min={0} max={100} defaultValue={cutoff} disabled={dirty} title={dirty ? 'Save the rules first' : undefined} onBlur={(event) => saveCutoff(event.target.value)} />
+            <span>before research. They cost nothing more and are checked again every 14 days. 0 parks none.</span>
+          </label>
+        )}
 
         {message && (
           <div className={`lf-callout ${message.kind === 'success' ? 'tone-good' : 'tone-stop'}`} role="status" aria-live="polite">

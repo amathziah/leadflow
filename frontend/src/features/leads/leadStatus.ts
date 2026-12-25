@@ -8,6 +8,8 @@
 export const PASSED_QUALIFICATION = [
   'QUALIFIED',
   'RESEARCHING',
+  'PARKED',
+  'NEEDS_FACTS',
   'OUTREACH_PENDING_APPROVAL',
   'OUTREACH_READY',
   'OUTREACH_SENT',
@@ -33,6 +35,8 @@ const STATUS_META: Record<string, { label: string; tone: StatusTone }> = {
   CANDIDATE: { label: 'Candidate', tone: 'neutral' },
   QUALIFIED: { label: 'Qualified', tone: 'active' },
   RESEARCHING: { label: 'Researching', tone: 'active' },
+  PARKED: { label: 'Parked', tone: 'neutral' },
+  NEEDS_FACTS: { label: 'Needs a fact', tone: 'attention' },
   OUTREACH_PENDING_APPROVAL: { label: 'Draft to review', tone: 'attention' },
   OUTREACH_READY: { label: 'Approved, not sent', tone: 'active' },
   OUTREACH_SENT: { label: 'Outreach sent', tone: 'active' },
@@ -53,12 +57,14 @@ export const statusMeta = (status: string) =>
 export const STATUS_FILTERS: ReadonlyArray<{ value: string; label: string; statuses: readonly string[] | null }> = [
   { value: 'ALL', label: 'All', statuses: null },
   { value: 'FIT_REVIEW', label: 'Needs fit review', statuses: ['FIT_REVIEW'] },
+  { value: 'NEEDS_FACTS', label: 'Needs a fact', statuses: ['NEEDS_FACTS'] },
   { value: 'OUTREACH_PENDING_APPROVAL', label: 'Draft to review', statuses: ['OUTREACH_PENDING_APPROVAL'] },
   { value: 'CANDIDATE', label: 'Candidate', statuses: ['CANDIDATE'] },
   { value: 'PASSED_QUALIFICATION', label: 'Qualified', statuses: PASSED_QUALIFICATION },
   { value: 'OUTREACH_READY', label: 'Approved', statuses: ['OUTREACH_READY'] },
   { value: 'CONTACTED', label: 'Contacted', statuses: CONTACTED },
   { value: 'RESPONDED', label: 'Responded', statuses: ['RESPONDED'] },
+  { value: 'PARKED', label: 'Parked', statuses: ['PARKED'] },
   { value: 'DISQUALIFIED', label: 'Not a fit', statuses: ['DISQUALIFIED'] },
 ];
 

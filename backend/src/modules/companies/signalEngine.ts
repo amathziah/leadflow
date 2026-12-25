@@ -13,9 +13,8 @@ import {
 import { throwIfDependencyDown } from '../../shared/dependencyErrors.js';
 import { generate, type ModelCallSpec } from '../runtime/modelGateway.js';
 
-/** Prompt versions: from stored excerpts, and from model memory when there are none. */
+/** Bump when the signal prompt changes. */
 export const SIGNALS_EVIDENCE_PROMPT_VERSION = 'signals-evidence-v1';
-export const SIGNALS_MEMORY_PROMPT_VERSION = 'signals-memory-v1';
 
 export interface DetectedSignal {
   type: SignalType;
@@ -32,12 +31,12 @@ export interface DetectedSignal {
 
 /** How a detection run was grounded, recorded in the agent trace. */
 export interface SignalEvidenceSummary {
-  /** 'evidence': excerpts of stored pages; 'model_memory': nothing stored to check against. */
-  mode: 'evidence' | 'model_memory';
+  /** 'evidence': excerpts of stored pages; 'none': nothing stored to quote, so no signals. */
+  mode: 'evidence' | 'none';
   excerptsShown: number;
   accepted: number;
   rejected: RejectedSignal[];
-  /** Why the run fell back to model memory, when it did. */
+  /** Why there was nothing to quote. */
   noEvidenceReason?: string;
   /** Excerpts shown, by origin: the company's own pages, or news coverage. */
   excerptsFrom?: { website: number; news: number };
@@ -72,18 +71,6 @@ const SIGNAL_TOPICS = [
 const EVIDENCE_MAX_AGE_DAYS = 7;
 const MAX_EXCERPTS = 12;
 
-const SIGNAL_TYPE_MAP: Record<string, SignalType> = {
-  HIRING_GROWTH: SignalType.HIRING_GROWTH,
-  FUNDING_ROUND: SignalType.FUNDING_ROUND,
-  GEO_EXPANSION: SignalType.GEO_EXPANSION,
-  LEADERSHIP_CHANGE: SignalType.LEADERSHIP_CHANGE,
-  TECH_ADOPTION: SignalType.TECH_ADOPTION,
-  MARKET_MOVE: SignalType.MARKET_MOVE,
-  PRODUCT_LAUNCH: SignalType.PRODUCT_LAUNCH,
-  PARTNERSHIP: SignalType.PARTNERSHIP,
-  AWARD: SignalType.AWARD,
-};
-
 export class SignalEngine {
 
   /**
@@ -100,7 +87,7 @@ export class SignalEngine {
 
   static async detectSignalsWithProvenance(companyId: string): Promise<{
     signals: DetectedSignal[];
-    generatedBy: 'llm' | 'fallback';
+    generatedBy: 'llm' | 'fallback' | 'not_needed';
     fallbackReason?: string;
     evidence: SignalEvidenceSummary;
   }> {
@@ -117,14 +104,12 @@ export class SignalEngine {
       gathered.excerpts.length > 0
         ? await this.detectFromEvidence(company.name, company.domain, gathered.excerpts)
         : {
-            ...(await this.fetchRealSignals(company.name, company.domain)),
-            evidence: {
-              mode: 'model_memory' as const,
-              excerptsShown: 0,
-              accepted: 0,
-              rejected: [],
-              noEvidenceReason: gathered.reason,
-            },
+            // Nothing stored to quote, so no signals: asking the model what it
+            // remembers would give claims nobody can check.
+            signals: [] as DetectedSignal[],
+            generatedBy: 'not_needed' as const,
+            fallbackReason: undefined,
+            evidence: { mode: 'none', excerptsShown: 0, accepted: 0, rejected: [], noEvidenceReason: gathered.reason } as SignalEvidenceSummary,
           };
     const detected = detection.signals;
     // For the trace: what the crawl and news search did, and where the
@@ -169,9 +154,7 @@ export class SignalEngine {
           companyId: company.id,
           eventType: 'NEW_SIGNAL',
           deltaDescription:
-            detection.evidence.mode === 'evidence'
-              ? `Found ${detected.length} business signal(s), each quoting a stored page from the company's website.`
-              : `Model suggested ${detected.length} business signal(s) from memory (unverified; no stored pages to check against).`,
+            `Found ${detected.length} business signal(s), each quoting a stored page.`,
           metadata: {
             signalCount: detected.length,
             signals: detected.map((s) => s.headline),
@@ -304,81 +287,5 @@ export class SignalEngine {
       where: { companyId },
       orderBy: { detectedAt: 'desc' },
     });
-  }
-
-  /**
-   * Calls Gemini for candidate business signals (model knowledge, not live search).
-   */
-  private static async fetchRealSignals(companyName: string, domain: string): Promise<{
-    signals: DetectedSignal[];
-    generatedBy: 'llm' | 'fallback';
-    fallbackReason?: string;
-  }> {
-    try {
-      const callSpec: ModelCallSpec = {
-        purpose: 'signals.memory',
-        promptVersion: SIGNALS_MEMORY_PROMPT_VERSION,
-        model: MODELS.fast,
-        generationConfig: {
-          responseMimeType: 'application/json',
-          temperature: 0.1,
-        },
-      };
-
-      const prompt = `You are a B2B sales intelligence analyst. Research the company below and identify real, publicly verifiable business signals that indicate buying intent or company growth.
-
-Company: ${companyName}
-Domain: ${domain}
-
-Search for recent news, job postings, press releases, funding announcements, executive changes, product launches, and expansion announcements.
-
-Return ONLY a JSON array of up to 5 signals. Only include signals you have specific knowledge of; do not guess. Return an empty array [] if you know of none.
-
-[
-  {
-    "type": "one of: HIRING_GROWTH | FUNDING_ROUND | GEO_EXPANSION | LEADERSHIP_CHANGE | TECH_ADOPTION | MARKET_MOVE | PRODUCT_LAUNCH | PARTNERSHIP | AWARD",
-    "headline": "Concise factual headline (max 100 chars)",
-    "detail": "2-3 sentences with specific details grounded in evidence",
-    "source": "Publication or source name (e.g. TechCrunch, LinkedIn, Company Blog)",
-    "sourceUrl": "URL to source if known, otherwise omit",
-    "confidence": 0.0 to 1.0
-  }
-]`;
-
-      const response = await generate(callSpec, prompt);
-      const text = response.text().trim();
-
-      let parsed: any[];
-      const jsonMatch = text.match(/\[[\s\S]*\]/);
-      if (jsonMatch) {
-        parsed = JSON.parse(jsonMatch[0]);
-      } else {
-        parsed = JSON.parse(text);
-      }
-
-      if (!Array.isArray(parsed)) return { signals: [], generatedBy: 'fallback', fallbackReason: 'Model response was not a signal array.' };
-
-      // Drop signals with a type we don't recognise. Defaulting them to
-      // HIRING_GROWTH used to award growth points with no matching evidence.
-      const known = parsed.filter((s) => s.headline && s.detail && s.type && SIGNAL_TYPE_MAP[String(s.type).toUpperCase()]);
-      if (known.length < parsed.length) {
-        logger.warn(`Dropped ${parsed.length - known.length} signal(s) with missing fields or unknown type for ${domain}.`);
-      }
-
-      return { signals: known
-        .map((s) => ({
-          type: SIGNAL_TYPE_MAP[String(s.type).toUpperCase()],
-          headline: String(s.headline).slice(0, 200),
-          detail: String(s.detail).slice(0, 500),
-          source: `${String(s.source || 'Unspecified')} (via ${MODELS.fast}, unverified)`,
-          sourceUrl: s.sourceUrl ? String(s.sourceUrl) : undefined,
-          confidence: typeof s.confidence === 'number' ? Math.min(1, Math.max(0, s.confidence)) : 0.75,
-          verification: SignalVerification.UNVERIFIED,
-        })), generatedBy: 'llm' };
-    } catch (err: any) {
-      throwIfDependencyDown(err, 'Signal model');
-      logger.warn(`Signal detection failed for ${domain}: ${err.message}. Returning no signals.`);
-      return { signals: [], generatedBy: 'fallback', fallbackReason: err.message || String(err) };
-    }
   }
 }

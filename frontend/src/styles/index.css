@@ -914,9 +914,7 @@ input, textarea, select, .form-input, .form-textarea { font-size: 14px; font-wei
 .or-manual-notice > svg, .or-feedback > svg { flex: 0 0 auto; margin-top: 2px; color: var(--text-secondary); }
 .or-manual-notice strong { display: block; color: var(--text-primary); font-size: 13px; font-weight: 600; }
 .or-manual-notice p { margin: 3px 0 0; color: var(--text-secondary); font-size: 13px; line-height: 1.5; }
-.or-manual-notice details { margin-top: 7px; font-size: 12px; }
-.or-manual-notice summary { width: fit-content; color: var(--text-primary); cursor: pointer; }
-.or-manual-notice code { padding: 1px 4px; border: 1px solid var(--border); border-radius: 4px; background: var(--bg-elevated); color: var(--text-primary); font: inherit; }
+.or-manual-notice a { color: var(--text-primary); text-decoration: underline; }
 .or-feedback { align-items: center; margin-bottom: 14px; }
 .or-feedback.success, .or-feedback.info, .or-feedback.error { color: var(--text-primary); }
 .or-workspace { display: grid; grid-template-columns: minmax(290px, 340px) minmax(0, 1fr); align-items: start; gap: 16px; min-width: 0; }
@@ -924,7 +922,6 @@ input, textarea, select, .form-input, .form-textarea { font-size: 14px; font-wei
 .or-queue { display: flex; flex-direction: column; max-height: calc(100dvh - var(--topbar-h) - 185px); min-height: 320px; overflow: hidden; }
 .or-section-header { display: flex; align-items: center; justify-content: space-between; gap: 12px; padding: 16px; border-bottom: 1px solid var(--border); }
 .or-section-header h2 { margin: 0; color: var(--text-primary); font-size: 16px !important; font-weight: 600 !important; }
-.or-approved-note { padding: 9px 13px; border-bottom: 1px solid var(--border); background: var(--bg-elevated); color: var(--text-secondary); font-size: 12px; line-height: 1.4; }
 .or-overline { margin: 0 0 3px; color: var(--text-secondary); font-size: 11px; font-weight: 500; letter-spacing: .04em; text-transform: uppercase; }
 .or-count { display: grid; min-width: 30px; height: 30px; padding-inline: 7px; place-items: center; border: 1px solid var(--border); border-radius: var(--radius-md); background: var(--bg-elevated); color: var(--text-primary); font-size: 12px; font-weight: 600; }
 .or-queue-list { display: flex; flex: 1; flex-direction: column; gap: 8px; min-height: 0; overflow-y: auto; padding: 10px; }
@@ -967,7 +964,10 @@ input, textarea, select, .form-input, .form-textarea { font-size: 14px; font-wei
 .or-signal-list p { display: grid; gap: 2px; margin: 0; color: var(--text-secondary); font-size: 12px; line-height: 1.45; }
 .or-signal-list strong { color: var(--text-primary); font-size: 12px; font-weight: 600; }
 .or-no-evidence { margin: 10px 0 0; padding-top: 9px; border-top: 1px solid var(--border); color: var(--text-secondary); font-size: 12px; line-height: 1.5; }
+.or-unclear { margin-bottom: 14px; }
+.or-facts > summary { color: var(--text-primary); font-size: 13px; font-weight: 500; cursor: pointer; }
 .or-form-grid { display: grid; gap: 15px; min-width: 0; }
+.or-address-row { display: grid; grid-template-columns: repeat(auto-fit, minmax(220px, 1fr)); gap: 14px; }
 .or-field { display: grid; gap: 7px; min-width: 0; }
 .or-field label { display: flex; align-items: baseline; gap: 7px; color: var(--text-primary); font-size: 13px; font-weight: 500; }
 .or-field label span, .or-field-hint { color: var(--text-secondary); font-size: 11px; font-weight: 400; }

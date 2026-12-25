@@ -3,8 +3,46 @@ import { statusAfterPipelineStage } from '../leads/leadStatus.js';
 import { OutreachState, RejectionReason } from '@prisma/client';
 import { editStats, summarizeReviews } from './reviewMetrics.js';
 import { getOrCreateDefaultContext } from '../workspaces/seedService.js';
-import { emailService } from './emailService.js';
+import { emailService, OPT_OUT_LINE, SendUnclearError } from './emailService.js';
+import { EmailAccountService, parseAddress } from './emailAccountService.js';
+import { DoNotContactService } from './doNotContactService.js';
+import { resolveVerifierFacts, verifyEdits } from './claimVerifierService.js';
+import { splitSentences, VERIFIER_VERSION, type ClaimCheck, type EditCheck } from './claimVerifier.js';
+import { SUBJECT_INDEX } from './claimGate.js';
+import type { DraftFact, DraftSentence } from './draftClaims.js';
+import { OutcomeService } from '../outcomes/outcomeService.js';
+import { AppError, BadRequestError, DetailedError } from '../../shared/errors.js';
 import logger from '../../shared/logger.js';
+
+/** Sending takes seconds; a claim older than this means the server stopped part-way. */
+const SEND_GRACE_MS = 3 * 60 * 1000;
+
+const same = (text: string) => text.replace(/\s+/g, ' ').trim();
+
+/**
+ * Which parts of the final text still need checking: every sentence that is
+ * not, word for word, one the verifier already passed (or one that made no
+ * claim). Pure, so what can skip the check is easy to see and test.
+ */
+export const textToCheck = (
+  final: { subject: string | null; body: string },
+  draft: { subject: string | null; claims: DraftSentence[]; checks: ClaimCheck[]; verifierVersion: string | null }
+): string[] => {
+  const verdicts = new Map(draft.checks.map((c) => [c.index, c.verdict]));
+  const passed = new Set(
+    draft.claims
+      .filter((s, i) => s.kind !== 'claim' || verdicts.get(i) === 'SUPPORTED')
+      .flatMap((s) => splitSentences(s.text))
+      .map(same)
+  );
+  const body = splitSentences(final.body).filter((s) => !passed.has(same(s)));
+  // Older drafts never had their subject checked.
+  const subjectVerdict = verdicts.get(SUBJECT_INDEX);
+  const subjectPassed =
+    same(final.subject ?? '') === same(draft.subject ?? '') &&
+    draft.verifierVersion === VERIFIER_VERSION && (subjectVerdict === undefined || subjectVerdict === 'SUPPORTED');
+  return final.subject && !subjectPassed ? [final.subject, ...body] : body;
+};
 
 /** Review timing for a decision now: null when the draft was never opened in the UI. */
 const decisionTiming = (reviewStartedAt: Date | null) => {
@@ -117,6 +155,10 @@ export class ReviewService {
 
     const finalSubject = editedSubject || msg.subject;
     const finalBody = editedBody || msg.body;
+    // Every edit is checked like the draft was, and nothing unsupported passes:
+    // a reviewer who knows better adds the fact, with its source, to the lead.
+    const checked = await this.checkFinalText(msg, { subject: finalSubject, body: finalBody });
+
     // Drafts created before review tracking have no stored original; the text
     // as it stood before its first review is the closest record of it.
     const originalSubject = msg.originalBody === null ? msg.subject : msg.originalSubject;
@@ -132,6 +174,7 @@ export class ReviewService {
         subject: finalSubject,
         body: finalBody,
         approvedAt: new Date(),
+        holdReason: null,
         originalSubject,
         originalBody,
         ...stats,
@@ -151,6 +194,10 @@ export class ReviewService {
       },
     });
 
+    await OutcomeService.record(stats.edited ? 'EDITED' : 'APPROVED', { leadId: msg.leadId, messageId }, {
+      editRatio: stats.editRatio, checkedSentences: checked.length, wasHeld: msg.holdReason ?? undefined,
+    });
+
     // Update lead state
     await prisma.lead.update({
       where: { id: msg.leadId },
@@ -159,6 +206,39 @@ export class ReviewService {
 
     logger.info(`✅ Human Approved outreach message ${messageId} for lead ${msg.lead.fullName}`);
     return updated;
+  }
+
+  /** Checks what the verifier has not already passed; throws, listing the statements, when any is not supported. */
+  private static async checkFinalText(
+    msg: { leadId: string; subject: string | null; claims: unknown; claimChecks: unknown; facts: unknown; verifierVersion: string | null; generatedBy: string | null },
+    final: { subject: string | null; body: string }
+  ): Promise<EditCheck[]> {
+    const toCheck = textToCheck(final, {
+      subject: msg.subject,
+      claims: (Array.isArray(msg.claims) ? msg.claims : []) as unknown as DraftSentence[],
+      checks: (Array.isArray(msg.claimChecks) ? msg.claimChecks : []) as unknown as ClaimCheck[],
+      // A template was never checked, its subject included.
+      verifierVersion: msg.generatedBy === 'fallback' ? null : msg.verifierVersion,
+    });
+    if (toCheck.length === 0) return [];
+    const added = await prisma.leadFact.findMany({ where: { leadId: msg.leadId } });
+    const facts: DraftFact[] = [
+      ...((Array.isArray(msg.facts) ? msg.facts : []) as unknown as DraftFact[]),
+      ...added.map((f, i): DraftFact => ({ id: `P${i + 1}`, kind: 'person', text: f.text, sourceUrl: f.sourceUrl })),
+    ];
+    let checks: EditCheck[];
+    try {
+      checks = await verifyEdits(toCheck, await resolveVerifierFacts(facts));
+    } catch (err: any) {
+      throw new AppError(`The text could not be fact-checked, so it was not approved. Try again. (${String(err?.message || err).split('\n')[0].slice(0, 200)})`, 503);
+    }
+    const refused = checks.filter((c) => c.verdict !== 'NOT_A_CLAIM' && c.verdict !== 'SUPPORTED');
+    if (refused.length > 0) {
+      throw new DetailedError(
+        `${refused.length} statement${refused.length === 1 ? ' is' : 's are'} not supported by any source. Change or remove ${refused.length === 1 ? 'it' : 'them'}, or add the fact with its source.`,
+        422, refused);
+    }
+    return checks;
   }
 
   /**
@@ -192,6 +272,7 @@ export class ReviewService {
       },
     });
 
+    await OutcomeService.record('REJECTED', { leadId: msg.leadId, messageId }, { reason, note });
     logger.info(`🚫 Rejected outreach message ${messageId}: ${reason}${note ? ` (${note})` : ''}`);
     return updated;
   }
@@ -206,7 +287,7 @@ export class ReviewService {
    * happen. Only the EMAIL channel can be dispatched; LinkedIn drafts are
    * copied out of the review screen and sent by hand.
    */
-  static async dispatchMessage(messageId: string) {
+  static async dispatchMessage(messageId: string, options: { accountId?: string; to?: string } = {}) {
     const msg = await prisma.outreachMessage.findUnique({
       where: { id: messageId },
       include: { lead: { include: { company: true } } },
@@ -226,47 +307,95 @@ export class ReviewService {
       );
     }
 
-    const recipient = msg.lead.email;
-    if (!recipient) {
+    // The reviewer may send to another address than the one on record.
+    const address = options.to?.trim() || msg.lead.email;
+    if (!address) {
       throw new Error(
         `Lead "${msg.lead.fullName}" has no email address on record, so there is nowhere to send this message.`
       );
     }
+    const recipient = parseAddress(address);
+    const sender = await EmailAccountService.resolveSender(options.accountId);
+    // Checked on the address actually used, as late as possible. Sending to a
+    // different address does not get around the lead's own opt-out either.
+    await DoNotContactService.assertAllowed(recipient, msg.lead.orgId);
+    if (msg.lead.email) await DoNotContactService.assertAllowed(msg.lead.email, msg.lead.orgId);
 
     // Claim the send before talking to SMTP. Stamping sentAt only while it is
     // still null means two concurrent dispatch requests cannot both send.
     const claim = await prisma.outreachMessage.updateMany({
       where: { id: messageId, state: OutreachState.APPROVED, sentAt: null },
-      data: { sentAt: new Date() },
+      data: {
+        sentAt: new Date(), sentFrom: sender.from.address, sentTo: recipient,
+        // Cleared once the outcome is known. Still here later: nobody knows.
+        sendUnclear: 'The server stopped while this email was being sent.',
+      },
     });
     if (claim.count === 0) {
       throw new Error(`Message ${messageId} is already being sent or was sent.`);
+    }
+    const release = () => prisma.outreachMessage.update({ where: { id: messageId }, data: { sentAt: null, sentFrom: null, sentTo: null, sendUnclear: null } });
+
+    // Counted after the claim, so messages being sent right now count too.
+    const today = await prisma.outreachMessage.count({ where: { sentFrom: sender.from.address, sentAt: { gte: new Date(Date.now() - 86400000) } } });
+    if (today > sender.dailyLimit) {
+      await release();
+      throw new AppError(`${sender.from.address} has reached its limit of ${sender.dailyLimit} emails in 24 hours. Send from another mailbox, or try again later.`, 429);
     }
 
     // Send first — state only advances on a confirmed handoff to the provider.
     let delivery;
     try {
-      delivery = await emailService.send({
+      delivery = await emailService.send(sender, {
         to: recipient,
         subject: msg.subject || `Quick question, ${msg.lead.fullName}`,
-        body: msg.body,
+        body: `${msg.body}\n\n${OPT_OUT_LINE}`,
+        optOut: true,
       });
       if (delivery.rejected.length > 0) {
         throw new Error(`The mail server rejected ${delivery.rejected.join(', ')}.`);
       }
     } catch (error) {
-      // Release the claim so the message can be retried once the cause is fixed.
-      await prisma.outreachMessage.update({ where: { id: messageId }, data: { sentAt: null } });
+      if (error instanceof SendUnclearError) {
+        // It may have arrived. Never sent again without a person checking first.
+        await prisma.outreachMessage.update({ where: { id: messageId }, data: { sendUnclear: error.message } });
+        throw error;
+      }
+      // Definitely not sent: release the claim so it can be retried once the cause is fixed.
+      await release();
       throw error;
     }
 
+    return this.recordSent(messageId, delivery.messageId);
+  }
+
+  /** Emails that may or may not have gone out, for a person to check in the mailbox's Sent folder. */
+  static async unclearSends() {
+    return prisma.outreachMessage.findMany({
+      where: { state: OutreachState.APPROVED, sendUnclear: { not: null }, sentAt: { lt: new Date(Date.now() - SEND_GRACE_MS) } },
+      include: { lead: { select: { id: true, fullName: true, companyName: true } } },
+      orderBy: { sentAt: 'asc' },
+    });
+  }
+
+  /** A person looked: either it was sent, or it was not and may be sent again. */
+  static async resolveUnclear(messageId: string, wasSent: boolean) {
+    const msg = await prisma.outreachMessage.findUnique({ where: { id: messageId } });
+    if (!msg?.sendUnclear || msg.state !== OutreachState.APPROVED || !msg.sentAt) throw new BadRequestError('This message is not waiting for that answer.');
+    if (Date.now() - msg.sentAt.getTime() < SEND_GRACE_MS) throw new BadRequestError('This message may still be sending. Try again in a few minutes.');
+    if (wasSent) return this.recordSent(messageId, null);
+    return prisma.outreachMessage.update({ where: { id: messageId }, data: { sentAt: null, sentFrom: null, sentTo: null, sendUnclear: null } });
+  }
+
+  /** The one place a message becomes SENT. */
+  private static async recordSent(messageId: string, providerMessageId: string | null) {
     const sent = await prisma.outreachMessage.update({
       where: { id: messageId },
-      data: {
-        state: OutreachState.SENT,
-        sentAt: new Date(),
-      },
+      data: { state: OutreachState.SENT, sendUnclear: null, providerMessageId },
+      include: { lead: { include: { company: true } } },
     });
+    const { lead: sentLead, ...message } = sent;
+    const msg = { ...message, lead: sentLead };
 
     await prisma.lead.update({
       where: { id: msg.leadId },
@@ -282,18 +411,21 @@ export class ReviewService {
           leadId: msg.leadId,
           companyId: msg.lead.company.id,
           eventType: 'OUTREACH_SENT',
-          deltaDescription: `Outreach emailed to ${recipient} after human sign-off.`,
+          deltaDescription: `Outreach emailed to ${msg.sentTo} from ${msg.sentFrom} after human sign-off.`,
           metadata: {
             messageId,
+            from: msg.sentFrom,
+            to: msg.sentTo,
             channel: msg.channel,
             subject: msg.subject,
-            providerMessageId: delivery.messageId,
+            providerMessageId,
           },
         },
       });
     }
 
-    logger.info(`🚀 Outreach ${messageId} sent to ${recipient} (provider id: ${delivery.messageId})`);
-    return sent;
+    await OutcomeService.record('SENT', { leadId: msg.leadId, messageId });
+    logger.info(`🚀 Outreach ${messageId} sent (provider id: ${providerMessageId ?? 'unknown'})`);
+    return message;
   }
 }

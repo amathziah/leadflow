@@ -24,6 +24,12 @@ const envSchema = z.object({
   SMTP_USER: z.string().optional(),
   SMTP_PASSWORD: z.string().optional(),
   SMTP_FROM: z.string().optional(),
+  // Encrypts the passwords of mailboxes connected in the UI. Needed only to
+  // connect one; changing it means every mailbox must be connected again.
+  // Most emails the SMTP_* sender may send in any 24 hours. Mailboxes
+  // connected in the UI each have their own limit.
+  EMAIL_DAILY_LIMIT: z.string().transform((v) => Math.max(1, parseInt(v, 10) || 50)).default('50'),
+  EMAIL_ENCRYPTION_KEY: z.string().min(32, 'must be at least 32 characters').optional().or(z.literal('').transform(() => undefined)),
 
   // Job queue. Each API instance runs one worker; WORKER_CONCURRENCY jobs run
   // at once per instance. A job's lease is renewed every third of

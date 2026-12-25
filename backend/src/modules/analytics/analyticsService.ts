@@ -213,6 +213,7 @@ export class AnalyticsService {
           include: { responses: true },
         },
         memoryItems: { orderBy: { timestamp: 'desc' } },
+        facts: { orderBy: { createdAt: 'asc' } },
       },
     });
 
@@ -291,7 +292,10 @@ export class AnalyticsService {
         fundingStage: lead.company?.fundingStage,
         status: lead.status,
         conversationStage: lead.conversationStage,
+        statusReason: lead.disqualificationReason,
+        recheckAt: lead.recheckAt,
       },
+      facts: lead.facts,
       score: {
         totalScore: latestScore?.totalScore ?? lead.leadScore ?? null,
         formulaVersion: latestScore?.formulaVersion ?? null,
@@ -324,6 +328,7 @@ export class AnalyticsService {
         createdAt: m.createdAt,
         approvedAt: m.approvedAt,
         sentAt: m.sentAt,
+        holdReason: m.holdReason,
         generation: lead.memoryItems.find((item) =>
           item.eventType === 'OUTREACH_DRAFTED' &&
           (item.metadata as Record<string, any> | null)?.messageId === m.id

@@ -1,6 +1,7 @@
 import { prisma } from '../../db/prisma.js';
 import { getOrCreateDefaultContext } from '../workspaces/seedService.js';
 import logger from '../../shared/logger.js';
+import { DoNotContactService } from '../outreach/doNotContactService.js';
 
 export interface RawCompanyInput {
   name: string;
@@ -28,7 +29,10 @@ export interface IngestionResult {
   newLeadsCreated: number;
   duplicatesSkipped: number;
   invalidEntries: number;
+  /** Rows dropped because the address or its domain is on the do-not-contact list. */
+  doNotContactSkipped: number;
   errors: string[];
+  /** New leads only, each with its company at the same position. */
   createdCompanyIds: string[];
   createdLeadIds: string[];
 }
@@ -64,6 +68,7 @@ export class DiscoveryService {
       newLeadsCreated: 0,
       duplicatesSkipped: 0,
       invalidEntries: 0,
+      doNotContactSkipped: 0,
       errors: [],
       createdCompanyIds: [],
       createdLeadIds: [],
@@ -75,6 +80,13 @@ export class DiscoveryService {
         if (!domain || !domain.includes('.')) {
           result.invalidEntries++;
           result.errors.push(`Invalid domain for company '${item.name || 'Unknown'}': '${item.domain}'`);
+          continue;
+        }
+
+        // Never import someone who must not be contacted: by address when the
+        // row has one, by the company's own domain either way.
+        if ((item.email && (await DoNotContactService.find(item.email, effectiveOrgId))) || (await DoNotContactService.find(domain, effectiveOrgId))) {
+          result.doNotContactSkipped++;
           continue;
         }
 
@@ -90,7 +102,6 @@ export class DiscoveryService {
           },
         });
 
-        let isNewCompany = false;
         if (!company) {
           company = await prisma.company.create({
             data: {
@@ -111,7 +122,6 @@ export class DiscoveryService {
               },
             },
           });
-          isNewCompany = true;
           result.newCompaniesCreated++;
 
           // Record audit log
@@ -125,15 +135,12 @@ export class DiscoveryService {
               metadata: { domain, source, companyName },
             },
           });
-        } else {
-          result.duplicatesSkipped++;
         }
-
-        result.createdCompanyIds.push(company.id);
 
         // 2. Create Candidate Lead if contact/role is present, or a company representative lead
         const leadContactName = item.contactName || item.fullName || (item.role ? `${item.role} @ ${companyName}` : `Lead @ ${companyName}`);
-        const leadRole = item.role || 'Key Decision Maker';
+        // An unknown title stays unknown: rules on it ask a person instead of passing on a guess.
+        const leadRole = item.role || null;
 
         /**
          * Match an existing contact before creating one.
@@ -157,11 +164,10 @@ export class DiscoveryService {
         if (existingLead) {
           // Refresh fields that may have improved since the first import,
           // without resetting pipeline progress (status, score, assignment).
-          const lead = await prisma.lead.update({
+          await prisma.lead.update({
             where: { id: existingLead.id },
             data: {
-              role: leadRole,
-              contactRole: leadRole,
+              ...(leadRole ? { role: leadRole, contactRole: leadRole } : {}),
               website: company.website,
               industry: company.industry,
               linkedinUrl: item.linkedinUrl || existingLead.linkedinUrl,
@@ -169,7 +175,6 @@ export class DiscoveryService {
             },
           });
           result.duplicatesSkipped++;
-          result.createdLeadIds.push(lead.id);
         } else {
           const lead = await prisma.lead.create({
             data: {
@@ -196,6 +201,7 @@ export class DiscoveryService {
 
           result.newLeadsCreated++;
           result.createdLeadIds.push(lead.id);
+          result.createdCompanyIds.push(company.id);
         }
       } catch (err: any) {
         result.errors.push(`Error importing ${item.name || item.domain}: ${err.message}`);

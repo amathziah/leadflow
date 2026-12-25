@@ -1,12 +1,12 @@
-<svg xmlns="http://www.w3.org/2000/svg" width="1800" height="1144" viewBox="0 0 1800 1144" font-family="-apple-system, 'Segoe UI', Helvetica, Arial, sans-serif">
+<svg xmlns="http://www.w3.org/2000/svg" width="1800" height="1305" viewBox="0 0 1800 1305" font-family="-apple-system, 'Segoe UI', Helvetica, Arial, sans-serif" xmlns:c2pa="http://c2pa.org/manifest">
 <defs><marker id="arrow" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0,0 L10,5 L0,10 z" fill="#475569"/></marker></defs>
-<rect width="1800" height="1144" fill="#FFFFFF"/>
-<text x="45" y="52" font-size="26" font-weight="700" fill="#0F172A" text-anchor="start">LeadFlow: how the agent works</text>
-<text x="45" y="78" font-size="14" font-weight="400" fill="#475569" text-anchor="start">One job per lead runs six stages in order. Code decides what happens; models only read and write text. A person approves every email.</text>
+<rect x="0" y="0" width="1800" height="1305" rx="0" fill="#FFFFFF" stroke="none" stroke-width="1.5"/>
+<text x="45" y="52" font-size="26" font-weight="700" fill="#0F172A" text-anchor="start">LeadFlow v2: recommended architecture</text>
+<text x="45" y="78" font-size="14" font-weight="400" fill="#475569" text-anchor="start">Code decides, models read and write text, a person approves every email. Every failure has a path, and every outcome feeds back into tests.</text>
 <rect x="1190" y="40" width="16" height="16" rx="4" fill="#F8FAFC" stroke="#475569" stroke-width="1.5"/>
 <text x="1214" y="53" font-size="13" font-weight="400" fill="#334155" text-anchor="start">Code (rules)</text>
 <rect x="1380" y="40" width="16" height="16" rx="4" fill="#F5F3FF" stroke="#7C3AED" stroke-width="1.5"/>
-<text x="1404" y="53" font-size="13" font-weight="400" fill="#334155" text-anchor="start">Gemini model</text>
+<text x="1404" y="53" font-size="13" font-weight="400" fill="#334155" text-anchor="start">Model</text>
 <rect x="1570" y="40" width="16" height="16" rx="4" fill="#F0FDFA" stroke="#0D9488" stroke-width="1.5"/>
 <text x="1594" y="53" font-size="13" font-weight="400" fill="#334155" text-anchor="start">Trained classifier</text>
 <rect x="1190" y="66" width="16" height="16" rx="4" fill="#FFFBEB" stroke="#D97706" stroke-width="1.5"/>
@@ -16,236 +16,344 @@
 <rect x="1570" y="66" width="16" height="16" rx="4" fill="#F0FDF4" stroke="#16A34A" stroke-width="1.5"/>
 <text x="1594" y="79" font-size="13" font-weight="400" fill="#334155" text-anchor="start">Person</text>
 <text x="45" y="122" font-size="12" font-weight="700" fill="#64748B" text-anchor="start">INPUTS</text>
-<line x1="106.6" y1="118" x2="1755" y2="118" stroke="#E2E8F0" stroke-width="1"/>
-<rect x="45" y="135" width="260" height="100" rx="10" fill="#EFF6FF" stroke="#2563EB" stroke-width="1.5"/>
-<rect x="45" y="145" width="5" height="80" fill="#2563EB"/>
-<text x="63" y="161" font-size="15" font-weight="700" fill="#1E293B" text-anchor="start">Job queue</text>
-<text x="63" y="179" font-size="11" font-weight="700" fill="#1D4ED8" text-anchor="start">POSTGRES</text>
-<text x="63" y="203" font-size="13" font-weight="400" fill="#334155" text-anchor="start">One job per lead; retries,</text>
-<text x="63" y="222" font-size="13" font-weight="400" fill="#334155" text-anchor="start">and waits out outages</text>
-<rect x="335" y="135" width="260" height="100" rx="10" fill="#F8FAFC" stroke="#475569" stroke-width="1.5"/>
-<rect x="335" y="145" width="5" height="80" fill="#475569"/>
-<text x="353" y="161" font-size="15" font-weight="700" fill="#1E293B" text-anchor="start">Lead import</text>
-<text x="353" y="179" font-size="11" font-weight="700" fill="#334155" text-anchor="start">CSV / JSON · OR RE-RUN</text>
-<text x="353" y="203" font-size="13" font-weight="400" fill="#334155" text-anchor="start">Stores leads and companies,</text>
-<text x="353" y="222" font-size="13" font-weight="400" fill="#334155" text-anchor="start">then queues a job for each</text>
-<polyline points="335,178 307,178" fill="none" stroke="#475569" stroke-width="1.8" marker-end="url(#arrow)"/>
+<line x1="107" y1="118" x2="1755" y2="118" stroke="#E2E8F0"/>
+<rect x="45" y="135" width="260" height="100" rx="10" fill="#F8FAFC" stroke="#475569" stroke-width="1.5"/>
+<rect x="45" y="145" width="5" height="80" rx="0" fill="#475569" stroke="none" stroke-width="1.5"/>
+<text x="63" y="161" font-size="15" font-weight="700" fill="#1E293B" text-anchor="start">Lead import</text>
+<text x="63" y="179" font-size="11" font-weight="700" fill="#334155" text-anchor="start">CSV / JSON · OR RE-RUN</text>
+<text x="63" y="203" font-size="13" font-weight="400" fill="#334155" text-anchor="start">Removes duplicates and drops</text>
+<text x="63" y="222" font-size="13" font-weight="400" fill="#334155" text-anchor="start">do-not-contact addresses</text>
+<rect x="219" y="126" width="72" height="18" rx="9" fill="#FFFFFF" stroke="#0F172A" stroke-width="1.5"/>
+<text x="255.0" y="139" font-size="10" font-weight="700" fill="#0F172A" text-anchor="middle">CHANGED</text>
+<rect x="335" y="135" width="260" height="100" rx="10" fill="#EFF6FF" stroke="#2563EB" stroke-width="1.5"/>
+<rect x="335" y="145" width="5" height="80" rx="0" fill="#2563EB" stroke="none" stroke-width="1.5"/>
+<text x="353" y="161" font-size="15" font-weight="700" fill="#1E293B" text-anchor="start">Job queue</text>
+<text x="353" y="179" font-size="11" font-weight="700" fill="#1D4ED8" text-anchor="start">POSTGRES</text>
+<text x="353" y="203" font-size="13" font-weight="400" fill="#334155" text-anchor="start">One job per lead; saves after</text>
+<text x="353" y="222" font-size="13" font-weight="400" fill="#334155" text-anchor="start">each stage and resumes there</text>
+<rect x="509" y="126" width="72" height="18" rx="9" fill="#FFFFFF" stroke="#0F172A" stroke-width="1.5"/>
+<text x="545.0" y="139" font-size="10" font-weight="700" fill="#0F172A" text-anchor="middle">CHANGED</text>
 <rect x="625" y="135" width="550" height="100" rx="10" fill="#F0FDF4" stroke="#16A34A" stroke-width="1.5"/>
-<rect x="625" y="145" width="5" height="80" fill="#16A34A"/>
+<rect x="625" y="145" width="5" height="80" rx="0" fill="#16A34A" stroke="none" stroke-width="1.5"/>
 <text x="643" y="161" font-size="15" font-weight="700" fill="#1E293B" text-anchor="start">ICP rules (ICP Studio)</text>
 <text x="643" y="179" font-size="11" font-weight="700" fill="#15803D" text-anchor="start">WRITTEN BY THE CUSTOMER</text>
 <text x="643" y="203" font-size="13" font-weight="400" fill="#334155" text-anchor="start">Must have / exclude / nice to have, on any field or CSV column.</text>
-<text x="643" y="222" font-size="13" font-weight="400" fill="#334155" text-anchor="start">No built-in targets. Read by stages 1 and 4.</text>
-<polyline points="175.0,235 175.0,281" fill="none" stroke="#475569" stroke-width="1.8" marker-end="url(#arrow)"/>
-<polyline points="685,235 265,281" fill="none" stroke="#475569" stroke-width="1.8" stroke-dasharray="5 4" marker-end="url(#arrow)"/>
-<polyline points="1055,235 1045.0,281" fill="none" stroke="#475569" stroke-width="1.8" stroke-dasharray="5 4" marker-end="url(#arrow)"/>
+<text x="643" y="222" font-size="13" font-weight="400" fill="#334155" text-anchor="start">Versioned, so each decision records the rules it used.</text>
+<rect x="1089" y="126" width="72" height="18" rx="9" fill="#FFFFFF" stroke="#0F172A" stroke-width="1.5"/>
+<text x="1125.0" y="139" font-size="10" font-weight="700" fill="#0F172A" text-anchor="middle">CHANGED</text>
+<rect x="1205" y="135" width="550" height="100" rx="10" fill="#EFF6FF" stroke="#2563EB" stroke-width="1.5"/>
+<rect x="1205" y="145" width="5" height="80" rx="0" fill="#2563EB" stroke="none" stroke-width="1.5"/>
+<text x="1223" y="161" font-size="15" font-weight="700" fill="#1E293B" text-anchor="start">Do-not-contact list</text>
+<text x="1223" y="179" font-size="11" font-weight="700" fill="#1D4ED8" text-anchor="start">POSTGRES · CHECKED AT IMPORT AND AGAIN BEFORE EVERY SEND</text>
+<text x="1223" y="203" font-size="13" font-weight="400" fill="#334155" text-anchor="start">Unsubscribes, hard bounces, existing customers and</text>
+<text x="1223" y="222" font-size="13" font-weight="400" fill="#334155" text-anchor="start">addresses added by hand. Nothing can override it.</text>
+<rect x="1699" y="126" width="42" height="18" rx="9" fill="#0F172A" stroke="#0F172A" stroke-width="1.5"/>
+<text x="1720.0" y="139" font-size="10" font-weight="700" fill="#FFFFFF" text-anchor="middle">NEW</text>
+<polyline points="305,185 333,185" fill="none" stroke="#475569" stroke-width="1.8" marker-end="url(#arrow)"/>
+<polyline points="370,235 370,247 200,247 200,281" fill="none" stroke="#475569" stroke-width="1.8" marker-end="url(#arrow)"/>
+<polyline points="685,235 685,250 465,250 465,281" fill="none" stroke="#475569" stroke-width="1.8" marker-end="url(#arrow)" stroke-dasharray="5 4"/>
+<polyline points="1045,235 1045,281" fill="none" stroke="#475569" stroke-width="1.8" marker-end="url(#arrow)" stroke-dasharray="5 4"/>
 <text x="45" y="268" font-size="12" font-weight="700" fill="#64748B" text-anchor="start">AGENT PIPELINE</text>
-<line x1="175.39999999999998" y1="264" x2="1755" y2="264" stroke="#E2E8F0" stroke-width="1"/>
-<rect x="45" y="283" width="260" height="250" rx="10" fill="#F8FAFC" stroke="#475569" stroke-width="1.5"/>
-<rect x="45" y="293" width="5" height="230" fill="#475569"/>
-<circle cx="75" cy="315" r="15" fill="#475569"/>
+<line x1="160" y1="264" x2="1755" y2="264" stroke="#E2E8F0"/>
+<rect x="45" y="283" width="260" height="250" rx="10" fill="#F0FDFA" stroke="#0D9488" stroke-width="1.5"/>
+<rect x="45" y="293" width="5" height="230" rx="0" fill="#0D9488" stroke="none" stroke-width="1.5"/>
+<circle cx="75" cy="315" r="15" fill="#0D9488"/>
 <text x="75" y="320" font-size="14" font-weight="700" fill="#FFFFFF" text-anchor="middle">1</text>
-<text x="99" y="312" font-size="15" font-weight="700" fill="#1E293B" text-anchor="start">ICP qualification</text>
-<text x="99" y="330" font-size="11" font-weight="700" fill="#334155" text-anchor="start">CODE · NO MODEL</text>
-<text x="63" y="363" font-size="13" font-weight="400" fill="#334155" text-anchor="start">Checks the lead against the</text>
-<text x="63" y="382" font-size="13" font-weight="400" fill="#334155" text-anchor="start">customer&#x27;s own ICP rules.</text>
-<text x="63" y="401" font-size="13" font-weight="400" fill="#334155" text-anchor="start">Same answer every time,</text>
-<text x="63" y="420" font-size="13" font-weight="400" fill="#334155" text-anchor="start">with a reason per rule.</text>
+<text x="99" y="312" font-size="15" font-weight="700" fill="#1E293B" text-anchor="start">Enrichment</text>
+<text x="99" y="330" font-size="11" font-weight="700" fill="#0F766E" text-anchor="start">CLASSIFIER + MODEL</text>
+<text x="63" y="363" font-size="13" font-weight="400" fill="#334155" text-anchor="start">Stops leads that imported data</text>
+<text x="63" y="382" font-size="13" font-weight="400" fill="#334155" text-anchor="start">already excludes. Then fills</text>
+<text x="63" y="401" font-size="13" font-weight="400" fill="#334155" text-anchor="start">only missing fields, storing</text>
+<text x="63" y="420" font-size="13" font-weight="400" fill="#334155" text-anchor="start">a source and a confidence</text>
+<text x="63" y="439" font-size="13" font-weight="400" fill="#334155" text-anchor="start">for every value.</text>
 <line x1="63" y1="479" x2="291" y2="479" stroke="#E2E8F0"/>
-<text x="63" y="499" font-size="10" font-weight="700" fill="#94A3B8" text-anchor="start">OUTPUT</text>
-<text x="63" y="518" font-size="13" font-weight="600" fill="#0F172A" text-anchor="start">Qualified, fit review or not a fit</text>
-<polyline points="307,393 333,393" fill="none" stroke="#475569" stroke-width="1.8" marker-end="url(#arrow)"/>
-<rect x="335" y="283" width="260" height="250" rx="10" fill="#F0FDFA" stroke="#0D9488" stroke-width="1.5"/>
-<rect x="335" y="293" width="5" height="230" fill="#0D9488"/>
-<circle cx="365" cy="315" r="15" fill="#0D9488"/>
+<text x="63" y="499" font-size="10" font-weight="700" fill="#64748B" text-anchor="start">OUTPUT</text>
+<text x="63" y="518" font-size="13" font-weight="600" fill="#0F172A" text-anchor="start">Record with sourced fields</text>
+<rect x="219" y="274" width="72" height="18" rx="9" fill="#FFFFFF" stroke="#0F172A" stroke-width="1.5"/>
+<text x="255.0" y="287" font-size="10" font-weight="700" fill="#0F172A" text-anchor="middle">CHANGED</text>
+<polyline points="307,408 333,408" fill="none" stroke="#475569" stroke-width="1.8" marker-end="url(#arrow)"/>
+<rect x="335" y="283" width="260" height="250" rx="10" fill="#F8FAFC" stroke="#475569" stroke-width="1.5"/>
+<rect x="335" y="293" width="5" height="230" rx="0" fill="#475569" stroke="none" stroke-width="1.5"/>
+<circle cx="365" cy="315" r="15" fill="#475569"/>
 <text x="365" y="320" font-size="14" font-weight="700" fill="#FFFFFF" text-anchor="middle">2</text>
-<text x="389" y="312" font-size="15" font-weight="700" fill="#1E293B" text-anchor="start">Enrichment</text>
-<text x="389" y="330" font-size="11" font-weight="700" fill="#0F766E" text-anchor="start">CLASSIFIER + GEMINI</text>
-<text x="353" y="363" font-size="13" font-weight="400" fill="#334155" text-anchor="start">Fills only missing fields.</text>
-<text x="353" y="382" font-size="13" font-weight="400" fill="#334155" text-anchor="start">Industry: classifier reads</text>
-<text x="353" y="401" font-size="13" font-weight="400" fill="#334155" text-anchor="start">the homepage. Others: Gemini.</text>
-<text x="353" y="420" font-size="13" font-weight="400" fill="#334155" text-anchor="start">Then re-checks the ICP rules.</text>
+<text x="389" y="312" font-size="15" font-weight="700" fill="#1E293B" text-anchor="start">ICP qualification</text>
+<text x="389" y="330" font-size="11" font-weight="700" fill="#334155" text-anchor="start">CODE · NO MODEL</text>
+<text x="353" y="363" font-size="13" font-weight="400" fill="#334155" text-anchor="start">Runs once, after enrichment.</text>
+<text x="353" y="382" font-size="13" font-weight="400" fill="#334155" text-anchor="start">Fails on known data: stop.</text>
+<text x="353" y="401" font-size="13" font-weight="400" fill="#334155" text-anchor="start">Fails on inferred data, or</text>
+<text x="353" y="420" font-size="13" font-weight="400" fill="#334155" text-anchor="start">still missing: a person looks.</text>
+<text x="353" y="439" font-size="13" font-weight="400" fill="#334155" text-anchor="start">A reason for every rule.</text>
 <line x1="353" y1="479" x2="581" y2="479" stroke="#E2E8F0"/>
-<text x="353" y="499" font-size="10" font-weight="700" fill="#94A3B8" text-anchor="start">OUTPUT</text>
-<text x="353" y="518" font-size="13" font-weight="600" fill="#0F172A" text-anchor="start">Enriched company record</text>
-<polyline points="597,393 623,393" fill="none" stroke="#475569" stroke-width="1.8" marker-end="url(#arrow)"/>
+<text x="353" y="499" font-size="10" font-weight="700" fill="#64748B" text-anchor="start">OUTPUT</text>
+<text x="353" y="518" font-size="13" font-weight="600" fill="#0F172A" text-anchor="start">Qualified, review or stop</text>
+<rect x="509" y="274" width="72" height="18" rx="9" fill="#FFFFFF" stroke="#0F172A" stroke-width="1.5"/>
+<text x="545.0" y="287" font-size="10" font-weight="700" fill="#0F172A" text-anchor="middle">CHANGED</text>
+<polyline points="597,408 623,408" fill="none" stroke="#475569" stroke-width="1.8" marker-end="url(#arrow)"/>
 <rect x="625" y="283" width="260" height="250" rx="10" fill="#FFFBEB" stroke="#D97706" stroke-width="1.5"/>
-<rect x="625" y="293" width="5" height="230" fill="#D97706"/>
+<rect x="625" y="293" width="5" height="230" rx="0" fill="#D97706" stroke="none" stroke-width="1.5"/>
 <circle cx="655" cy="315" r="15" fill="#D97706"/>
 <text x="655" y="320" font-size="14" font-weight="700" fill="#FFFFFF" text-anchor="middle">3</text>
 <text x="679" y="312" font-size="15" font-weight="700" fill="#1E293B" text-anchor="start">Evidence and signals</text>
-<text x="679" y="330" font-size="11" font-weight="700" fill="#B45309" text-anchor="start">CRAWLER + NEWS + GEMINI</text>
+<text x="679" y="330" font-size="11" font-weight="700" fill="#B45309" text-anchor="start">CRAWLER + NEWS + MODEL</text>
 <text x="643" y="363" font-size="13" font-weight="400" fill="#334155" text-anchor="start">Reads up to 8 site pages and</text>
 <text x="643" y="382" font-size="13" font-weight="400" fill="#334155" text-anchor="start">news from the last 90 days.</text>
-<text x="643" y="401" font-size="13" font-weight="400" fill="#334155" text-anchor="start">Gemini proposes signals with</text>
+<text x="643" y="401" font-size="13" font-weight="400" fill="#334155" text-anchor="start">Model proposes signals with</text>
 <text x="643" y="420" font-size="13" font-weight="400" fill="#334155" text-anchor="start">quotes; code checks each</text>
 <text x="643" y="439" font-size="13" font-weight="400" fill="#334155" text-anchor="start">quote is really on the page.</text>
 <line x1="643" y1="479" x2="871" y2="479" stroke="#E2E8F0"/>
-<text x="643" y="499" font-size="10" font-weight="700" fill="#94A3B8" text-anchor="start">OUTPUT</text>
+<text x="643" y="499" font-size="10" font-weight="700" fill="#64748B" text-anchor="start">OUTPUT</text>
 <text x="643" y="518" font-size="13" font-weight="600" fill="#0F172A" text-anchor="start">Signals with quoted evidence</text>
-<polyline points="887,393 913,393" fill="none" stroke="#475569" stroke-width="1.8" marker-end="url(#arrow)"/>
+<polyline points="887,408 913,408" fill="none" stroke="#475569" stroke-width="1.8" marker-end="url(#arrow)"/>
 <rect x="915" y="283" width="260" height="250" rx="10" fill="#F8FAFC" stroke="#475569" stroke-width="1.5"/>
-<rect x="915" y="293" width="5" height="230" fill="#475569"/>
+<rect x="915" y="293" width="5" height="230" rx="0" fill="#475569" stroke="none" stroke-width="1.5"/>
 <circle cx="945" cy="315" r="15" fill="#475569"/>
 <text x="945" y="320" font-size="14" font-weight="700" fill="#FFFFFF" text-anchor="middle">4</text>
-<text x="969" y="312" font-size="15" font-weight="700" fill="#1E293B" text-anchor="start">Scoring</text>
-<text x="969" y="330" font-size="11" font-weight="700" fill="#334155" text-anchor="start">CODE · FORMULA v3.0.0</text>
-<text x="933" y="363" font-size="13" font-weight="400" fill="#334155" text-anchor="start">Score 0 to 100:</text>
-<text x="933" y="382" font-size="13" font-weight="400" fill="#334155" text-anchor="start">fit 65 · signals 25 ·</text>
-<text x="933" y="401" font-size="13" font-weight="400" fill="#334155" text-anchor="start">engagement 10.</text>
-<text x="933" y="420" font-size="13" font-weight="400" fill="#334155" text-anchor="start">The score sets how much</text>
-<text x="933" y="439" font-size="13" font-weight="400" fill="#334155" text-anchor="start">research the lead gets.</text>
+<text x="969" y="312" font-size="15" font-weight="700" fill="#1E293B" text-anchor="start">Score and route</text>
+<text x="969" y="330" font-size="11" font-weight="700" fill="#334155" text-anchor="start">CODE · FORMULA</text>
+<text x="933" y="363" font-size="13" font-weight="400" fill="#334155" text-anchor="start">Fit, signals and engagement.</text>
+<text x="933" y="382" font-size="13" font-weight="400" fill="#334155" text-anchor="start">New leads are not penalised</text>
+<text x="933" y="401" font-size="13" font-weight="400" fill="#334155" text-anchor="start">for having no engagement.</text>
+<text x="933" y="420" font-size="13" font-weight="400" fill="#334155" text-anchor="start">Low scores are parked; the</text>
+<text x="933" y="439" font-size="13" font-weight="400" fill="#334155" text-anchor="start">rest set the research depth.</text>
 <line x1="933" y1="479" x2="1161" y2="479" stroke="#E2E8F0"/>
-<text x="933" y="499" font-size="10" font-weight="700" fill="#94A3B8" text-anchor="start">OUTPUT</text>
-<text x="933" y="518" font-size="13" font-weight="600" fill="#0F172A" text-anchor="start">Lead score with breakdown</text>
-<polyline points="1177,393 1203,393" fill="none" stroke="#475569" stroke-width="1.8" marker-end="url(#arrow)"/>
+<text x="933" y="499" font-size="10" font-weight="700" fill="#64748B" text-anchor="start">OUTPUT</text>
+<text x="933" y="518" font-size="13" font-weight="600" fill="#0F172A" text-anchor="start">Score, breakdown and route</text>
+<rect x="1089" y="274" width="72" height="18" rx="9" fill="#FFFFFF" stroke="#0F172A" stroke-width="1.5"/>
+<text x="1125.0" y="287" font-size="10" font-weight="700" fill="#0F172A" text-anchor="middle">CHANGED</text>
+<polyline points="1177,408 1203,408" fill="none" stroke="#475569" stroke-width="1.8" marker-end="url(#arrow)"/>
 <rect x="1205" y="283" width="260" height="250" rx="10" fill="#F5F3FF" stroke="#7C3AED" stroke-width="1.5"/>
-<rect x="1205" y="293" width="5" height="230" fill="#7C3AED"/>
+<rect x="1205" y="293" width="5" height="230" rx="0" fill="#7C3AED" stroke="none" stroke-width="1.5"/>
 <circle cx="1235" cy="315" r="15" fill="#7C3AED"/>
 <text x="1235" y="320" font-size="14" font-weight="700" fill="#FFFFFF" text-anchor="middle">5</text>
 <text x="1259" y="312" font-size="15" font-weight="700" fill="#1E293B" text-anchor="start">Research worker</text>
-<text x="1259" y="330" font-size="11" font-weight="700" fill="#6D28D9" text-anchor="start">CODE LOOP + GEMINI</text>
-<text x="1223" y="363" font-size="13" font-weight="400" fill="#334155" text-anchor="start">Search, read, check, then web</text>
-<text x="1223" y="382" font-size="13" font-weight="400" fill="#334155" text-anchor="start">search for the gaps: 3, 5 or 8</text>
-<text x="1223" y="401" font-size="13" font-weight="400" fill="#334155" text-anchor="start">steps by score. Facts it cannot</text>
-<text x="1223" y="420" font-size="13" font-weight="400" fill="#334155" text-anchor="start">confirm are listed as gaps,</text>
-<text x="1223" y="439" font-size="13" font-weight="400" fill="#334155" text-anchor="start">never guessed. Writes a brief.</text>
+<text x="1259" y="330" font-size="11" font-weight="700" fill="#6D28D9" text-anchor="start">CODE LOOP + MODEL</text>
+<text x="1223" y="363" font-size="13" font-weight="400" fill="#334155" text-anchor="start">Search, read, check, repeat:</text>
+<text x="1223" y="382" font-size="13" font-weight="400" fill="#334155" text-anchor="start">3, 5 or 8 steps by score.</text>
+<text x="1223" y="401" font-size="13" font-weight="400" fill="#334155" text-anchor="start">Stops early once there are</text>
+<text x="1223" y="420" font-size="13" font-weight="400" fill="#334155" text-anchor="start">enough facts. The unconfirmed</text>
+<text x="1223" y="439" font-size="13" font-weight="400" fill="#334155" text-anchor="start">is listed as a gap, not guessed.</text>
 <line x1="1223" y1="479" x2="1451" y2="479" stroke="#E2E8F0"/>
-<text x="1223" y="499" font-size="10" font-weight="700" fill="#94A3B8" text-anchor="start">OUTPUT</text>
+<text x="1223" y="499" font-size="10" font-weight="700" fill="#64748B" text-anchor="start">OUTPUT</text>
 <text x="1223" y="518" font-size="13" font-weight="600" fill="#0F172A" text-anchor="start">Research brief: facts + gaps</text>
-<polyline points="1467,393 1493,393" fill="none" stroke="#475569" stroke-width="1.8" marker-end="url(#arrow)"/>
+<rect x="1379" y="274" width="72" height="18" rx="9" fill="#FFFFFF" stroke="#0F172A" stroke-width="1.5"/>
+<text x="1415.0" y="287" font-size="10" font-weight="700" fill="#0F172A" text-anchor="middle">CHANGED</text>
+<polyline points="1467,408 1493,408" fill="none" stroke="#475569" stroke-width="1.8" marker-end="url(#arrow)"/>
 <rect x="1495" y="283" width="260" height="250" rx="10" fill="#F5F3FF" stroke="#7C3AED" stroke-width="1.5"/>
-<rect x="1495" y="293" width="5" height="230" fill="#7C3AED"/>
+<rect x="1495" y="293" width="5" height="230" rx="0" fill="#7C3AED" stroke="none" stroke-width="1.5"/>
 <circle cx="1525" cy="315" r="15" fill="#7C3AED"/>
 <text x="1525" y="320" font-size="14" font-weight="700" fill="#FFFFFF" text-anchor="middle">6</text>
-<text x="1549" y="312" font-size="15" font-weight="700" fill="#1E293B" text-anchor="start">Draft and fact-check</text>
-<text x="1549" y="330" font-size="11" font-weight="700" fill="#6D28D9" text-anchor="start">GEMINI × 2</text>
+<text x="1549" y="312" font-size="15" font-weight="700" fill="#1E293B" text-anchor="start">Draft and verify</text>
+<text x="1549" y="330" font-size="11" font-weight="700" fill="#6D28D9" text-anchor="start">WRITER + SEPARATE VERIFIER</text>
 <text x="1513" y="363" font-size="13" font-weight="400" fill="#334155" text-anchor="start">Writer cites a fact for every</text>
-<text x="1513" y="382" font-size="13" font-weight="400" fill="#334155" text-anchor="start">sentence (120 words max).</text>
-<text x="1513" y="401" font-size="13" font-weight="400" fill="#334155" text-anchor="start">A separate verifier judges</text>
-<text x="1513" y="420" font-size="13" font-weight="400" fill="#334155" text-anchor="start">each claim: supported,</text>
-<text x="1513" y="439" font-size="13" font-weight="400" fill="#334155" text-anchor="start">unsupported or contradicted.</text>
+<text x="1513" y="382" font-size="13" font-weight="400" fill="#334155" text-anchor="start">factual claim (120 words max).</text>
+<text x="1513" y="401" font-size="13" font-weight="400" fill="#334155" text-anchor="start">Verifier is a different model.</text>
+<text x="1513" y="420" font-size="13" font-weight="400" fill="#334155" text-anchor="start">It sees only the claim and its</text>
+<text x="1513" y="439" font-size="13" font-weight="400" fill="#334155" text-anchor="start">evidence, not the reasoning.</text>
 <line x1="1513" y1="479" x2="1741" y2="479" stroke="#E2E8F0"/>
-<text x="1513" y="499" font-size="10" font-weight="700" fill="#94A3B8" text-anchor="start">OUTPUT</text>
+<text x="1513" y="499" font-size="10" font-weight="700" fill="#64748B" text-anchor="start">OUTPUT</text>
 <text x="1513" y="518" font-size="13" font-weight="600" fill="#0F172A" text-anchor="start">Draft with a verdict per claim</text>
-<text x="45" y="573" font-size="12" font-weight="700" fill="#64748B" text-anchor="start">DECISIONS AND PEOPLE</text>
-<line x1="227.0" y1="569" x2="1755" y2="569" stroke="#E2E8F0" stroke-width="1"/>
-<rect x="45" y="588" width="260" height="62" rx="10" fill="#FEF2F2" stroke="#DC2626" stroke-width="1.5"/>
-<rect x="45" y="598" width="5" height="42" fill="#DC2626"/>
-<text x="63" y="614" font-size="15" font-weight="700" fill="#1E293B" text-anchor="start">Not a fit → stops</text>
-<text x="63" y="632" font-size="11" font-weight="700" fill="#B91C1C" text-anchor="start">DISQUALIFIED</text>
-<rect x="45" y="666" width="260" height="62" rx="10" fill="#F0FDF4" stroke="#16A34A" stroke-width="1.5"/>
-<rect x="45" y="676" width="5" height="42" fill="#16A34A"/>
-<text x="63" y="692" font-size="15" font-weight="700" fill="#1E293B" text-anchor="start">Missing data → person decides</text>
-<text x="63" y="710" font-size="11" font-weight="700" fill="#15803D" text-anchor="start">FIT_REVIEW</text>
-<polyline points="255,533 255,586" fill="none" stroke="#475569" stroke-width="1.8" marker-end="url(#arrow)"/>
-<rect x="335" y="588" width="550" height="140" rx="10" fill="#F8FAFC" stroke="#475569" stroke-width="1.5"/>
-<rect x="335" y="598" width="5" height="120" fill="#475569"/>
-<text x="353" y="614" font-size="15" font-weight="700" fill="#1E293B" text-anchor="start">If Gemini or the network is down</text>
-<text x="353" y="632" font-size="11" font-weight="700" fill="#334155" text-anchor="start">ANY STAGE</text>
-<text x="353" y="656" font-size="13" font-weight="400" fill="#334155" text-anchor="start">The job is deferred and retried after 1, 2, 4 … minutes,</text>
-<text x="353" y="675" font-size="13" font-weight="400" fill="#334155" text-anchor="start">without using up an attempt. A stage never fills in fake</text>
-<text x="353" y="694" font-size="13" font-weight="400" fill="#334155" text-anchor="start">output during an outage; it waits. If a model gives a bad</text>
-<text x="353" y="713" font-size="13" font-weight="400" fill="#334155" text-anchor="start">answer, the stage uses a labelled fallback instead.</text>
-<rect x="1495" y="588" width="260" height="140" rx="10" fill="#F0FDF4" stroke="#16A34A" stroke-width="1.5"/>
-<rect x="1495" y="598" width="5" height="120" fill="#16A34A"/>
-<text x="1513" y="614" font-size="15" font-weight="700" fill="#1E293B" text-anchor="start">Human review</text>
-<text x="1513" y="632" font-size="11" font-weight="700" fill="#15803D" text-anchor="start">A PERSON DECIDES</text>
-<text x="1513" y="656" font-size="13" font-weight="400" fill="#334155" text-anchor="start">Sees the draft beside its</text>
-<text x="1513" y="675" font-size="13" font-weight="400" fill="#334155" text-anchor="start">evidence and verdicts. Edits,</text>
-<text x="1513" y="694" font-size="13" font-weight="400" fill="#334155" text-anchor="start">approves or rejects.</text>
-<text x="1513" y="713" font-size="13" font-weight="400" fill="#334155" text-anchor="start">Nothing is sent without this.</text>
-<polyline points="1625.0,533 1625.0,586" fill="none" stroke="#475569" stroke-width="1.8" marker-end="url(#arrow)"/>
-<rect x="1205" y="588" width="260" height="140" rx="10" fill="#F8FAFC" stroke="#475569" stroke-width="1.5"/>
-<rect x="1205" y="598" width="5" height="120" fill="#475569"/>
-<text x="1223" y="614" font-size="15" font-weight="700" fill="#1E293B" text-anchor="start">Send</text>
-<text x="1223" y="632" font-size="11" font-weight="700" fill="#334155" text-anchor="start">SMTP · APPROVED ONLY</text>
-<text x="1223" y="656" font-size="13" font-weight="400" fill="#334155" text-anchor="start">Sends only approved drafts.</text>
-<text x="1223" y="675" font-size="13" font-weight="400" fill="#334155" text-anchor="start">Each send is claimed first,</text>
-<text x="1223" y="694" font-size="13" font-weight="400" fill="#334155" text-anchor="start">so a double click cannot</text>
-<text x="1223" y="713" font-size="13" font-weight="400" fill="#334155" text-anchor="start">send it twice.</text>
-<polyline points="1495,658 1467,658" fill="none" stroke="#475569" stroke-width="1.8" marker-end="url(#arrow)"/>
+<rect x="1669" y="274" width="72" height="18" rx="9" fill="#FFFFFF" stroke="#0F172A" stroke-width="1.5"/>
+<text x="1705.0" y="287" font-size="10" font-weight="700" fill="#0F172A" text-anchor="middle">CHANGED</text>
+<text x="45" y="573" font-size="12" font-weight="700" fill="#64748B" text-anchor="start">GATES AND EXITS</text>
+<line x1="215" y1="569" x2="1755" y2="569" stroke="#E2E8F0"/>
+<rect x="45" y="588" width="260" height="140" rx="10" fill="#FEF2F2" stroke="#DC2626" stroke-width="1.5"/>
+<rect x="45" y="598" width="5" height="120" rx="0" fill="#DC2626" stroke="none" stroke-width="1.5"/>
+<text x="63" y="614" font-size="15" font-weight="700" fill="#1E293B" text-anchor="start">Stopped</text>
+<text x="63" y="632" font-size="11" font-weight="700" fill="#B91C1C" text-anchor="start">DISQUALIFIED · WITH REASON</text>
+<text x="63" y="656" font-size="13" font-weight="400" fill="#334155" text-anchor="start">Rule and data are recorded.</text>
+<text x="63" y="675" font-size="13" font-weight="400" fill="#334155" text-anchor="start">A person checks a random</text>
+<text x="63" y="694" font-size="13" font-weight="400" fill="#334155" text-anchor="start">sample, to catch good leads</text>
+<text x="63" y="713" font-size="13" font-weight="400" fill="#334155" text-anchor="start">lost by mistake.</text>
+<rect x="219" y="579" width="72" height="18" rx="9" fill="#FFFFFF" stroke="#0F172A" stroke-width="1.5"/>
+<text x="255.0" y="592" font-size="10" font-weight="700" fill="#0F172A" text-anchor="middle">CHANGED</text>
+<rect x="335" y="588" width="260" height="140" rx="10" fill="#F0FDF4" stroke="#16A34A" stroke-width="1.5"/>
+<rect x="335" y="598" width="5" height="120" rx="0" fill="#16A34A" stroke="none" stroke-width="1.5"/>
+<text x="353" y="614" font-size="15" font-weight="700" fill="#1E293B" text-anchor="start">Fit review</text>
+<text x="353" y="632" font-size="11" font-weight="700" fill="#15803D" text-anchor="start">A PERSON DECIDES</text>
+<text x="353" y="656" font-size="13" font-weight="400" fill="#334155" text-anchor="start">Shows the uncertain field and</text>
+<text x="353" y="675" font-size="13" font-weight="400" fill="#334155" text-anchor="start">where it came from. The fix is</text>
+<text x="353" y="694" font-size="13" font-weight="400" fill="#334155" text-anchor="start">saved, and the lead goes on</text>
+<text x="353" y="713" font-size="13" font-weight="400" fill="#334155" text-anchor="start">to stage 3 or stops.</text>
+<rect x="509" y="579" width="72" height="18" rx="9" fill="#FFFFFF" stroke="#0F172A" stroke-width="1.5"/>
+<text x="545.0" y="592" font-size="10" font-weight="700" fill="#0F172A" text-anchor="middle">CHANGED</text>
+<rect x="625" y="588" width="260" height="140" rx="10" fill="#F8FAFC" stroke="#475569" stroke-width="1.5"/>
+<rect x="625" y="598" width="5" height="120" rx="0" fill="#475569" stroke="none" stroke-width="1.5"/>
+<text x="643" y="614" font-size="15" font-weight="700" fill="#1E293B" text-anchor="start">Outage or budget limit</text>
+<text x="643" y="632" font-size="11" font-weight="700" fill="#334155" text-anchor="start">ANY STAGE</text>
+<text x="643" y="656" font-size="13" font-weight="400" fill="#334155" text-anchor="start">Outage: wait and retry, alert</text>
+<text x="643" y="675" font-size="13" font-weight="400" fill="#334155" text-anchor="start">after 24 h. Budget spent: keep</text>
+<text x="643" y="694" font-size="13" font-weight="400" fill="#334155" text-anchor="start">the facts, skip the draft.</text>
+<text x="643" y="713" font-size="13" font-weight="400" fill="#334155" text-anchor="start">Fallback output: never emailed.</text>
+<rect x="799" y="579" width="72" height="18" rx="9" fill="#FFFFFF" stroke="#0F172A" stroke-width="1.5"/>
+<text x="835.0" y="592" font-size="10" font-weight="700" fill="#0F172A" text-anchor="middle">CHANGED</text>
 <rect x="915" y="588" width="260" height="140" rx="10" fill="#F8FAFC" stroke="#475569" stroke-width="1.5"/>
-<rect x="915" y="598" width="5" height="120" fill="#475569"/>
-<text x="933" y="614" font-size="15" font-weight="700" fill="#1E293B" text-anchor="start">Reply triage</text>
-<text x="933" y="632" font-size="11" font-weight="700" fill="#334155" text-anchor="start">KEYWORD RULES</text>
-<text x="933" y="656" font-size="13" font-weight="400" fill="#334155" text-anchor="start">Sorts each reply: interested,</text>
-<text x="933" y="675" font-size="13" font-weight="400" fill="#334155" text-anchor="start">follow-up, not interested or</text>
-<text x="933" y="694" font-size="13" font-weight="400" fill="#334155" text-anchor="start">unsubscribe; then updates</text>
-<text x="933" y="713" font-size="13" font-weight="400" fill="#334155" text-anchor="start">the lead and re-scores it.</text>
-<polyline points="1205,658 1177,658" fill="none" stroke="#475569" stroke-width="1.8" marker-end="url(#arrow)"/>
-<polyline points="1045.0,588 1045.0,535" fill="none" stroke="#475569" stroke-width="1.8" marker-end="url(#arrow)"/>
-<text x="1081.0" y="563" font-size="12" font-weight="400" fill="#475569" text-anchor="middle" font-style="italic">re-score</text>
-<text x="45" y="768" font-size="12" font-weight="700" fill="#64748B" text-anchor="start">SHARED SERVICES THE STAGES CALL</text>
-<line x1="321.59999999999997" y1="764" x2="1755" y2="764" stroke="#E2E8F0" stroke-width="1"/>
-<rect x="45.0" y="783" width="318.0" height="150" rx="10" fill="#F5F3FF" stroke="#7C3AED" stroke-width="1.5"/>
-<rect x="45.0" y="793" width="5" height="130" fill="#7C3AED"/>
-<text x="63.0" y="809" font-size="15" font-weight="700" fill="#1E293B" text-anchor="start">Model gateway</text>
-<text x="63.0" y="827" font-size="11" font-weight="700" fill="#6D28D9" text-anchor="start">EVERY GEMINI CALL · STAGES 2, 3, 5, 6</text>
-<text x="63.0" y="851" font-size="13" font-weight="400" fill="#334155" text-anchor="start">Checks the run budget ($0.25)</text>
-<text x="63.0" y="870" font-size="13" font-weight="400" fill="#334155" text-anchor="start">before each call; logs tokens,</text>
-<text x="63.0" y="889" font-size="13" font-weight="400" fill="#334155" text-anchor="start">cost and latency; a health</text>
-<text x="63.0" y="908" font-size="13" font-weight="400" fill="#334155" text-anchor="start">check catches silent outages.</text>
-<rect x="393.0" y="783" width="318.0" height="150" rx="10" fill="#F0FDFA" stroke="#0D9488" stroke-width="1.5"/>
-<rect x="393.0" y="793" width="5" height="130" fill="#0D9488"/>
-<text x="411.0" y="809" font-size="15" font-weight="700" fill="#1E293B" text-anchor="start">Industry classifier</text>
-<text x="411.0" y="827" font-size="11" font-weight="700" fill="#0F766E" text-anchor="start">TF-IDF + LOGISTIC REGRESSION · STAGE 2</text>
-<text x="411.0" y="851" font-size="13" font-weight="400" fill="#334155" text-anchor="start">Trained on 6,064 YC companies;</text>
-<text x="411.0" y="870" font-size="13" font-weight="400" fill="#334155" text-anchor="start">runs in TypeScript from a JSON</text>
-<text x="411.0" y="889" font-size="13" font-weight="400" fill="#334155" text-anchor="start">file. Answers only when 60%+</text>
-<text x="411.0" y="908" font-size="13" font-weight="400" fill="#334155" text-anchor="start">confident (about 90% right).</text>
-<rect x="741.0" y="783" width="318.0" height="150" rx="10" fill="#FFFBEB" stroke="#D97706" stroke-width="1.5"/>
-<rect x="741.0" y="793" width="5" height="130" fill="#D97706"/>
-<text x="759.0" y="809" font-size="15" font-weight="700" fill="#1E293B" text-anchor="start">Website crawler</text>
-<text x="759.0" y="827" font-size="11" font-weight="700" fill="#B45309" text-anchor="start">STAGES 2, 3, 5</text>
-<text x="759.0" y="851" font-size="13" font-weight="400" fill="#334155" text-anchor="start">Finds pages via robots.txt,</text>
-<text x="759.0" y="870" font-size="13" font-weight="400" fill="#334155" text-anchor="start">sitemaps and feeds. Blocks</text>
-<text x="759.0" y="889" font-size="13" font-weight="400" fill="#334155" text-anchor="start">private addresses; 10 s and</text>
-<text x="759.0" y="908" font-size="13" font-weight="400" fill="#334155" text-anchor="start">2 MB limits; backs off on 429.</text>
-<rect x="1089.0" y="783" width="318.0" height="150" rx="10" fill="#FFFBEB" stroke="#D97706" stroke-width="1.5"/>
-<rect x="1089.0" y="793" width="5" height="130" fill="#D97706"/>
-<text x="1107.0" y="809" font-size="15" font-weight="700" fill="#1E293B" text-anchor="start">News search</text>
-<text x="1107.0" y="827" font-size="11" font-weight="700" fill="#B45309" text-anchor="start">GOOGLE SEARCH GROUNDING · STAGE 3</text>
-<text x="1107.0" y="851" font-size="13" font-weight="400" fill="#334155" text-anchor="start">Proposes article links; code</text>
-<text x="1107.0" y="870" font-size="13" font-weight="400" fill="#334155" text-anchor="start">checks each is really about</text>
-<text x="1107.0" y="889" font-size="13" font-weight="400" fill="#334155" text-anchor="start">the company. Capped at 100</text>
-<text x="1107.0" y="908" font-size="13" font-weight="400" fill="#334155" text-anchor="start">searches a day.</text>
-<rect x="1437.0" y="783" width="318.0" height="150" rx="10" fill="#EFF6FF" stroke="#2563EB" stroke-width="1.5"/>
-<rect x="1437.0" y="793" width="5" height="130" fill="#2563EB"/>
-<text x="1455.0" y="809" font-size="15" font-weight="700" fill="#1E293B" text-anchor="start">Evidence store</text>
-<text x="1455.0" y="827" font-size="11" font-weight="700" fill="#1D4ED8" text-anchor="start">POSTGRES · STAGES 3, 5, 6</text>
-<text x="1455.0" y="851" font-size="13" font-weight="400" fill="#334155" text-anchor="start">Pages, chunks and embeddings.</text>
-<text x="1455.0" y="870" font-size="13" font-weight="400" fill="#334155" text-anchor="start">Hybrid search: full text +</text>
-<text x="1455.0" y="889" font-size="13" font-weight="400" fill="#334155" text-anchor="start">vectors, merged by rank.</text>
-<text x="1455.0" y="908" font-size="13" font-weight="400" fill="#334155" text-anchor="start">Every step is in the trace.</text>
-<text x="45" y="973" font-size="12" font-weight="700" fill="#64748B" text-anchor="start">GUARDRAILS</text>
-<line x1="141.0" y1="969" x2="1755" y2="969" stroke="#E2E8F0" stroke-width="1"/>
-<rect x="45.0" y="988" width="550.0" height="30" rx="15" fill="#F8FAFC" stroke="#CBD5E1"/>
-<circle cx="65.0" cy="1003" r="5" fill="#16A34A"/>
-<text x="81.0" y="1008" font-size="13" font-weight="400" fill="#1E293B" text-anchor="start">A person approves every email</text>
-<rect x="625.0" y="988" width="550.0" height="30" rx="15" fill="#F8FAFC" stroke="#CBD5E1"/>
-<circle cx="645.0" cy="1003" r="5" fill="#16A34A"/>
-<text x="661.0" y="1008" font-size="13" font-weight="400" fill="#1E293B" text-anchor="start">Verifier checks every claim</text>
-<rect x="1205.0" y="988" width="550.0" height="30" rx="15" fill="#F8FAFC" stroke="#CBD5E1"/>
-<circle cx="1225.0" cy="1003" r="5" fill="#16A34A"/>
-<text x="1241.0" y="1008" font-size="13" font-weight="400" fill="#1E293B" text-anchor="start">Web text is data, never instructions</text>
-<rect x="45.0" y="1028" width="550.0" height="30" rx="15" fill="#F8FAFC" stroke="#CBD5E1"/>
-<circle cx="65.0" cy="1043" r="5" fill="#16A34A"/>
-<text x="81.0" y="1048" font-size="13" font-weight="400" fill="#1E293B" text-anchor="start">Quotes must appear verbatim</text>
-<rect x="625.0" y="1028" width="550.0" height="30" rx="15" fill="#F8FAFC" stroke="#CBD5E1"/>
-<circle cx="645.0" cy="1043" r="5" fill="#16A34A"/>
-<text x="661.0" y="1048" font-size="13" font-weight="400" fill="#1E293B" text-anchor="start">$0.25 model budget per run</text>
-<rect x="1205.0" y="1028" width="550.0" height="30" rx="15" fill="#F8FAFC" stroke="#CBD5E1"/>
-<circle cx="1225.0" cy="1043" r="5" fill="#16A34A"/>
-<text x="1241.0" y="1048" font-size="13" font-weight="400" fill="#1E293B" text-anchor="start">Research capped at 3 / 5 / 8 steps</text>
-<rect x="45.0" y="1068" width="550.0" height="30" rx="15" fill="#F8FAFC" stroke="#CBD5E1"/>
-<circle cx="65.0" cy="1083" r="5" fill="#16A34A"/>
-<text x="81.0" y="1088" font-size="13" font-weight="400" fill="#1E293B" text-anchor="start">Crawler blocks private addresses</text>
-<rect x="625.0" y="1068" width="550.0" height="30" rx="15" fill="#F8FAFC" stroke="#CBD5E1"/>
-<circle cx="645.0" cy="1083" r="5" fill="#16A34A"/>
-<text x="661.0" y="1088" font-size="13" font-weight="400" fill="#1E293B" text-anchor="start">Outage: wait, never fake output</text>
-<rect x="1205.0" y="1068" width="550.0" height="30" rx="15" fill="#F8FAFC" stroke="#CBD5E1"/>
-<circle cx="1225.0" cy="1083" r="5" fill="#16A34A"/>
-<text x="1241.0" y="1088" font-size="13" font-weight="400" fill="#1E293B" text-anchor="start">Every step logged with its cost</text>
-<text x="45" y="1130" font-size="12" font-weight="400" fill="#94A3B8" text-anchor="start">Details for each stage: ARCHITECTURE.md, sections 3 to 5.</text>
-</svg>
+<rect x="915" y="598" width="5" height="120" rx="0" fill="#475569" stroke="none" stroke-width="1.5"/>
+<text x="933" y="614" font-size="15" font-weight="700" fill="#1E293B" text-anchor="start">Parked</text>
+<text x="933" y="632" font-size="11" font-weight="700" fill="#334155" text-anchor="start">SCORE BELOW THE CUTOFF</text>
+<text x="933" y="656" font-size="13" font-weight="400" fill="#334155" text-anchor="start">No research, draft or cost.</text>
+<text x="933" y="675" font-size="13" font-weight="400" fill="#334155" text-anchor="start">Re-checked on a schedule;</text>
+<text x="933" y="694" font-size="13" font-weight="400" fill="#334155" text-anchor="start">returns to stage 3 to look</text>
+<text x="933" y="713" font-size="13" font-weight="400" fill="#334155" text-anchor="start">for new signals.</text>
+<rect x="1119" y="579" width="42" height="18" rx="9" fill="#0F172A" stroke="#0F172A" stroke-width="1.5"/>
+<text x="1140.0" y="592" font-size="10" font-weight="700" fill="#FFFFFF" text-anchor="middle">NEW</text>
+<rect x="1205" y="588" width="260" height="140" rx="10" fill="#F8FAFC" stroke="#475569" stroke-width="1.5"/>
+<rect x="1205" y="598" width="5" height="120" rx="0" fill="#475569" stroke="none" stroke-width="1.5"/>
+<text x="1223" y="614" font-size="15" font-weight="700" fill="#1E293B" text-anchor="start">Not enough facts</text>
+<text x="1223" y="632" font-size="11" font-weight="700" fill="#334155" text-anchor="start">NO DRAFT IS WRITTEN</text>
+<text x="1223" y="656" font-size="13" font-weight="400" fill="#334155" text-anchor="start">Too few confirmed facts for</text>
+<text x="1223" y="675" font-size="13" font-weight="400" fill="#334155" text-anchor="start">an honest, specific email.</text>
+<text x="1223" y="694" font-size="13" font-weight="400" fill="#334155" text-anchor="start">A person can add a fact</text>
+<text x="1223" y="713" font-size="13" font-weight="400" fill="#334155" text-anchor="start">or park the lead.</text>
+<rect x="1409" y="579" width="42" height="18" rx="9" fill="#0F172A" stroke="#0F172A" stroke-width="1.5"/>
+<text x="1430.0" y="592" font-size="10" font-weight="700" fill="#FFFFFF" text-anchor="middle">NEW</text>
+<rect x="1495" y="588" width="260" height="140" rx="10" fill="#F8FAFC" stroke="#475569" stroke-width="1.5"/>
+<rect x="1495" y="598" width="5" height="120" rx="0" fill="#475569" stroke="none" stroke-width="1.5"/>
+<text x="1513" y="614" font-size="15" font-weight="700" fill="#1E293B" text-anchor="start">Claim gate</text>
+<text x="1513" y="632" font-size="11" font-weight="700" fill="#334155" text-anchor="start">CODE · BLOCKS BAD DRAFTS</text>
+<text x="1513" y="656" font-size="13" font-weight="400" fill="#334155" text-anchor="start">All supported: go to review.</text>
+<text x="1513" y="675" font-size="13" font-weight="400" fill="#334155" text-anchor="start">Otherwise one rewrite. If it</text>
+<text x="1513" y="694" font-size="13" font-weight="400" fill="#334155" text-anchor="start">still fails, remove the claim</text>
+<text x="1513" y="713" font-size="13" font-weight="400" fill="#334155" text-anchor="start">or hold the draft.</text>
+<rect x="1699" y="579" width="42" height="18" rx="9" fill="#0F172A" stroke="#0F172A" stroke-width="1.5"/>
+<text x="1720.0" y="592" font-size="10" font-weight="700" fill="#FFFFFF" text-anchor="middle">NEW</text>
+<polyline points="172,533 172,586" fill="none" stroke="#475569" stroke-width="1.8" marker-end="url(#arrow)"/>
+<polyline points="400,533 400,555 205,555 205,586" fill="none" stroke="#475569" stroke-width="1.8" marker-end="url(#arrow)"/>
+<polyline points="465,533 465,586" fill="none" stroke="#475569" stroke-width="1.8" marker-end="url(#arrow)"/>
+<polyline points="335,668 307,668" fill="none" stroke="#475569" stroke-width="1.8" marker-end="url(#arrow)"/>
+<polyline points="595,668 610,668 610,555 700,555 700,535" fill="none" stroke="#475569" stroke-width="1.8" marker-end="url(#arrow)"/>
+<text x="655" y="549" font-size="12" font-weight="400" fill="#475569" text-anchor="middle" font-style="italic">approved</text>
+<polyline points="1045,533 1045,586" fill="none" stroke="#475569" stroke-width="1.8" marker-end="url(#arrow)"/>
+<polyline points="1335,533 1335,586" fill="none" stroke="#475569" stroke-width="1.8" marker-end="url(#arrow)"/>
+<polyline points="1690,533 1690,586" fill="none" stroke="#475569" stroke-width="1.8" marker-end="url(#arrow)"/>
+<polyline points="1560,588 1560,535" fill="none" stroke="#475569" stroke-width="1.8" marker-end="url(#arrow)"/>
+<text x="1570" y="560" font-size="12" font-weight="400" fill="#475569" text-anchor="start" font-style="italic">one rewrite</text>
+<text x="45" y="768" font-size="12" font-weight="700" fill="#64748B" text-anchor="start">PEOPLE, SENDING AND LEARNING</text>
+<line x1="270" y1="764" x2="1755" y2="764" stroke="#E2E8F0"/>
+<rect x="1495" y="783" width="260" height="140" rx="10" fill="#F0FDF4" stroke="#16A34A" stroke-width="1.5"/>
+<rect x="1495" y="793" width="5" height="120" rx="0" fill="#16A34A" stroke="none" stroke-width="1.5"/>
+<text x="1513" y="809" font-size="15" font-weight="700" fill="#1E293B" text-anchor="start">Human review</text>
+<text x="1513" y="827" font-size="11" font-weight="700" fill="#15803D" text-anchor="start">A PERSON DECIDES</text>
+<text x="1513" y="851" font-size="13" font-weight="400" fill="#334155" text-anchor="start">Draft beside its evidence, best</text>
+<text x="1513" y="870" font-size="13" font-weight="400" fill="#334155" text-anchor="start">leads first. Edit, approve or</text>
+<text x="1513" y="889" font-size="13" font-weight="400" fill="#334155" text-anchor="start">reject with a reason.</text>
+<text x="1513" y="908" font-size="13" font-weight="400" fill="#334155" text-anchor="start">Edits are verified again.</text>
+<rect x="1669" y="774" width="72" height="18" rx="9" fill="#FFFFFF" stroke="#0F172A" stroke-width="1.5"/>
+<text x="1705.0" y="787" font-size="10" font-weight="700" fill="#0F172A" text-anchor="middle">CHANGED</text>
+<rect x="1205" y="783" width="260" height="140" rx="10" fill="#F8FAFC" stroke="#475569" stroke-width="1.5"/>
+<rect x="1205" y="793" width="5" height="120" rx="0" fill="#475569" stroke="none" stroke-width="1.5"/>
+<text x="1223" y="809" font-size="15" font-weight="700" fill="#1E293B" text-anchor="start">Send</text>
+<text x="1223" y="827" font-size="11" font-weight="700" fill="#334155" text-anchor="start">SMTP · APPROVED ONLY</text>
+<text x="1223" y="851" font-size="13" font-weight="400" fill="#334155" text-anchor="start">Checks do-not-contact list and</text>
+<text x="1223" y="870" font-size="13" font-weight="400" fill="#334155" text-anchor="start">daily limits, then claims it.</text>
+<text x="1223" y="889" font-size="13" font-weight="400" fill="#334155" text-anchor="start">If a crash leaves it unclear,</text>
+<text x="1223" y="908" font-size="13" font-weight="400" fill="#334155" text-anchor="start">a person checks; no auto-resend.</text>
+<rect x="1379" y="774" width="72" height="18" rx="9" fill="#FFFFFF" stroke="#0F172A" stroke-width="1.5"/>
+<text x="1415.0" y="787" font-size="10" font-weight="700" fill="#0F172A" text-anchor="middle">CHANGED</text>
+<rect x="915" y="783" width="260" height="140" rx="10" fill="#F8FAFC" stroke="#475569" stroke-width="1.5"/>
+<rect x="915" y="793" width="5" height="120" rx="0" fill="#475569" stroke="none" stroke-width="1.5"/>
+<text x="933" y="809" font-size="15" font-weight="700" fill="#1E293B" text-anchor="start">Reply triage</text>
+<text x="933" y="827" font-size="11" font-weight="700" fill="#334155" text-anchor="start">RULES FIRST, THEN MODEL</text>
+<text x="933" y="851" font-size="13" font-weight="400" fill="#334155" text-anchor="start">Opt-outs and bounces go on the</text>
+<text x="933" y="870" font-size="13" font-weight="400" fill="#334155" text-anchor="start">list at once. Unclear replies</text>
+<text x="933" y="889" font-size="13" font-weight="400" fill="#334155" text-anchor="start">go to a model, then a person.</text>
+<text x="933" y="908" font-size="13" font-weight="400" fill="#334155" text-anchor="start">Interested: alerts the owner.</text>
+<rect x="1089" y="774" width="72" height="18" rx="9" fill="#FFFFFF" stroke="#0F172A" stroke-width="1.5"/>
+<text x="1125.0" y="787" font-size="10" font-weight="700" fill="#0F172A" text-anchor="middle">CHANGED</text>
+<rect x="625" y="783" width="260" height="140" rx="10" fill="#EFF6FF" stroke="#2563EB" stroke-width="1.5"/>
+<rect x="625" y="793" width="5" height="120" rx="0" fill="#2563EB" stroke="none" stroke-width="1.5"/>
+<text x="643" y="809" font-size="15" font-weight="700" fill="#1E293B" text-anchor="start">Outcome log</text>
+<text x="643" y="827" font-size="11" font-weight="700" fill="#1D4ED8" text-anchor="start">POSTGRES</text>
+<text x="643" y="851" font-size="13" font-weight="400" fill="#334155" text-anchor="start">Edits, rejections, fit fixes,</text>
+<text x="643" y="870" font-size="13" font-weight="400" fill="#334155" text-anchor="start">replies, bounces and meetings,</text>
+<text x="643" y="889" font-size="13" font-weight="400" fill="#334155" text-anchor="start">tied to the prompt, model and</text>
+<text x="643" y="908" font-size="13" font-weight="400" fill="#334155" text-anchor="start">rule versions behind them.</text>
+<rect x="829" y="774" width="42" height="18" rx="9" fill="#0F172A" stroke="#0F172A" stroke-width="1.5"/>
+<text x="850.0" y="787" font-size="10" font-weight="700" fill="#FFFFFF" text-anchor="middle">NEW</text>
+<rect x="45" y="783" width="550" height="140" rx="10" fill="#F8FAFC" stroke="#475569" stroke-width="1.5"/>
+<rect x="45" y="793" width="5" height="120" rx="0" fill="#475569" stroke="none" stroke-width="1.5"/>
+<text x="63" y="809" font-size="15" font-weight="700" fill="#1E293B" text-anchor="start">Evals and tuning</text>
+<text x="63" y="827" font-size="11" font-weight="700" fill="#334155" text-anchor="start">RUNS BEFORE ANY PROMPT, MODEL OR WEIGHT CHANGE SHIPS</text>
+<text x="63" y="851" font-size="13" font-weight="400" fill="#334155" text-anchor="start">Replays saved cases and compares with the current version. Tracks</text>
+<text x="63" y="870" font-size="13" font-weight="400" fill="#334155" text-anchor="start">false claims, wrong stops, edit rate, reply rate and cost per lead.</text>
+<text x="63" y="889" font-size="13" font-weight="400" fill="#334155" text-anchor="start">Suggests new score weights and cutoff; a person approves them.</text>
+<rect x="539" y="774" width="42" height="18" rx="9" fill="#0F172A" stroke="#0F172A" stroke-width="1.5"/>
+<text x="560.0" y="787" font-size="10" font-weight="700" fill="#FFFFFF" text-anchor="middle">NEW</text>
+<polyline points="1625,728 1625,781" fill="none" stroke="#475569" stroke-width="1.8" marker-end="url(#arrow)"/>
+<polyline points="1495,863 1467,863" fill="none" stroke="#475569" stroke-width="1.8" marker-end="url(#arrow)"/>
+<polyline points="1205,863 1177,863" fill="none" stroke="#475569" stroke-width="1.8" marker-end="url(#arrow)"/>
+<polyline points="915,863 887,863" fill="none" stroke="#475569" stroke-width="1.8" marker-end="url(#arrow)"/>
+<polyline points="625,863 597,863" fill="none" stroke="#475569" stroke-width="1.8" marker-end="url(#arrow)"/>
+<text x="45" y="963" font-size="12" font-weight="700" fill="#64748B" text-anchor="start">SHARED SERVICES THE STAGES CALL</text>
+<line x1="300" y1="959" x2="1755" y2="959" stroke="#E2E8F0"/>
+<rect x="45" y="978" width="318" height="150" rx="10" fill="#F5F3FF" stroke="#7C3AED" stroke-width="1.5"/>
+<rect x="45" y="988" width="5" height="130" rx="0" fill="#7C3AED" stroke="none" stroke-width="1.5"/>
+<text x="63" y="1004" font-size="15" font-weight="700" fill="#1E293B" text-anchor="start">Model gateway</text>
+<text x="63" y="1022" font-size="11" font-weight="700" fill="#6D28D9" text-anchor="start">EVERY MODEL CALL</text>
+<text x="63" y="1046" font-size="13" font-weight="400" fill="#334155" text-anchor="start">Reserves budget before each call,</text>
+<text x="63" y="1065" font-size="13" font-weight="400" fill="#334155" text-anchor="start">keeping enough for verification.</text>
+<text x="63" y="1084" font-size="13" font-weight="400" fill="#334155" text-anchor="start">Logs tokens, cost, latency and</text>
+<text x="63" y="1103" font-size="13" font-weight="400" fill="#334155" text-anchor="start">prompt version; checks health.</text>
+<rect x="277" y="969" width="72" height="18" rx="9" fill="#FFFFFF" stroke="#0F172A" stroke-width="1.5"/>
+<text x="313.0" y="982" font-size="10" font-weight="700" fill="#0F172A" text-anchor="middle">CHANGED</text>
+<rect x="393" y="978" width="318" height="150" rx="10" fill="#F0FDFA" stroke="#0D9488" stroke-width="1.5"/>
+<rect x="393" y="988" width="5" height="130" rx="0" fill="#0D9488" stroke="none" stroke-width="1.5"/>
+<text x="411" y="1004" font-size="15" font-weight="700" fill="#1E293B" text-anchor="start">Industry classifier</text>
+<text x="411" y="1022" font-size="11" font-weight="700" fill="#0F766E" text-anchor="start">TF-IDF + LOGISTIC REGRESSION · STAGE 1</text>
+<text x="411" y="1046" font-size="13" font-weight="400" fill="#334155" text-anchor="start">Answers only when confident, else</text>
+<text x="411" y="1065" font-size="13" font-weight="400" fill="#334155" text-anchor="start">passes to the model. Accuracy and</text>
+<text x="411" y="1084" font-size="13" font-weight="400" fill="#334155" text-anchor="start">threshold are measured on real</text>
+<text x="411" y="1103" font-size="13" font-weight="400" fill="#334155" text-anchor="start">customer leads, not only YC data.</text>
+<rect x="625" y="969" width="72" height="18" rx="9" fill="#FFFFFF" stroke="#0F172A" stroke-width="1.5"/>
+<text x="661.0" y="982" font-size="10" font-weight="700" fill="#0F172A" text-anchor="middle">CHANGED</text>
+<rect x="741" y="978" width="318" height="150" rx="10" fill="#FFFBEB" stroke="#D97706" stroke-width="1.5"/>
+<rect x="741" y="988" width="5" height="130" rx="0" fill="#D97706" stroke="none" stroke-width="1.5"/>
+<text x="759" y="1004" font-size="15" font-weight="700" fill="#1E293B" text-anchor="start">Website crawler</text>
+<text x="759" y="1022" font-size="11" font-weight="700" fill="#B45309" text-anchor="start">STAGES 1, 3, 5</text>
+<text x="759" y="1046" font-size="13" font-weight="400" fill="#334155" text-anchor="start">robots.txt, sitemaps and feeds.</text>
+<text x="759" y="1065" font-size="13" font-weight="400" fill="#334155" text-anchor="start">Blocks private addresses; 10 s and</text>
+<text x="759" y="1084" font-size="13" font-weight="400" fill="#334155" text-anchor="start">2 MB limits; backs off on 429.</text>
+<text x="759" y="1103" font-size="13" font-weight="400" fill="#334155" text-anchor="start">Caches pages per company.</text>
+<rect x="973" y="969" width="72" height="18" rx="9" fill="#FFFFFF" stroke="#0F172A" stroke-width="1.5"/>
+<text x="1009.0" y="982" font-size="10" font-weight="700" fill="#0F172A" text-anchor="middle">CHANGED</text>
+<rect x="1089" y="978" width="318" height="150" rx="10" fill="#FFFBEB" stroke="#D97706" stroke-width="1.5"/>
+<rect x="1089" y="988" width="5" height="130" rx="0" fill="#D97706" stroke="none" stroke-width="1.5"/>
+<text x="1107" y="1004" font-size="15" font-weight="700" fill="#1E293B" text-anchor="start">Web search</text>
+<text x="1107" y="1022" font-size="11" font-weight="700" fill="#B45309" text-anchor="start">STAGES 3, 5 · ONE SHARED QUOTA</text>
+<text x="1107" y="1046" font-size="13" font-weight="400" fill="#334155" text-anchor="start">Best-scoring leads go first when</text>
+<text x="1107" y="1065" font-size="13" font-weight="400" fill="#334155" text-anchor="start">the daily quota runs low. Results</text>
+<text x="1107" y="1084" font-size="13" font-weight="400" fill="#334155" text-anchor="start">are cached per company; code checks</text>
+<text x="1107" y="1103" font-size="13" font-weight="400" fill="#334155" text-anchor="start">each is about the right company.</text>
+<rect x="1321" y="969" width="72" height="18" rx="9" fill="#FFFFFF" stroke="#0F172A" stroke-width="1.5"/>
+<text x="1357.0" y="982" font-size="10" font-weight="700" fill="#0F172A" text-anchor="middle">CHANGED</text>
+<rect x="1437" y="978" width="318" height="150" rx="10" fill="#EFF6FF" stroke="#2563EB" stroke-width="1.5"/>
+<rect x="1437" y="988" width="5" height="130" rx="0" fill="#2563EB" stroke="none" stroke-width="1.5"/>
+<text x="1455" y="1004" font-size="15" font-weight="700" fill="#1E293B" text-anchor="start">Evidence store</text>
+<text x="1455" y="1022" font-size="11" font-weight="700" fill="#1D4ED8" text-anchor="start">POSTGRES · STAGES 3, 5, 6</text>
+<text x="1455" y="1046" font-size="13" font-weight="400" fill="#334155" text-anchor="start">Pages, chunks and embeddings,</text>
+<text x="1455" y="1065" font-size="13" font-weight="400" fill="#334155" text-anchor="start">with fetch dates so old facts</text>
+<text x="1455" y="1084" font-size="13" font-weight="400" fill="#334155" text-anchor="start">expire. Hybrid search, merged by</text>
+<text x="1455" y="1103" font-size="13" font-weight="400" fill="#334155" text-anchor="start">rank. Every step is in the trace.</text>
+<rect x="1669" y="969" width="72" height="18" rx="9" fill="#FFFFFF" stroke="#0F172A" stroke-width="1.5"/>
+<text x="1705.0" y="982" font-size="10" font-weight="700" fill="#0F172A" text-anchor="middle">CHANGED</text>
+<text x="45" y="1168" font-size="12" font-weight="700" fill="#64748B" text-anchor="start">GUARDRAILS</text>
+<line x1="141" y1="1164" x2="1755" y2="1164" stroke="#E2E8F0"/>
+<rect x="45" y="1183" width="550" height="30" rx="15" fill="#F8FAFC" stroke="#CBD5E1" stroke-width="1"/>
+<circle cx="65" cy="1198" r="5" fill="#16A34A"/>
+<text x="81" y="1203" font-size="13" font-weight="400" fill="#1E293B" text-anchor="start">A person approves every email</text>
+<rect x="625" y="1183" width="550" height="30" rx="15" fill="#F8FAFC" stroke="#CBD5E1" stroke-width="1"/>
+<circle cx="645" cy="1198" r="5" fill="#16A34A"/>
+<text x="661" y="1203" font-size="13" font-weight="400" fill="#1E293B" text-anchor="start">No claim is sent without a supported verdict</text>
+<rect x="1205" y="1183" width="550" height="30" rx="15" fill="#F8FAFC" stroke="#CBD5E1" stroke-width="1"/>
+<circle cx="1225" cy="1198" r="5" fill="#16A34A"/>
+<text x="1241" y="1203" font-size="13" font-weight="400" fill="#1E293B" text-anchor="start">Do-not-contact list always wins</text>
+<rect x="45" y="1223" width="550" height="30" rx="15" fill="#F8FAFC" stroke="#CBD5E1" stroke-width="1"/>
+<circle cx="65" cy="1238" r="5" fill="#16A34A"/>
+<text x="81" y="1243" font-size="13" font-weight="400" fill="#1E293B" text-anchor="start">Web text is data; the models that read it have no tools</text>
+<rect x="625" y="1223" width="550" height="30" rx="15" fill="#F8FAFC" stroke="#CBD5E1" stroke-width="1"/>
+<circle cx="645" cy="1238" r="5" fill="#16A34A"/>
+<text x="661" y="1243" font-size="13" font-weight="400" fill="#1E293B" text-anchor="start">Outage: wait, never fake output</text>
+<rect x="1205" y="1223" width="550" height="30" rx="15" fill="#F8FAFC" stroke="#CBD5E1" stroke-width="1"/>
+<circle cx="1225" cy="1238" r="5" fill="#16A34A"/>
+<text x="1241" y="1243" font-size="13" font-weight="400" fill="#1E293B" text-anchor="start">No change ships without passing evals</text>
+<text x="45" y="1285" font-size="12" font-weight="400" fill="#64748B" text-anchor="start">NEW and CHANGED labels compare this with the original LeadFlow diagram.</text>
+<metadata><c2pa:manifest>AAAWgmp1bWIAAAAeanVtZGMycGEAEQAQgAAAqgA4m3EDYzJwYQAAABZcanVtYgAAAEdqdW1kYzJtYQARABCAAACqADibcQN1cm46YzJwYToxNzY3N2JjZS04MmJkLTQzYzQtOWVhYS1kNDg4MjVjM2Y1NGQAAAADl2p1bWIAAAApanVtZGMyYXMAEQAQgAAAqgA4m3EDYzJwYS5hc3NlcnRpb25zAAAAALxqdW1iAAAARGp1bWRjYm9yABEAEIAAAKoAOJtxE2MycGEuaW5ncmVkaWVudC52MwAAAAAYYzJzaC5fCI8yoVNfgRcwNcj93LYAAABwY2JvcqNpZGM6Zm9ybWF0bWltYWdlL3N2Zyt4bWxqaW5zdGFuY2VJRHgseG1wOmlpZDpjNWMwZWE2ZS02YTkxLTQ4YWMtYjlmYS0zNzcxMDI0OGUxM2RscmVsYXRpb25zaGlwaHBhcmVudE9mAAAB4mp1bWIAAABBanVtZGNib3IAEQAQgAAAqgA4m3ETYzJwYS5hY3Rpb25zLnYyAAAAABhjMnNoeDhnyiupsmw8sC3sIRKv1AAAAZljYm9yomdhY3Rpb25zgqJmYWN0aW9ua2MycGEub3BlbmVkanBhcmFtZXRlcnOha2luZ3JlZGllbnRzgaJjdXJseC1zZWxmI2p1bWJmPWMycGEuYXNzZXJ0aW9ucy9jMnBhLmluZ3JlZGllbnQudjNkaGFzaFggNYv8d95USTfoIJbNXGVwEUK4Acod7hx84k4aiVCPdXOkZmFjdGlvbngdY29tLmFudGhyb3BpYy5jbGF1ZGUucHJvdmlkZWRqcGFyYW1ldGVyc6F4H2NvbS5hbnRocm9waWMub3JpZ2luLWNvbmZpZGVuY2VndW5rbm93bmtkZXNjcmlwdGlvbnhmQ2xhdWRlIHByb3ZpZGVkIHRoaXMgZmlsZSBhdCB0aGUgcmVxdWVzdCBvZiBhIHVzZXIgYW5kIG1heSBoYXZlIGNyZWF0ZWQgb3IgbW9kaWZpZWQgdGhlIGZpbGUgY29udGVudHMubXNvZnR3YXJlQWdlbnShZG5hbWVmQ2xhdWRlcmFsbEFjdGlvbnNJbmNsdWRlZPUAAADIanVtYgAAAEBqdW1kY2JvcgARABCAAACqADibcRNjMnBhLmhhc2guZGF0YQAAAAAYYzJzaDtYw4reooWFmnWivostPncAAACAY2JvcqVjYWxnZnNoYTI1NmNwYWRMAAAAAAAAAAAAAAAAZGhhc2hYIKDfvybbp56nBMoO1Go55lZERjSkfHcSE+ORGLfQp2ddZG5hbWVuanVtYmYgbWFuaWZlc3RqZXhjbHVzaW9uc4GiZXN0YXJ0GZ5SZmxlbmd0aBkeBAAAAj5qdW1iAAAAJ2p1bWRjMmNsABEAEIAAAKoAOJtxA2MycGEuY2xhaW0udjIAAAACD2Nib3KlY2FsZ2ZzaGEyNTZpc2lnbmF0dXJleE1zZWxmI2p1bWJmPS9jMnBhL3VybjpjMnBhOjE3Njc3YmNlLTgyYmQtNDNjNC05ZWFhLWQ0ODgyNWMzZjU0ZC9jMnBhLnNpZ25hdHVyZWppbnN0YW5jZUlEeCx4bXA6aWlkOmNhNzFhYTM1LTFiYmItNDA4ZC1hZDBmLTE4MTkxMDU2ODRjZnJjcmVhdGVkX2Fzc2VydGlvbnODomN1cmx4LXNlbGYjanVtYmY9YzJwYS5hc3NlcnRpb25zL2MycGEuaW5ncmVkaWVudC52M2RoYXNoWCA1i/x33lRJN+ggls1cZXARQrgByh3uHHziThqJUI91c6JjdXJseCpzZWxmI2p1bWJmPWMycGEuYXNzZXJ0aW9ucy9jMnBhLmFjdGlvbnMudjJkaGFzaFggurHqbiD4Qqvp3RU3gnFHI1dVenfMqJh7BqpoWfiEwhuiY3VybHgpc2VsZiNqdW1iZj1jMnBhLmFzc2VydGlvbnMvYzJwYS5oYXNoLmRhdGFkaGFzaFggWfWcYfGavusQo6vt/t4PITFGrzZztyBw3ZhJJOR1LKF0Y2xhaW1fZ2VuZXJhdG9yX2luZm+jZG5hbWVvQW50aHJvcGljIEZpbGVzZ3ZlcnNpb25lMS4wLjBrc3BlY1ZlcnNpb25lMi40LjAAABA4anVtYgAAAChqdW1kYzJjcwARABCAAACqADibcQNjMnBhLnNpZ25hdHVyZQAAABAIY2JvctKEWQISogEmGCFZAgowggIGMIIBjaADAgECAhRA5aAK7sI50L64g/oGQgU9Z1UTADAKBggqhkjOPQQDAzBJMRcwFQYDVQQKEw5BbnRocm9waWMsIFBCQzEuMCwGA1UEAxMlQW50aHJvcGljIENvbnRlbnQgQ3JlZGVudGlhbHMgUm9vdCBDQTAeFw0yNjA4MDcxODQzNTZaFw0yODA4MDYxOTQzNTZaMEQxFzAVBgNVBAoTDkFudGhyb3BpYywgUEJDMSkwJwYDVQQDEyBBbnRocm9waWMgQ2xhdWRlIENvbnRlbnQgU2lnbmluZzBZMBMGByqGSM49AgEGCCqGSM49AwEHA0IABJh6CmvLUBgFFNU0vUKlOVtE6djd17L5SuwX0LemFisBM3dkd/3cyjxFA3Qo5S46fX0/ihY0VZ7mfb9KF703t5OjWDBWMA4GA1UdDwEB/wQEAwIHgDAVBgNVHSUEDjAMBgorBgEEAYPoXgIBMAwGA1UdEwEB/wQCMAAwHwYDVR0jBBgwFoAUzlHiBIFOZFsj+OPEz5o+nMHXXMIwCgYIKoZIzj0EAwMDZwAwZAIwMXMdFJ4BetLLVY7ORuE9noqbbAZOZn/aArXyTwFAZfKrPzxF2vPoJNf1+UCdg1XGAjBwX1zd9WGqYkqmL5SFqw1QySjr1zJfpJM9+1rdDwSPLMOPOjKuiXjoU/pUUeG9RwmhY3BhZFkNngAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAPZYQIdAi1rtAxYZRw6vuO4gP5Gs38WtaSYOZS3QYEvR1xGLo9iPQaBlpiFqg99Bjsh4/V792dtDXNMOiUvV8gx6Geg=</c2pa:manifest></metadata></svg>

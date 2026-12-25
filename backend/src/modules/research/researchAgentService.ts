@@ -213,9 +213,11 @@ CRITICAL RULES:
       const text = response.text();
       rawJson = this.extractAndCleanJson(text);
     } catch (err: any) {
-      throwIfDependencyDown(err, 'Research model');
-      logger.warn(`AI model generation failed (${err.message}). Utilizing deterministic evidence synthesis.`);
-      rawJson = this.generateDeterministicFallback(profile, signals);
+      // A spent budget keeps the confirmed facts and skips the brief and the draft.
+      if (err?.name === 'BudgetExceededError') research.budgetSpent = true;
+      else throwIfDependencyDown(err, 'Research model');
+      logger.warn(`AI model generation failed (${err.message}). Keeping the recorded facts only.`);
+      rawJson = null;
       generatedBy = 'fallback';
       fallbackReason = err.message || String(err);
     }
@@ -224,9 +226,11 @@ CRITICAL RULES:
     const validation = ResearchOutputSchema.safeParse(rawJson);
     let finalOutput: ResearchAgentOutput;
 
-    if (!validation.success) {
+    if (generatedBy === 'fallback') {
+      finalOutput = this.recordedFactsOnly(profile, signals, research);
+    } else if (!validation.success) {
       logger.warn(`Agent output failed schema validation: ${JSON.stringify(validation.error.errors)}. Repairing output...`);
-      finalOutput = this.generateDeterministicFallback(profile, signals);
+      finalOutput = this.recordedFactsOnly(profile, signals, research);
       generatedBy = 'fallback';
       fallbackReason = `Model output failed schema validation: ${validation.error.issues.map((issue) => issue.message).join('; ')}`;
     } else {
@@ -283,40 +287,24 @@ CRITICAL RULES:
   }
 
   /**
-   * High-conviction deterministic fallback generator if LLM is offline or malformed.
-   * Uses only real data from the company profile and detected signals.
+   * The brief when the model is unavailable, its answer is unusable, or the
+   * budget is spent: what is on record and what was confirmed from sources,
+   * and nothing else. No pain points or reasons are made up to fill the gaps.
    */
-  private static generateDeterministicFallback(profile: any, signals: any[]): ResearchAgentOutput {
-    const signalHeadlines = signals.map((s) => s.headline || s.signal || 'Active market presence');
-    const techStack = (profile.technologies || []).slice(0, 3).join(', ') || 'modern cloud infrastructure';
-    const stage = profile.fundingStage || 'growth-stage';
-    const employees = profile.employeeCount ? `${profile.employeeCount} employees` : 'growing team';
-
+  private static recordedFactsOnly(profile: any, signals: any[], research: ResearchWorkerResult): ResearchAgentOutput {
+    const known = [
+      profile.industry && `industry: ${profile.industry}`,
+      profile.employeeCount && `about ${profile.employeeCount} employees`,
+      profile.country && `based in ${profile.country}`,
+      profile.fundingStage && `funding stage: ${profile.fundingStage}`,
+    ].filter(Boolean);
+    const confirmed = research.facts.map((f) => f.value);
     return {
-      summary: `${profile.name} is ${profile.industry ? `a ${profile.industry} company` : 'a company (industry not recorded)'} (${employees})${profile.country ? ` headquartered in ${profile.country}` : ''}, currently at ${stage} stage. ${signalHeadlines[0] ? `Recent activity includes: ${signalHeadlines[0]}.` : ''}`,
-      pain_points: [
-        {
-          area: 'Operational Scaling',
-          description: `Scaling operations and workflows following ${stage} expansion phase.`,
-          evidence: signalHeadlines[0] || 'Company growth indicators detected',
-        },
-        {
-          area: 'Go-to-Market Efficiency',
-          description: 'Optimizing sales and revenue operations to support international and enterprise growth.',
-          evidence: signalHeadlines[1] || 'Market expansion activity observed',
-        },
-      ],
-      signals: signalHeadlines.slice(0, 3).map((sig) => ({
-        signal: sig,
-        relevance: 'Growth trigger indicating operational priority and budget availability.',
-        confidence: 0.85,
-      })),
-      qualification_reasons: [
-        `Company size (${employees}) aligns with high-growth mid-market target segment.`,
-        techStack ? `Operating stack includes: ${techStack}.` : 'Modern technology stack detected.',
-        `${stage} stage validates capital availability for strategic investments.`,
-      ],
-      confidence: 0.80,
+      summary: `${profile.name}${known.length ? ` (${known.join(', ')})` : ''}. ${confirmed.length ? `Confirmed from sources: ${confirmed.join('; ')}.` : 'Nothing further was confirmed from sources.'}`,
+      pain_points: [],
+      signals: signals.filter((s) => s.verification === 'EVIDENCED').slice(0, 3).map((s) => ({ signal: s.headline, confidence: s.confidence })),
+      qualification_reasons: [],
+      confidence: 0,
     };
   }
 }

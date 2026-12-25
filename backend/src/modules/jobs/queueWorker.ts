@@ -5,6 +5,7 @@ import { JobStatus } from '@prisma/client';
 import { prisma } from '../../db/prisma.js';
 import logger from '../../shared/logger.js';
 import { DependencyUnavailableError } from '../../shared/dependencyErrors.js';
+import { notifyTeam } from '../../shared/notify.js';
 
 /**
  * Lease-based worker for the Postgres-backed job queue.
@@ -39,6 +40,9 @@ export interface ClaimedJob {
   maxAttempts: number;
   /** Times this job was put back because a dependency was down. */
   deferrals: number;
+  /** When the current outage began for this job, and whether people were told. */
+  firstDeferredAt: Date | null;
+  outageAlertedAt: Date | null;
 }
 
 export type JobHandler = (job: ClaimedJob) => Promise<void>;
@@ -75,11 +79,12 @@ const backoffMs = (attempt: number) => Math.min(30000, 1500 * Math.pow(2, attemp
 
 /**
  * A job that failed because a dependency was down waits 1, 2, 4 ... minutes,
- * up to 30, and does not use an attempt. After MAX_DEFERRALS (about three
- * hours in all) it goes to the dead-letter queue.
+ * up to 30, and does not use an attempt. It keeps waiting for as long as the
+ * outage lasts: an outage says nothing about the job, and giving up would lose
+ * it. After OUTAGE_ALERT_MS people are told, once a day at most.
  */
-export const MAX_DEFERRALS = 10;
-export const deferralMs = (deferrals: number) => Math.min(30 * 60000, 60000 * Math.pow(2, deferrals));
+export const OUTAGE_ALERT_MS = 24 * 3600 * 1000;
+export const deferralMs = (deferrals: number) => Math.min(30 * 60000, 60000 * Math.pow(2, Math.min(deferrals, 10)));
 
 export class QueueWorker {
   readonly id: string;
@@ -223,7 +228,7 @@ export class QueueWorker {
         LIMIT 1
         FOR UPDATE SKIP LOCKED
       )
-      RETURNING id, "orgId", "queueName", "jobType", payload, attempts, "maxAttempts", deferrals`;
+      RETURNING id, "orgId", "queueName", "jobType", payload, attempts, "maxAttempts", deferrals, "firstDeferredAt", "outageAlertedAt"`;
 
     return rows[0] ?? null;
   }
@@ -271,7 +276,7 @@ export class QueueWorker {
     if (error === null) {
       const { count } = await prisma.jobQueueItem.updateMany({
         where: fence,
-        data: { ...release, status: JobStatus.COMPLETED, processedAt: new Date() },
+        data: { ...release, status: JobStatus.COMPLETED, processedAt: new Date(), firstDeferredAt: null },
       });
       if (count === 0) return this.leaseLost(job, durationMs);
       logger.info(`✅ [${this.id}] Job ${job.id} completed in ${durationMs}ms.`);
@@ -290,9 +295,12 @@ export class QueueWorker {
       return;
     }
 
-    if (outage && job.deferrals < MAX_DEFERRALS) {
+    if (outage) {
       // Not the job's fault: put it back for later without using an attempt.
       const retryInMs = deferralMs(job.deferrals);
+      const since = job.firstDeferredAt ?? new Date();
+      const waiting = Date.now() - since.getTime();
+      const alert = waiting >= OUTAGE_ALERT_MS && (!job.outageAlertedAt || Date.now() - job.outageAlertedAt.getTime() >= OUTAGE_ALERT_MS);
       const { count } = await prisma.jobQueueItem.updateMany({
         where: fence,
         data: {
@@ -301,30 +309,17 @@ export class QueueWorker {
           attempts: { decrement: 1 },
           deferrals: { increment: 1 },
           scheduledAt: new Date(Date.now() + retryInMs),
-          lastError: `Deferred (${job.deferrals + 1} of ${MAX_DEFERRALS}): ${error}`,
+          firstDeferredAt: since,
+          ...(alert ? { outageAlertedAt: new Date() } : {}),
+          lastError: `Waiting for an outage to end (try ${job.deferrals + 1}): ${error}`,
         },
       });
       if (count === 0) return this.leaseLost(job, durationMs);
       logger.warn(`⏸️ [${this.id}] Job ${job.id} deferred ${Math.round(retryInMs / 60000)} min: ${error}`);
+      if (alert) await QueueWorker.alertOutage(job.id, waiting, error);
       this.onOutcome?.({ type: 'deferred', job, durationMs, error, retryInMs });
       return;
     }
-    if (outage) {
-      const { count } = await prisma.jobQueueItem.updateMany({
-        where: fence,
-        data: {
-          ...release,
-          status: JobStatus.DLQ,
-          lastError: `DEAD-LETTER QUEUE: a dependency stayed unavailable through ${MAX_DEFERRALS} deferrals. Error: ${error}`,
-          processedAt: new Date(),
-        },
-      });
-      if (count === 0) return this.leaseLost(job, durationMs);
-      logger.error(`💀 [DLQ] Job ${job.id}: dependency still unavailable after ${MAX_DEFERRALS} deferrals.`);
-      this.onOutcome?.({ type: 'dead-letter', job, durationMs, error });
-      return;
-    }
-
     logger.error(`❌ [${this.id}] Job ${job.id} failed on attempt ${job.attempts}: ${error}`);
 
     if (job.attempts < job.maxAttempts) {
@@ -356,6 +351,17 @@ export class QueueWorker {
     if (count === 0) return this.leaseLost(job, durationMs);
     logger.error(`💀 [DLQ] Job ${job.id} moved to dead-letter queue. Stack: ${stack}`);
     this.onOutcome?.({ type: 'dead-letter', job, durationMs, error });
+  }
+
+  /** Tells people an outage has lasted a day. One message a day, however many jobs are waiting. */
+  private static async alertOutage(jobId: string, waitingMs: number, error: string) {
+    const others = await prisma.jobQueueItem.count({
+      where: { id: { not: jobId }, outageAlertedAt: { gte: new Date(Date.now() - OUTAGE_ALERT_MS) } },
+    });
+    const waiting = await prisma.jobQueueItem.count({ where: { status: JobStatus.WAITING, firstDeferredAt: { not: null } } });
+    const message = `🚨 LeadFlow: ${waiting} job(s) have been waiting ${Math.round(waitingMs / 3600000)} hours for a service that is down. They will keep retrying. Latest error: ${error}`;
+    logger.error(message);
+    if (others === 0) await notifyTeam(message);
   }
 
   private leaseLost(job: ClaimedJob, durationMs: number) {

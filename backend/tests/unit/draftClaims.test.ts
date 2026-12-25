@@ -24,7 +24,7 @@ test('facts are numbered, verified signals first, with kinds and sources', () =>
 
 test('the prompt labels each fact so hypotheses are never stated as facts', () => {
   const prompt = buildDraftPrompt({ contactName: 'Sam', contactRole: 'CFO', companyName: 'Acme', facts });
-  assert.match(prompt, /F1 \[VERIFIED: quoted from the company website\] \(2026-11-01\)/);
+  assert.match(prompt, /F1 \[VERIFIED: quoted from a web page\] \(2026-11-01\)/);
   assert.match(prompt, /F7 \[HYPOTHESIS: from research, not a fact; never state as fact\]/);
 });
 

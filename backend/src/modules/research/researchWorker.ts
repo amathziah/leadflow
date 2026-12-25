@@ -57,6 +57,8 @@ export interface ResearchWorkerResult {
   roundsUsed: number;
   retrieval: 'hybrid' | 'keyword' | null;
   webSearch?: { proposed: number; stored: number; note?: string };
+  /** The run's model budget ran out part-way: what was confirmed is kept, nothing more is asked. */
+  budgetSpent?: boolean;
 }
 
 export const runResearchWorker = async (input: {
@@ -78,6 +80,8 @@ export const runResearchWorker = async (input: {
   const log = (entry: Omit<ResearchStepLog, 'step'>) => steps.push({ step: rounds, ...entry });
   const left = () => stepBudget - rounds;
   let webSearches = 0;
+  let budgetSpent = false;
+  const isBudget = (err: any) => err?.name === 'BudgetExceededError';
 
   /** Search stored passages for these fields, then read each in quarantine, in parallel. */
   const searchAndRead = async (items: ChecklistItem[]) => {
@@ -110,6 +114,12 @@ export const runResearchWorker = async (input: {
         else reasons.set(item.field, reason);
         log({ tool: 'read', field: item.field, outcome: fact ? `found: ${fact.value.slice(0, 80)}` : `not accepted: ${reason}` });
       } catch (err: any) {
+        if (isBudget(err)) {
+          budgetSpent = true;
+          reasons.set(item.field, 'the run spent its model budget');
+          log({ tool: 'read', field: item.field, outcome: 'skipped: budget spent' });
+          return;
+        }
         throwIfDependencyDown(err, 'Research reader');
         reasons.set(item.field, `reading failed: ${String(err?.message || err).slice(0, 120)}`);
         log({ tool: 'read', field: item.field, outcome: 'failed' });
@@ -117,13 +127,22 @@ export const runResearchWorker = async (input: {
     }));
   };
 
-  await searchAndRead(checklist);
+  // Embedding the search topics can also meet the cap, before any read.
+  const read = async (items: ChecklistItem[]) => {
+    try {
+      await searchAndRead(items);
+    } catch (err: any) {
+      if (!isBudget(err)) throw err;
+      budgetSpent = true;
+    }
+  };
+  await read(checklist);
 
   let webSearch: ResearchWorkerResult['webSearch'];
   let gaps = checklist.filter((i) => !facts.has(i.field));
   // Web search for the gaps while the budget allows a search plus a re-read
   // (one pass at a 5-round budget, two at 8).
-  while (gaps.length > 0 && left() >= 3 && webSearches < 2) {
+  while (!budgetSpent && gaps.length > 0 && left() >= 3 && webSearches < 2) {
     webSearches++;
     rounds++;
     const domain = bareDomain(company.domain ?? company.website);
@@ -141,8 +160,12 @@ export const runResearchWorker = async (input: {
       webSearch = { proposed: (webSearch?.proposed ?? 0) + hits.length, stored: (webSearch?.stored ?? 0) + stored.length };
       log({ tool: 'web.search', outcome: `${hits.length} sources proposed, ${stored.length} new pages stored (${tally.offTopic} off topic)` });
       if (stored.length === 0) break;
-      await searchAndRead(gaps);
+      await read(gaps);
     } catch (err: any) {
+      if (isBudget(err)) {
+        budgetSpent = true;
+        break;
+      }
       if (!(err instanceof NewsSearchUnavailableError)) throw err;
       webSearch = { proposed: webSearch?.proposed ?? 0, stored: webSearch?.stored ?? 0, note: err.message };
       log({ tool: 'web.search', outcome: `unavailable: ${err.message.slice(0, 100)}` });
@@ -161,6 +184,7 @@ export const runResearchWorker = async (input: {
     roundsUsed: rounds,
     retrieval,
     ...(webSearch ? { webSearch } : {}),
+    ...(budgetSpent ? { budgetSpent } : {}),
   };
   logger.info(`🔎 Research worker for ${company.name}: ${result.facts.length}/${checklist.length} fields confirmed in ${rounds}/${stepBudget} rounds${result.gaps.length ? `; gaps: ${result.gaps.map((g) => g.field).join(', ')}` : ''}.`);
   return result;

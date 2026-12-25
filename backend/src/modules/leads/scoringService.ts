@@ -2,6 +2,7 @@ import { prisma } from '../../db/prisma.js';
 import { IcpService } from '../icp/icpService.js';
 import { QualificationService } from './qualificationService.js';
 import { evaluateCriteria, type Criterion, type FitSubject } from './icpCriteria.js';
+import { isFreshSignal } from './routing.js';
 import logger from '../../shared/logger.js';
 
 export interface ScoreExplanationItem {
@@ -36,9 +37,31 @@ export interface ScoringInput {
   criteria: Criterion[];
   signals: Array<{ type: string; headline: string; verification?: string | null }>;
   lead: { conversationStage: string };
+  /** How fit and signals share the points left after engagement; the defaults otherwise. */
+  weights?: ScoreWeights;
 }
 
 export const SCORE_BUDGET = { fit: 65, signals: 25, engagement: 10 } as const;
+
+/** Relative weight of fit and signals. Changed only when a person approves a suggestion (tuningService.ts). */
+export interface ScoreWeights { fit: number; signals: number }
+export const DEFAULT_WEIGHTS: ScoreWeights = { fit: SCORE_BUDGET.fit, signals: SCORE_BUDGET.signals };
+
+export const weightsFrom = (settings: unknown): ScoreWeights => {
+  const w = (settings as any)?.scoreWeights;
+  return w && w.fit > 0 && w.signals >= 0 ? { fit: Number(w.fit), signals: Number(w.signals) } : DEFAULT_WEIGHTS;
+};
+
+/**
+ * The points each part can earn; they always add up to 100. Before anyone has
+ * been in touch, engagement cannot be earned, so its 10 points go to fit and
+ * signals: a new lead can reach 100 and is not marked down for our silence.
+ */
+export const budgetFor = (conversationStage: string, weights: ScoreWeights = DEFAULT_WEIGHTS) => {
+  const engagement = conversationStage === 'NEW_LEAD' ? 0 : SCORE_BUDGET.engagement;
+  const [fit, signals] = allocate(100 - engagement, [weights.fit, weights.signals]);
+  return { fit, signals, engagement };
+};
 
 const SIGNAL_POINTS: Record<string, number> = {
   FUNDING_ROUND: 10,
@@ -75,25 +98,28 @@ export const allocate = (budget: number, weights: number[]): number[] => {
 
 export class ScoringService {
   /**
+   * v4: engagement counts only after first contact (budgetFor), evidence past
+   * its age limit is ignored, and the fit/signals split can be tuned.
    * v3: the fit part is the customer's own ICP rules, not LeadFlow's.
    * v2 measured six fixed factors (industry 25, size 20, growth 20, tech 15,
    * role 10, engagement 10) against fixed ICP fields; v1 hardcoded its own
    * industries, headcount band and personas.
    */
-  public static readonly FORMULA_VERSION = 'v3.0.0';
+  public static readonly FORMULA_VERSION = 'v4.0.0';
 
   /** Pure scoring function: no database access, so it can be tested directly. */
   static computeScore(input: ScoringInput): { breakdown: ScoreBreakdown; explanation: ScoreExplanationItem[]; totalScore: number } {
     const explanation: ScoreExplanationItem[] = [];
+    const budget = budgetFor(input.lead.conversationStage, input.weights);
 
-    // 1. Fit with the customer's rules (65). Must-haves share half the budget
+    // 1. Fit with the customer's rules. Must-haves share half the budget
     // when there are nice-to-haves too (all of it otherwise); nice-to-haves
     // share the rest by their weights. Exclusions only gate, so score nothing.
     const fit = evaluateCriteria(input.subject, input.criteria);
     const musts = fit.results.filter((r) => r.kind === 'must');
     const nices = fit.results.filter((r) => r.kind === 'nice');
-    const mustBudget = !musts.length ? 0 : nices.length ? Math.round(SCORE_BUDGET.fit / 2) : SCORE_BUDGET.fit;
-    const niceBudget = nices.length ? SCORE_BUDGET.fit - mustBudget : 0;
+    const mustBudget = !musts.length ? 0 : nices.length ? Math.round(budget.fit / 2) : budget.fit;
+    const niceBudget = nices.length ? budget.fit - mustBudget : 0;
     const mustShares = allocate(mustBudget, musts.map(() => 1));
     const niceWeights = nices.map((r) => input.criteria.find((c) => c.id === r.id)?.weight ?? 10);
     const niceShares = allocate(niceBudget, niceWeights);
@@ -110,34 +136,38 @@ export class ScoringService {
       explanation.push({ factor: r.label, points: earned, max: niceShares[i], reason: `+${earned} ${r.reason.replace(/^\+\d+: /, '')}` });
     });
     if (!musts.length && !nices.length) {
-      explanation.push({ factor: 'Fit with your ideal customer', points: 0, max: SCORE_BUDGET.fit, reason: '+0 Your ICP has no rules to score against' });
+      explanation.push({ factor: 'Fit with your ideal customer', points: 0, max: budget.fit, reason: '+0 Your ICP has no rules to score against' });
     }
 
-    // 2. Buying signals (25): evidence quoted from a stored page counts in
+    // 2. Buying signals: evidence quoted from a stored page counts in
     // full; a signal from model memory counts half. One per type.
     const seen = new Set<string>();
-    const signalReasons: string[] = [];
-    let signals = 0;
+    const counted: Array<{ headline: string; raw: number; verified: boolean }> = [];
     for (const signal of input.signals) {
       if (seen.has(signal.type)) continue;
       seen.add(signal.type);
       const base = SIGNAL_POINTS[signal.type] ?? 5;
       const verified = signal.verification === 'EVIDENCED';
-      const points = verified ? base : Math.floor(base / 2);
-      signals += points;
-      signalReasons.push(`+${points} ${signal.headline}${verified ? '' : ' (unverified)'}`);
+      counted.push({ headline: signal.headline, raw: verified ? base : Math.floor(base / 2), verified });
     }
-    signals = Math.min(SCORE_BUDGET.signals, signals);
+    // Strength adds up to at most 25, then scales to the points available.
+    const strength = Math.min(SCORE_BUDGET.signals, counted.reduce((n, s) => n + s.raw, 0));
+    const signals = Math.round((strength / SCORE_BUDGET.signals) * budget.signals);
+    const shares = allocate(signals, counted.map((s) => s.raw));
+    const signalReasons = counted.map((s, i) => `+${shares[i]} ${s.headline}${s.verified ? '' : ' (unverified)'}`);
     explanation.push({
       factor: 'Buying signals',
       points: signals,
-      max: SCORE_BUDGET.signals,
+      max: budget.signals,
       reason: signalReasons.length ? signalReasons.join('; ') : '+0 No buying signals detected',
     });
 
-    // 3. Engagement (10): from the recorded conversation stage only.
+    // 3. Engagement: from the recorded conversation stage only, once there is one.
     const stage = ENGAGEMENT_POINTS[input.lead.conversationStage] ?? { points: 0, reason: `Stage ${input.lead.conversationStage}` };
-    explanation.push({ factor: 'Engagement', points: stage.points, max: SCORE_BUDGET.engagement, reason: `+${stage.points} ${stage.reason}` });
+    explanation.push({
+      factor: 'Engagement', points: stage.points, max: budget.engagement,
+      reason: budget.engagement ? `+${stage.points} ${stage.reason}` : 'Not counted until the lead has been contacted',
+    });
 
     const breakdown: ScoreBreakdown = { fit: fitPoints, signals, engagement: stage.points };
     const totalScore = Math.min(100, fitPoints + signals + stage.points);
@@ -152,6 +182,7 @@ export class ScoringService {
       where: { id: leadId },
       include: {
         company: { include: { signals: true } },
+        organization: { select: { settings: true } },
         scores: { orderBy: { scoredAt: 'desc' }, take: 1 },
       },
     });
@@ -170,12 +201,13 @@ export class ScoringService {
       // One signal counts per type: make it the best one. A signal quoted
       // from a stored page before one from model memory; then one whose
       // source is dated, newest first.
-      signals: [...company.signals].sort((a, b) =>
+      signals: company.signals.filter((s) => isFreshSignal(s)).sort((a, b) =>
         Number(b.verification === 'EVIDENCED') - Number(a.verification === 'EVIDENCED') ||
         Number(Boolean(b.evidenceDate)) - Number(Boolean(a.evidenceDate)) ||
         (b.evidenceDate?.getTime() ?? 0) - (a.evidenceDate?.getTime() ?? 0) ||
         b.detectedAt.getTime() - a.detectedAt.getTime()),
       lead: { conversationStage: lead.conversationStage },
+      weights: weightsFrom(lead.organization?.settings),
     });
 
     const previousScore = lead.leadScore;

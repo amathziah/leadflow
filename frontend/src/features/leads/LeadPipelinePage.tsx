@@ -4,10 +4,10 @@ import type { FormEvent, ReactNode } from 'react';
 import type { LucideIcon } from 'lucide-react';
 import { STATUS_FILTERS, matchesFilter } from '@/features/leads/leadStatus';
 import { api } from '@/shared/api';
-import type { LeadItem, Lead360Data } from '@/shared/api';
+import type { LeadItem, Lead360Data, QueuedRun } from '@/shared/api';
 import { LEAD_QUERY, ROUTES } from '@/app/routes';
 import LeadListItem from '@/features/leads/components/LeadListItem';
-import LeadDossier, { type DossierTab } from '@/features/leads/components/LeadDossier';
+import LeadDossier, { type DossierTab, type LeadActions } from '@/features/leads/components/LeadDossier';
 import CsvImportDialog from '@/features/leads/components/CsvImportDialog';
 import '@/features/leads/leads.css';
 import {
@@ -169,7 +169,12 @@ export default function LeadPipelinePage() {
       if (!result?.success) throw new Error(result?.error || 'CSV import failed.');
       setIsCsvModalOpen(false);
       setCsvText('');
-      setNotice(result?.data?.notice || `Import complete. ${result?.data?.createdLeadIds?.length ?? 'New'} lead(s) queued for processing.`);
+      const skipped = Number(result?.data?.doNotContactSkipped ?? 0);
+      setNotice([
+        result?.data?.notice || `Import complete. ${result?.data?.createdLeadIds?.length ?? 0} new lead(s) queued for processing.`,
+        result?.data?.duplicatesSkipped ? `${result.data.duplicatesSkipped} already in your workspace.` : '',
+        skipped ? `${skipped} skipped: on the do-not-contact list.` : '',
+      ].filter(Boolean).join(' '));
       refreshLeads();
     } catch (err) {
       setError(err instanceof Error ? err.message : 'CSV import failed.');
@@ -178,7 +183,33 @@ export default function LeadPipelinePage() {
     }
   };
 
-  const handleRunPipeline = async (id: string) => {
+  const handleRunPipeline = (id: string) => followRun(id, async () => {
+    const queued = await api.runPipeline(id);
+    if (!queued?.data?.jobId) throw new Error(queued?.message || 'The pipeline could not be queued.');
+    return { ...queued.data, reason: queued.message };
+  });
+
+  const reloadLead = async (id: string) => {
+    const latest = await api.fetchLead360(id);
+    if (selectedLeadIdRef.current === id) setLead360(latest);
+    refreshLeads();
+  };
+
+  /** Runs a lead action that changes the lead at once, then shows the result. */
+  const changeLead = async (id: string, action: () => Promise<string | null>) => {
+    setError(null);
+    setNotice(null);
+    try {
+      const done = await action();
+      await reloadLead(id);
+      if (done) setNotice(done);
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'That did not work. Try again.');
+    }
+  };
+
+  /** Queues a run, then keeps the lead and the list up to date until it ends. */
+  const followRun = async (id: string, queue: () => Promise<QueuedRun>) => {
     if (processingId) return;
     setProcessingId(id);
     selectedLeadIdRef.current = id;
@@ -188,14 +219,10 @@ export default function LeadPipelinePage() {
     let cancelled = false;
     cancelPipelineRef.current = () => { cancelled = true; };
     try {
-      const queued = await api.runPipeline(id);
-      if (!queued?.success || !queued?.data?.jobId) {
-        throw new Error(queued?.error || queued?.message || 'The pipeline could not be queued.');
-      }
-      const jobId = queued.data.jobId as string;
-      setNotice(queued.data.reused
-        ? `${queued.message} Following that run.`
-        : 'Pipeline queued. Qualification, enrichment, scoring, research, and outreach will appear here as they complete. A new draft replaces any earlier unreviewed draft.');
+      const { jobId, reused, reason } = await queue();
+      setNotice(reused
+        ? `${reason ?? 'A run is already in progress.'} Following that run.`
+        : 'Queued. Each stage appears here as it completes. A new draft replaces any earlier unreviewed draft.');
       let finished = false;
 
       // Keep refreshing the selected lead while this job is active so its trace
@@ -212,7 +239,7 @@ export default function LeadPipelinePage() {
         const run = latest.agentTrace.runs.find((item) => item.id === jobId);
         if (run && !['WAITING', 'ACTIVE'].includes(run.status)) {
           finished = true;
-          setNotice(run.status === 'COMPLETED' ? 'Pipeline completed successfully.' : `Pipeline finished with status ${run.status}. See the run trace for details.`);
+          setNotice(run.status === 'COMPLETED' ? 'Finished. The result is below.' : `Pipeline finished with status ${run.status}. See the run trace for details.`);
           break;
         }
       }
@@ -225,6 +252,26 @@ export default function LeadPipelinePage() {
         cancelPipelineRef.current = null;
       }
     }
+  };
+
+  /** What the open dossier can do with its lead. */
+  const leadId = visibleLead360?.lead.id ?? '';
+  const leadActions: LeadActions = {
+    fixField: async (field, value) => {
+      let run: QueuedRun | null = null;
+      await changeLead(leadId, async () => {
+        const result = await api.fixField(leadId, field, value);
+        run = result.run;
+        return result.qualification.outcome === 'DISQUALIFIED' ? 'Saved. With that value the lead is not a fit.' : run ? null : 'Saved. Another rule still needs your answer.';
+      });
+      if (run) await followRun(leadId, async () => run!);
+    },
+    park: () => changeLead(leadId, async () => `Parked until ${new Date((await api.parkLead(leadId)).recheckAt).toLocaleDateString()}.`),
+    unpark: () => followRun(leadId, () => api.unparkLead(leadId)),
+    writeDraft: () => followRun(leadId, () => api.writeDraft(leadId)),
+    recordMeeting: () => changeLead(leadId, async () => { await api.recordMeeting(leadId); return 'Meeting recorded.'; }),
+    removeFact: (factId) => changeLead(leadId, async () => { await api.removeFact(leadId, factId); return null; }),
+    reload: () => reloadLead(leadId),
   };
 
   const filtered = Boolean(appliedSearch) || statusFilter !== 'ALL';
@@ -326,6 +373,7 @@ export default function LeadPipelinePage() {
               data={visibleLead360}
               tab={tab}
               onTabChange={setTab}
+              actions={leadActions}
               onRunPipeline={() => activeLeadId && handleRunPipeline(activeLeadId)}
               processing={processingId === activeLeadId}
               pipelineBusy={processingId !== null}

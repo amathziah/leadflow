@@ -10,14 +10,24 @@ export interface StageDetails {
   durationMs?: number;
   qualified?: boolean;
   disqualificationReasons?: string[];
-  checks?: Record<string, { passed: boolean; reason: string; label?: string; kind?: string; state?: string; points?: number }>;
+  checks?: Record<string, { passed: boolean; reason: string; label?: string; kind?: string; state?: string; points?: number; field?: string; value?: string | null; estimatedBy?: string }>;
   outcome?: string;
+  /** The imported data alone ruled the lead out, so nothing was enriched. */
+  excludedByImport?: boolean;
+  /** After scoring: go on to research, or set the lead aside. */
+  route?: 'research' | 'park';
+  cutoff?: number;
+  /** Why no draft was written. */
+  exit?: 'NOT_ENOUGH_FACTS' | 'DO_NOT_CONTACT' | 'BUDGET_SPENT';
+  exitReason?: string;
+  /** Why the draft cannot be approved as written. */
+  holdReason?: string;
   [key: string]: unknown;
 }
 
 export const PIPELINE_STAGES = [
-  { key: 'ICP qualification', label: 'Qualification' },
   { key: 'Company enrichment', label: 'Enrichment' },
+  { key: 'ICP qualification', label: 'Qualification' },
   { key: 'Market signal detection', label: 'Signals' },
   { key: 'Lead scoring', label: 'Scoring' },
   { key: 'Research synthesis', label: 'Research' },
@@ -122,7 +132,11 @@ export const stepState = (run: RunView, key: string): StepState => {
   const stage = stageOf(run, key);
   if (stage?.status === 'FAILED') return 'failed';
   if (stage?.status === 'RUNNING') return 'running';
-  if (stage?.status === 'COMPLETED') return key === 'ICP qualification' && stage.details.qualified === false ? 'rejected' : 'done';
+  if (stage?.status === 'COMPLETED') {
+    if (key === 'ICP qualification' && stage.details.qualified === false) return 'rejected';
+    // Enrichment that was not needed, or a draft that could not be written.
+    return stage.details.excludedByImport || stage.details.exit ? 'skipped' : 'done';
+  }
   if (isActive(run)) return 'pending';
   return 'skipped';
 };
@@ -139,6 +153,7 @@ export const runOutcome = (run: RunView): string => {
   if (qualification?.outcome === 'FIT_REVIEW' && qualification.qualified === false) {
     return `Needs your fit review: ${(qualification.reviewReasons as string[] | undefined)?.[0] ?? 'a must-have rule has no data'}`;
   }
+  // Runs from before enrichment came first re-checked the rules inside it.
   const recheck = stageOf(run, 'Company enrichment')?.details.recheck as { outcome?: string; reviewReasons?: string[]; disqualificationReasons?: string[] } | undefined;
   if (recheck && recheck.outcome !== 'QUALIFIED') {
     return recheck.outcome === 'FIT_REVIEW'
@@ -149,8 +164,15 @@ export const runOutcome = (run: RunView): string => {
     const reason = stageOf(run, 'ICP qualification')?.details.disqualificationReasons?.[0];
     return `Disqualified at ICP qualification${reason ? `: ${reason}` : ''}`;
   }
+  const scored = stageOf(run, 'Lead scoring')?.details;
+  if (scored?.route === 'park') return `Parked: scored ${String(scored.totalScore ?? '')}, below your cutoff of ${scored.cutoff}`;
+  const draft = stageOf(run, 'Outreach drafting')?.details;
+  if (draft?.exit === 'NOT_ENOUGH_FACTS') return 'No draft: not enough confirmed facts';
+  if (draft?.exit === 'BUDGET_SPENT') return 'No draft: this run spent its model budget. The facts are kept';
+  if (draft?.exit === 'DO_NOT_CONTACT') return 'No draft: the contact is on the do-not-contact list';
+  if (draft?.holdReason) return 'Draft written, but held by the fact check';
+  if (draft) return 'Draft written and fact-checked';
   const done = run.stages.filter((s) => s.status === 'COMPLETED').length;
-  if (done === PIPELINE_STAGES.length) return 'Completed all 6 stages';
   if (run.job?.status === 'DLQ') return `Failed after ${run.job.attempts} attempts${run.job.lastError ? `: ${run.job.lastError}` : ''}`;
   return done ? `Completed ${done} of 6 stages` : 'No stages recorded';
 };
@@ -168,7 +190,7 @@ export const jobNote = (run: RunView): string | null => {
   if (!job) return null;
   const when = job.scheduledAt ? `at ${timeOnly(job.scheduledAt)}` : 'soon';
   if (job.status === 'WAITING' && (job.deferrals ?? 0) > 0) {
-    return `Paused: the model API or network was unavailable. Retrying ${when} (pause ${job.deferrals} of 10); no attempt is used.`;
+    return `Paused: the model API or network was unavailable. Retrying ${when}, for as long as it takes; no attempt is used.`;
   }
   if (job.status === 'WAITING' && job.attempts > 0) return `Attempt ${job.attempts} failed; retrying ${when}.`;
   if (job.status === 'DLQ' && /over budget/i.test(job.lastError ?? '')) return 'Stopped: the run spent its model budget (PIPELINE_RUN_BUDGET_USD).';

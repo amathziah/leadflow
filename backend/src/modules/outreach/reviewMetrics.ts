@@ -9,7 +9,7 @@ import { RejectionReason } from '@prisma/client';
 /** Version of the drafting prompt in personalizationService.ts. Bump it when the prompt changes. */
 // v2: signals marked VERIFIED (with source quote) or UNVERIFIED.
 // v3: numbered facts; the email is returned as JSON sentences that cite them.
-export const OUTREACH_PROMPT_VERSION = 'outreach-v4'; // v4: describes our offer only from the seller profile
+export const OUTREACH_PROMPT_VERSION = 'outreach-v5'; // v5: only confirmed facts, a 120-word limit, one rewrite after a failed check; v4: describes our offer only from the seller profile
 /** The deterministic template used when the model call fails. */
 export const FALLBACK_TEMPLATE_VERSION = 'fallback-template-v3'; // v3: quotes the saved offer instead of a generic claim
 

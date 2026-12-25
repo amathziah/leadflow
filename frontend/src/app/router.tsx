@@ -7,6 +7,9 @@ import OutreachReviewPage from '@/features/review/OutreachReviewPage';
 import ReplyTriagePage from '@/features/replies/ReplyTriagePage';
 import IcpSettingsPage from '@/features/icp/IcpSettingsPage';
 import SalesAnalyticsPage from '@/features/analytics/SalesAnalyticsPage';
+import EmailAccountsPage from '@/features/email/EmailAccountsPage';
+import DoNotContactPage from '@/features/contacts/DoNotContactPage';
+import QualityPage from '@/features/quality/QualityPage';
 import NotFoundPage from '@/app/errors/NotFoundPage';
 import RouteErrorPage from '@/app/errors/RouteErrorPage';
 
@@ -23,6 +26,9 @@ const handle = (title: string): RouteHandle => ({ title });
  *   /replies/:leadId       …for that lead
  *   /icp                   ICP Studio
  *   /analytics             Analytics
+ *   /email                 Email accounts
+ *   /do-not-contact        Do-not-contact list
+ *   /quality               Quality figures, stop checks and tuning
  *   anything else          Not found
  */
 export const router = createBrowserRouter([
@@ -39,6 +45,9 @@ export const router = createBrowserRouter([
           { path: 'replies/:leadId?', element: <ReplyTriagePage />, handle: handle('Reply triage') },
           { path: 'icp', element: <IcpSettingsPage />, handle: handle('ICP Studio') },
           { path: 'analytics', element: <SalesAnalyticsPage />, handle: handle('Analytics') },
+          { path: 'email', element: <EmailAccountsPage />, handle: handle('Email accounts') },
+          { path: 'do-not-contact', element: <DoNotContactPage />, handle: handle('Do not contact') },
+          { path: 'quality', element: <QualityPage />, handle: handle('Quality') },
           { path: '*', element: <NotFoundPage />, handle: handle('Not found') },
         ],
       },

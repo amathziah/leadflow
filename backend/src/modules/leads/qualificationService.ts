@@ -3,8 +3,11 @@ import { statusAfterPipelineStage } from './leadStatus.js';
 import { IcpService } from '../icp/icpService.js';
 import { ReviewService } from '../outreach/reviewService.js';
 import logger from '../../shared/logger.js';
+import { BadRequestError } from '../../shared/errors.js';
+import { OutcomeService } from '../outcomes/outcomeService.js';
+import { STOP_SAMPLE_RATE } from './routing.js';
 import { countryMatches, industryMatches, normalize, roleVerdict } from './icpMatchers.js';
-import { ENRICHABLE_FIELDS, evaluateCriteria, storedCriteria, type FitOutcome, type FitSubject } from './icpCriteria.js';
+import { ENRICHABLE_FIELDS, evaluateCriteria, fieldLabel, storedCriteria, type FitOutcome, type FitSubject } from './icpCriteria.js';
 
 export interface QualificationResult {
   isQualified: boolean;
@@ -27,6 +30,9 @@ export interface FitCheck {
   kind?: string;
   state?: string;
   points?: number;
+  field?: string;
+  /** Set when the value is an estimate: what produced it. */
+  estimatedBy?: string;
 }
 
 /** A lead's qualification, from custom criteria or the four fixed checks. */
@@ -62,7 +68,37 @@ const readOverride = (metadata: unknown): FitOverride | undefined => {
   return o && (o.decision === 'QUALIFIED' || o.decision === 'DISQUALIFIED') ? o : undefined;
 };
 
+/** Enrichment sources that state a value rather than estimate it. */
+export const IMPORTED_SOURCE = 'Imported data';
+export const CONFIRMED_SOURCE = 'Confirmed by a person';
+const KNOWN_SOURCES = new Set([IMPORTED_SOURCE, CONFIRMED_SOURCE]);
+
+/** The title older imports wrote when a row had none; it says nothing about the person. */
+const PLACEHOLDER_ROLE = 'Key Decision Maker';
+const knownRole = (role: string | null | undefined) => (role && role !== PLACEHOLDER_ROLE ? role : null);
+
+/** Company fields a person can correct from a fit review. */
+const FIXABLE_FIELDS = new Set(['industry', 'country', 'employeeCount', 'fundingStage', 'technologies', 'city', 'role']);
+
 export class QualificationService {
+  /** Fields whose current value is an estimate, with what produced it, per company. */
+  static async estimatedFields(companyIds: string[]): Promise<Map<string, Map<string, string>>> {
+    const records = await prisma.enrichmentRecord.findMany({
+      where: { companyId: { in: companyIds } },
+      orderBy: { fetchedAt: 'asc' },
+      select: { companyId: true, field: true, source: true },
+    });
+    const byCompany = new Map<string, Map<string, string>>();
+    for (const r of records) {
+      const fields = byCompany.get(r.companyId) ?? new Map<string, string>();
+      // The newest record wins, so a value a person confirmed stops being an estimate.
+      if (KNOWN_SOURCES.has(r.source)) fields.delete(r.field);
+      else fields.set(r.field, r.source);
+      byCompany.set(r.companyId, fields);
+    }
+    return byCompany;
+  }
+
   /**
    * The original four fixed checks, kept as a pure function for the matching
    * evaluation suite (evals/qualificationEval.ts). Leads are no longer
@@ -219,7 +255,7 @@ export class QualificationService {
     return {
       industry: company.industry || lead.industry,
       country: company.country,
-      role: lead.role || lead.contactRole,
+      role: knownRole(lead.role) || knownRole(lead.contactRole),
       employeeCount: company.employeeCount,
       fundingStage: company.fundingStage || lead.fundingStage,
       technologies: company.technologies?.length ? company.technologies : lead.technologies,
@@ -232,7 +268,7 @@ export class QualificationService {
   }
 
   /** Qualifies a lead against an ICP without touching the database. */
-  static assess(lead: any, icp: any): FitResult {
+  static assess(lead: any, icp: any, estimated?: ReadonlyMap<string, string>): FitResult {
     // Only the customer's own rules decide. Without rules nothing is guessed:
     // the lead waits for the ICP to be set up.
     const criteria = storedCriteria(icp.criteria);
@@ -251,12 +287,12 @@ export class QualificationService {
         fitMax: 0,
       };
     }
-    const fit = evaluateCriteria(this.subjectFor(lead), criteria);
+    const fit = evaluateCriteria(this.subjectFor(lead), criteria, estimated);
     let result: FitResult = {
       outcome: fit.outcome,
       isQualified: fit.outcome === 'QUALIFIED',
       mode: 'criteria',
-      checks: Object.fromEntries(fit.results.map((r) => [r.id, { passed: r.passed, reason: r.reason, value: r.value, label: r.label, kind: r.kind, state: r.state, points: r.points }])),
+      checks: Object.fromEntries(fit.results.map((r) => [r.id, { passed: r.passed, reason: r.reason, value: r.value, label: r.label, kind: r.kind, state: r.state, points: r.points, field: r.field, estimatedBy: r.estimatedBy }])),
       reasons: fit.reasons,
       disqualificationReasons: fit.disqualificationReasons,
       reviewReasons: fit.reviewReasons,
@@ -283,10 +319,7 @@ export class QualificationService {
     return result;
   }
 
-  /**
-   * Qualifies a lead in the database and updates statuses deterministically.
-   */
-  static async evaluateLead(leadId: string, customIcpId?: string) {
+  private static async load(leadId: string, customIcpId?: string) {
     const lead = await prisma.lead.findUnique({
       where: { id: leadId },
       include: { company: true },
@@ -304,7 +337,25 @@ export class QualificationService {
       throw new Error('No active ICP Profile configured.');
     }
 
-    const result = this.assess(lead, icp);
+    const estimated = (await this.estimatedFields([lead.company.id])).get(lead.company.id);
+    return { lead: { ...lead, company: lead.company }, icp, result: this.assess(lead, icp, estimated) };
+  }
+
+  /**
+   * Whether what was imported already rules this lead out, so nothing is spent
+   * on enriching it. Missing values and estimates never stop a lead here.
+   */
+  static async excludedByImport(leadId: string): Promise<boolean> {
+    const { result } = await this.load(leadId);
+    if (result.override) return result.override.decision === 'DISQUALIFIED';
+    return Object.values(result.checks).some((c) => c.state === 'failed' || c.state === 'excluded');
+  }
+
+  /**
+   * Qualifies a lead in the database and updates statuses deterministically.
+   */
+  static async evaluateLead(leadId: string, customIcpId?: string) {
+    const { lead, icp, result } = await this.load(leadId, customIcpId);
     const newStatus = result.outcome;
     const disqualificationReason =
       result.outcome === 'DISQUALIFIED' ? result.disqualificationReasons.join('; ')
@@ -346,6 +397,7 @@ export class QualificationService {
           metadata: {
             icpId: icp.id,
             icpName: icp.name,
+            rulesVersion: icp.rulesVersion,
             isQualified: result.isQualified,
             outcome: result.outcome,
             mode: result.mode,
@@ -364,8 +416,14 @@ export class QualificationService {
       logger.warn(`Could not persist qualification trace for lead ${lead.id}: ${error.message}`);
     }
 
+    // A few stopped leads, picked at random, go to a person: the only way to
+    // know how often the rules stop a lead they should not.
+    if (result.outcome === 'DISQUALIFIED' && !result.override && lead.status !== 'DISQUALIFIED' && Math.random() < STOP_SAMPLE_RATE) {
+      await prisma.stopCheck.create({ data: { leadId: lead.id, rulesVersion: icp.rulesVersion, reason: (disqualificationReason ?? '').slice(0, 500) } });
+    }
+
     logger.info(`⚖️ Evaluated Lead ${lead.fullName} (${lead.companyName}): ${newStatus} (${result.mode}).`);
-    return { lead: updatedLead, qualification: result };
+    return { lead: updatedLead, qualification: { ...result, rulesVersion: icp.rulesVersion } };
   }
 
   /**
@@ -379,6 +437,68 @@ export class QualificationService {
     if (decision === 'CLEAR') delete metadata.fitOverride;
     else metadata.fitOverride = { decision, at: new Date().toISOString(), ...(note ? { note: note.slice(0, 300) } : {}) };
     await prisma.lead.update({ where: { id: leadId }, data: { metadata: metadata as any } });
+    if (decision !== 'CLEAR') await OutcomeService.record('FIT_FIXED', { leadId }, { decision, from: lead.status, note });
     return this.evaluateLead(leadId);
+  }
+
+  /**
+   * Saves a person's correction (or confirmation) of one field, then applies
+   * the rules again. The value now counts as known: the company keeps it, no
+   * later enrichment replaces it, and a rule failing on it stops the lead.
+   */
+  static async fixField(leadId: string, field: unknown, rawValue: unknown) {
+    const lead = await prisma.lead.findUnique({ where: { id: leadId }, include: { company: true } });
+    if (!lead?.company) throw new Error(`Lead not found: ${leadId}`);
+    if (typeof field !== 'string' || !(FIXABLE_FIELDS.has(field) || field.startsWith('custom:'))) throw new BadRequestError('That field cannot be corrected here.');
+    const text = String(Array.isArray(rawValue) ? rawValue.join(', ') : rawValue ?? '').trim().slice(0, 300);
+    if (!text) throw new BadRequestError(`Enter a value for ${fieldLabel(field)}.`);
+
+    let value: string | number | string[] = text;
+    if (field === 'employeeCount') {
+      value = Number(text.replace(/[,\s]/g, ''));
+      if (!Number.isInteger(value) || value < 1) throw new BadRequestError('Employees must be a whole number.');
+    }
+    if (field === 'technologies') value = text.split(/[,;|]/).map((t) => t.trim()).filter(Boolean);
+
+    const subject = this.subjectFor(lead);
+    const custom = field.startsWith('custom:') ? field.slice(7) : null;
+    const before = custom ? subject.custom?.[custom] ?? null : (subject as any)[field] ?? null;
+    const source = (await this.estimatedFields([lead.company.id])).get(lead.company.id)?.get(field) ?? null;
+
+    if (custom) {
+      const metadata = (lead.metadata as Record<string, any>) ?? {};
+      await prisma.lead.update({ where: { id: leadId }, data: { metadata: { ...metadata, custom: { ...(metadata.custom ?? {}), [custom]: text } } } });
+    } else if (field === 'role') {
+      await prisma.lead.update({ where: { id: leadId }, data: { role: text, contactRole: text } });
+    } else {
+      await prisma.company.update({ where: { id: lead.company.id }, data: { [field]: value } });
+      if (field === 'industry' || field === 'fundingStage') await prisma.lead.updateMany({ where: { companyId: lead.company.id }, data: { [field]: text } });
+      await prisma.enrichmentRecord.create({
+        data: { companyId: lead.company.id, field, value: Array.isArray(value) ? value : { val: value }, source: CONFIRMED_SOURCE, confidence: 1 },
+      });
+    }
+    await OutcomeService.record('FIT_FIXED', { leadId }, { field, from: before, to: value, estimatedBy: source, unchanged: JSON.stringify(before) === JSON.stringify(value) });
+    return this.evaluateLead(leadId);
+  }
+
+  // --- Stopped leads, sampled for a person to check -------------------------
+
+  static async openStopChecks(limit = 20) {
+    return prisma.stopCheck.findMany({
+      where: { verdict: null, lead: { status: 'DISQUALIFIED' } },
+      include: { lead: { select: { id: true, companyName: true, fullName: true, role: true, website: true } } },
+      orderBy: { createdAt: 'desc' },
+      take: limit,
+    });
+  }
+
+  /** Records whether a stop was right. A wrong stop also marks the lead as a fit. */
+  static async answerStopCheck(id: string, right: boolean) {
+    const { count } = await prisma.stopCheck.updateMany({ where: { id, verdict: null }, data: { verdict: right ? 'RIGHT' : 'WRONG', decidedAt: new Date() } });
+    if (!count) throw new BadRequestError('That check was already answered.');
+    const check = await prisma.stopCheck.findUniqueOrThrow({ where: { id }, include: { lead: { select: { id: true, companyId: true } } } });
+    await OutcomeService.record('STOP_CHECKED', { leadId: check.leadId }, { right, reason: check.reason, rulesVersion: check.rulesVersion });
+    if (!right) await this.setFitDecision(check.leadId, 'QUALIFIED', 'Found in a check of stopped leads');
+    return check.lead;
   }
 }

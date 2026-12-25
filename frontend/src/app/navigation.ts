@@ -1,4 +1,4 @@
-import { BarChart3, Building2, MessageSquareQuote, ShieldAlert, Target } from 'lucide-react';
+import { Ban, BarChart3, Building2, Gauge, Mail, MessageSquareQuote, ShieldAlert, Target } from 'lucide-react';
 import type { LucideIcon } from 'lucide-react';
 import { ROUTES } from './routes';
 
@@ -37,7 +37,10 @@ export const NAV_SECTIONS: NavSection[] = [
     label: 'Configuration',
     items: [
       { to: ROUTES.icp, label: 'ICP Studio', icon: Target, description: 'Qualification rules' },
+      { to: ROUTES.email, label: 'Email Accounts', icon: Mail, description: 'Mailboxes to send from' },
+      { to: ROUTES.doNotContact, label: 'Do Not Contact', icon: Ban, description: 'Who is never emailed' },
       { to: ROUTES.analytics, label: 'Analytics', icon: BarChart3, description: 'Manager dashboard' },
+      { to: ROUTES.quality, label: 'Quality', icon: Gauge, description: 'Accuracy and tuning' },
     ],
   },
 ];

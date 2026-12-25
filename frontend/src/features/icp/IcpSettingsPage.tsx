@@ -75,6 +75,8 @@ export default function IcpSettingsPage() {
           initial={rules}
           configured={configured}
           customFields={customFields}
+          version={icp.rulesVersion ?? 1}
+          cutoff={icp.parkBelowScore ?? 0}
           onSaved={() => { void load(); }}
         />
       ) : (

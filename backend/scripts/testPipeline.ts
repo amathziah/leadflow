@@ -10,6 +10,7 @@ import { ReviewService } from '../src/modules/outreach/reviewService.js';
 import { ResponseAnalysisService } from '../src/modules/replies/responseAnalysisService.js';
 import { LeadMemoryService } from '../src/modules/leads/leadMemoryService.js';
 import { AnalyticsService } from '../src/modules/analytics/analyticsService.js';
+import { LeadActionsService } from '../src/modules/leads/leadActionsService.js';
 import { prisma } from '../src/db/prisma.js';
 
 async function runLeadFlowTest() {
@@ -25,20 +26,33 @@ async function runLeadFlowTest() {
   // 2. Lead Discovery (CSV Import)
   console.log('\n[Step 2] Importing Candidate Leads via CSV parser...');
   const sampleCsv = `Company Name,Domain,Industry,Employees,Country,Role,Contact Name,Email
-Datastride Cloud,datastride.io,B2B SaaS,185,United States,CFO,Marcus Chen,marcus@datastride.io
-HyperLogix AI,hyperlogix.ai,Enterprise AI,320,United Kingdom,VP Finance,Sarah Jenkins,sarah@hyperlogix.ai
-Old Brickyard Heavy Manufacturing,brickyardmfg.com,Heavy Industrial,2400,Germany,Plant Manager,Otto Mueller,otto@brickyardmfg.com`;
+Datastride Cloud,datastride.example,B2B SaaS,185,United States,CFO,Marcus Chen,marcus@datastride.example
+HyperLogix AI,hyperlogix.example,Enterprise AI,320,United Kingdom,VP Finance,Sarah Jenkins,sarah@hyperlogix.example
+Old Brickyard Heavy Manufacturing,brickyardmfg.example,Heavy Industrial,2400,Germany,Plant Manager,Otto Mueller,otto@brickyardmfg.example`;
 
   const parsed = DiscoveryService.parseCsv(sampleCsv);
   const ingestResult = await DiscoveryService.ingestCompanies(parsed, 'CSV_UPLOAD');
   console.log(`✅ Ingested: ${ingestResult.newCompaniesCreated} companies, ${ingestResult.newLeadsCreated} candidate leads.`);
 
-  const targetLeadId = ingestResult.createdLeadIds[0];
-  const targetCompanyId = ingestResult.createdCompanyIds[0];
-  const industrialLeadId = ingestResult.createdLeadIds[2];
+  // Looked up, not taken from the import: a second run finds the leads already there.
+  const leadAt = (email: string) => prisma.lead.findFirstOrThrow({ where: { email } });
+  const target = await leadAt('marcus@datastride.example');
+  const targetLeadId = target.id;
+  const targetCompanyId = target.companyId!;
+  const industrialLeadId = (await leadAt('otto@brickyardmfg.example')).id;
+  // These companies are made up, so give the draft a fact to stand on.
+  if (!(await prisma.leadFact.count({ where: { leadId: targetLeadId } }))) {
+    await LeadActionsService.addFact(targetLeadId, { text: 'Datastride Cloud opened a London office in October.', sourceUrl: 'https://datastride.example/news' });
+  }
 
-  // 3. Deterministic Qualification
-  console.log('\n[Step 3] Deterministic Qualification Test (Zero LLM)...');
+  // 3. Data Enrichment
+  console.log('\n[Step 3] Enriching Target Company with Provenance & Confidence...');
+  const enrichment = await EnrichmentService.enrichCompany(targetCompanyId);
+  console.log(`✅ Enriched: Headcount=${enrichment.employeeCount}, Tech=${enrichment.technologies?.slice(0, 3).join(', ')}`);
+  console.log(`   Provenance Records: ${enrichment.records.length} tracked attributes.`);
+
+  // 4. Deterministic Qualification
+  console.log('\n[Step 4] Deterministic Qualification Test (Zero LLM)...');
   const targetQual = await QualificationService.evaluateLead(targetLeadId);
   console.log(`✅ Target Account Qualified: ${targetQual.qualification.isQualified} (Status: ${targetQual.lead.status})`);
   console.log(`   Reasons: ${targetQual.qualification.reasons.join(' | ')}`);
@@ -46,12 +60,6 @@ Old Brickyard Heavy Manufacturing,brickyardmfg.com,Heavy Industrial,2400,Germany
   const disqualifiedQual = await QualificationService.evaluateLead(industrialLeadId);
   console.log(`✅ Heavy Industrial Disqualified: ${!disqualifiedQual.qualification.isQualified} (Status: ${disqualifiedQual.lead.status})`);
   console.log(`   Disqualification: ${disqualifiedQual.qualification.disqualificationReasons.join(' | ')}`);
-
-  // 4. Data Enrichment
-  console.log('\n[Step 4] Enriching Target Company with Provenance & Confidence...');
-  const enrichment = await EnrichmentService.enrichCompany(targetCompanyId);
-  console.log(`✅ Enriched: Headcount=${enrichment.employeeCount}, Tech=${enrichment.technologies?.slice(0, 3).join(', ')}`);
-  console.log(`   Provenance Records: ${enrichment.records.length} tracked attributes.`);
 
   // 5. Signal Engine
   console.log('\n[Step 5] Detecting High-Conviction Business Signals...');
@@ -66,7 +74,7 @@ Old Brickyard Heavy Manufacturing,brickyardmfg.com,Heavy Industrial,2400,Germany
   scoreResult.explanation.forEach((e) => console.log(`   ${e.factor}: ${e.reason}`));
 
   // 7. Bounded ReAct AI Research Agent
-  console.log('\n[Step 7] Running AI Research Agent with 4 Deterministic Tools...');
+  console.log('\n[Step 7] Running AI Research Agent over Stored Evidence...');
   const dossier = await ResearchAgentService.runResearch(targetCompanyId);
   console.log(`✅ Research Dossier Synthesized (Confidence: ${dossier.confidence}):`);
   console.log(`   Summary: ${dossier.summary}`);
@@ -81,7 +89,7 @@ Old Brickyard Heavy Manufacturing,brickyardmfg.com,Heavy Industrial,2400,Germany
   console.log(`   Draft Body:\n${outreachDraft.body.slice(0, 180)}...`);
 
   // 9. Human Review Workflow
-  console.log('\n[Step 9] Human Review & Governance Workflow (DRAFT -> APPROVED -> SENT)...');
+  console.log('\n[Step 9] Human Review & Governance Workflow (DRAFT -> APPROVED)...');
   const approvedMsg = await ReviewService.approveMessage(
     outreachDraft.messageId,
     undefined,
@@ -91,8 +99,7 @@ Old Brickyard Heavy Manufacturing,brickyardmfg.com,Heavy Industrial,2400,Germany
   );
   console.log(`✅ Message Approved (State: ${approvedMsg.state}, ApprovedAt: ${approvedMsg.approvedAt})`);
 
-  const dispatched = await ReviewService.dispatchMessage(outreachDraft.messageId);
-  console.log(`✅ Message Dispatched (State: ${dispatched.state}, SentAt: ${dispatched.sentAt})`);
+  // Not dispatched: with a mailbox connected, that would send a real email.
 
   // 10. Inbound Response Analysis & Dynamic Re-scoring
   console.log('\n[Step 10] Inbound Response Simulation & Dynamic Re-scoring...');

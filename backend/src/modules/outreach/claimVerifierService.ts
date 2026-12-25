@@ -1,14 +1,18 @@
 import { prisma } from '../../db/prisma.js';
 import logger from '../../shared/logger.js';
 import { createLlmClient, MODELS } from '../research/llmClient.js';
-import type { DraftFact, DraftSentence } from './draftClaims.js';
+import { draftClaims } from './claimGate.js';
+import type { AssembledDraft, DraftFact } from './draftClaims.js';
 import {
   buildVerifierPrompt,
-  claimsToCheck,
   combineVerdicts,
   summarizeChecks,
   uncheckedVerdicts,
+  buildEditPrompt,
+  combineEditVerdicts,
+  EDIT_VERIFIER_VERSION,
   VERIFIER_VERSION,
+  type EditCheck,
   type ClaimCheck,
   type ClaimToCheck,
   type VerifierFact,
@@ -57,9 +61,10 @@ export const verifyClaims = async (claims: ClaimToCheck[], facts: VerifierFact[]
   }
   try {
     const callSpec: ModelCallSpec = {
-        purpose: 'verifier',
-        promptVersion: VERIFIER_VERSION,
-      model: MODELS.fast,
+      purpose: 'verifier',
+      promptVersion: VERIFIER_VERSION,
+      // Not the writer's model: a model is a poor judge of its own mistakes.
+      model: MODELS.deep,
       generationConfig: { temperature: 0, responseMimeType: 'application/json' },
     };
     const response = await generate(callSpec, buildVerifierPrompt(needModel, facts, today));
@@ -76,6 +81,23 @@ export const verifyClaims = async (claims: ClaimToCheck[], facts: VerifierFact[]
   }
 };
 
-/** Verify every claim sentence of a generated draft against its cited facts. */
-export const verifyDraft = async (sentences: DraftSentence[], facts: DraftFact[]): Promise<DraftVerification> =>
-  verifyClaims(claimsToCheck(sentences), await resolveVerifierFacts(facts));
+/** Verify every claim of a generated draft, its subject line included, against its cited facts. */
+export const verifyDraft = async (draft: AssembledDraft, facts: DraftFact[]): Promise<DraftVerification> =>
+  verifyClaims(draftClaims(draft), await resolveVerifierFacts(facts));
+
+/**
+ * Check sentences a person wrote or changed. Unlike generated sentences they
+ * cite nothing, so the checker first decides whether each states anything
+ * about the recipient, and if so judges it against every confirmed fact.
+ * Throws when the checker cannot answer: an unchecked edit is not approved.
+ */
+export const verifyEdits = async (sentences: string[], facts: VerifierFact[], today: Date = new Date()): Promise<EditCheck[]> => {
+  if (sentences.length === 0) return [];
+  const usable = facts.filter((f) => f.kind !== 'inference' && f.kind !== 'unverified_signal');
+  const response = await generate(
+    { purpose: 'verifier.edit', promptVersion: EDIT_VERIFIER_VERSION, model: MODELS.deep, generationConfig: { temperature: 0, responseMimeType: 'application/json' } },
+    buildEditPrompt(sentences, usable, today),
+  );
+  const text = response.text().trim();
+  return combineEditVerdicts(sentences, usable, JSON.parse(text.match(/\[[\s\S]*\]/)?.[0] ?? text));
+};

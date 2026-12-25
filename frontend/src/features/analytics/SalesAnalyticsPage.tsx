@@ -2,7 +2,7 @@ import { useCallback, useEffect, useState } from 'react';
 import { Link } from 'react-router';
 import { AlertCircle, ArrowRight, CheckCircle2, RefreshCw } from 'lucide-react';
 import { api, REJECTION_REASON_LABELS } from '@/shared/api';
-import type { CriteriaPreview, IcpCriterion, LeadItem, ManagerDashboardData, RejectionReason, ReviewReport } from '@/shared/api';
+import type { AttentionCounts, CriteriaPreview, IcpCriterion, ManagerDashboardData, RejectionReason, ReviewReport } from '@/shared/api';
 import { ROUTES } from '@/app/routes';
 import '@/features/analytics/analytics.css';
 
@@ -26,7 +26,7 @@ const ruleText = (rule: IcpCriterion) => {
 export default function SalesAnalyticsPage() {
   const [data, setData] = useState<ManagerDashboardData | null>(null);
   const [review, setReview] = useState<ReviewReport | null>(null);
-  const [fitReviewCount, setFitReviewCount] = useState<number | null>(null);
+  const [attention, setAttention] = useState<AttentionCounts | null>(null);
   const [rules, setRules] = useState<IcpCriterion[]>([]);
   const [ruleEffect, setRuleEffect] = useState<CriteriaPreview | null>(null);
   const [loading, setLoading] = useState(true);
@@ -44,7 +44,7 @@ export default function SalesAnalyticsPage() {
     }
     // Secondary panels: a failure in one must not blank the page.
     api.fetchReviewReport(30).then(setReview).catch(() => setReview(null));
-    api.fetchLeads({ status: 'FIT_REVIEW' }).then((leads: LeadItem[]) => setFitReviewCount(leads.length)).catch(() => setFitReviewCount(null));
+    api.fetchAttention().then(setAttention).catch(() => setAttention(null));
     api.fetchIcp()
       .then(async (icp) => {
         const saved = icp.rules ?? [];
@@ -74,7 +74,11 @@ export default function SalesAnalyticsPage() {
 
   const waiting = [
     { n: outreach.draftsPendingReview, text: `draft${outreach.draftsPendingReview === 1 ? '' : 's'} to review before sending`, to: ROUTES.review },
-    { n: fitReviewCount ?? 0, text: `lead${fitReviewCount === 1 ? '' : 's'} need${fitReviewCount === 1 ? 's' : ''} your fit decision`, to: `${ROUTES.leads}?status=FIT_REVIEW` },
+    { n: attention?.repliesToRead ?? 0, text: `${attention?.repliesToRead === 1 ? 'reply needs' : 'replies need'} a person to read`, to: ROUTES.replies },
+    { n: attention?.unclearSends ?? 0, text: `email${attention?.unclearSends === 1 ? '' : 's'} may or may not have been sent`, to: ROUTES.review },
+    { n: attention?.fitReview ?? 0, text: `lead${attention?.fitReview === 1 ? ' needs' : 's need'} your fit decision`, to: `${ROUTES.leads}?status=FIT_REVIEW` },
+    { n: attention?.needsFacts ?? 0, text: `lead${attention?.needsFacts === 1 ? ' needs' : 's need'} a fact before a draft`, to: `${ROUTES.leads}?status=NEEDS_FACTS` },
+    { n: attention?.stopChecks ?? 0, text: `stopped lead${attention?.stopChecks === 1 ? '' : 's'} to check`, to: ROUTES.quality },
     { n: outreach.approvedReadyToSend, text: `approved draft${outreach.approvedReadyToSend === 1 ? '' : 's'} not sent yet`, to: ROUTES.review },
   ].filter((item) => item.n > 0);
 

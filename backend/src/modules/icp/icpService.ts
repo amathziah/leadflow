@@ -30,6 +30,8 @@ const icpFields = {
   requiredTechnologies: stringList.optional(),
   targetSignals: stringList.optional(),
   minScoreThreshold: z.number().int().min(0).max(100).optional(),
+  /** Leads scoring below this are parked before research; 0 never parks. */
+  parkBelowScore: z.number().int().min(0).max(100).optional(),
   /** Custom criteria; an empty list returns the ICP to the four fixed checks. */
   criteria: criteriaSchema.optional(),
 };
@@ -139,7 +141,9 @@ export class IcpService {
         requiredTechnologies: input.requiredTechnologies || [],
         targetSignals: input.targetSignals || [],
         minScoreThreshold: input.minScoreThreshold ?? 0,
+        ...(input.parkBelowScore !== undefined ? { parkBelowScore: input.parkBelowScore } : {}),
         criteria: input.criteria ?? [],
+        versions: { create: { version: 1, criteria: input.criteria ?? [] } },
         isActive: true,
       },
     });
@@ -159,9 +163,22 @@ export class IcpService {
     if (min > max) throw new BadRequestError('Invalid ICP profile: minEmployees must not exceed maxEmployees');
 
     const { criteria, ...rest } = input;
-    const icp = await prisma.icpProfile.update({
-      where: { id },
-      data: { ...rest, ...(criteria !== undefined ? { criteria: criteria as any } : {}) },
+    const changed = criteria !== undefined && JSON.stringify(criteria) !== JSON.stringify(this.rulesOf(existing));
+    const icp = await prisma.$transaction(async (tx) => {
+      if (changed) {
+        // Keep the outgoing rules too: profiles from before versioning have no row yet.
+        await tx.icpRulesVersion.upsert({
+          where: { icpId_version: { icpId: id, version: existing.rulesVersion } },
+          create: { icpId: id, version: existing.rulesVersion, criteria: (existing.criteria ?? []) as any },
+          update: {},
+        });
+      }
+      const updated = await tx.icpProfile.update({
+        where: { id },
+        data: { ...rest, ...(criteria !== undefined ? { criteria: criteria as any } : {}), ...(changed ? { rulesVersion: { increment: 1 } } : {}) },
+      });
+      if (changed) await tx.icpRulesVersion.create({ data: { icpId: id, version: updated.rulesVersion, criteria: criteria as any } });
+      return updated;
     });
 
     logger.info(`🔄 Updated ICP profile: ${icp.name}`);
@@ -239,8 +256,9 @@ export class IcpService {
     const examples: Record<FitOutcome, Array<{ leadId: string; companyName: string; contact: string; reason: string | null }>> = { QUALIFIED: [], FIT_REVIEW: [], DISQUALIFIED: [] };
     const perCriterion = new Map<string, { failed: number; unknown: number; matched: number }>();
     let changed = 0;
+    const estimated = await QualificationService.estimatedFields([...new Set(leads.flatMap((l) => (l.companyId ? [l.companyId] : [])))]);
     for (const lead of leads) {
-      const fit = evaluateCriteria(QualificationService.subjectFor(lead), criteria);
+      const fit = evaluateCriteria(QualificationService.subjectFor(lead), criteria, estimated.get(lead.companyId ?? ''));
       counts[fit.outcome]++;
       const now = lead.status === 'DISQUALIFIED' ? 'DISQUALIFIED' : lead.status === 'FIT_REVIEW' ? 'FIT_REVIEW' : ['NEW', 'CANDIDATE'].includes(lead.status) ? null : 'QUALIFIED';
       if (now && now !== fit.outcome) changed++;
@@ -255,7 +273,7 @@ export class IcpService {
       for (const r of fit.results) {
         const entry = perCriterion.get(r.id) ?? { failed: 0, unknown: 0, matched: 0 };
         if (r.state === 'failed' || r.state === 'excluded') entry.failed++;
-        else if (r.state === 'unknown') entry.unknown++;
+        else if (r.state === 'unknown' || r.state === 'uncertain') entry.unknown++;
         else if (r.state === 'matched' || r.state === 'passed') entry.matched++;
         perCriterion.set(r.id, entry);
       }

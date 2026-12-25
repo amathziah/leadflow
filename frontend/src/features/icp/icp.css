@@ -112,3 +112,6 @@
 @media (max-width: 720px) {
   .ic-form-row { grid-template-columns: 1fr; }
 }
+
+.ic-cutoff { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; color: var(--text-primary); font-size: 13px; }
+.ic-cutoff span { color: var(--text-secondary); font-size: 12.5px; }

@@ -1,10 +1,14 @@
-import { env } from '../../config/env.js';
-import { createLlmClient, MODELS } from '../research/llmClient.js';
+import { MODELS } from '../research/llmClient.js';
 import { prisma } from '../../db/prisma.js';
 import { FALLBACK_TEMPLATE_VERSION, OUTREACH_PROMPT_VERSION } from './reviewMetrics.js';
-import { assembleDraft, buildDraftPrompt, buildFacts, citationCoverage, fallbackDraft, type AssembledDraft, type DraftSentence } from './draftClaims.js';
+import { assembleDraft, buildDraftPrompt, buildFacts, citationCoverage, confirmedFacts, fallbackDraft, type AssembledDraft, type DraftSentence } from './draftClaims.js';
 import { verifyDraft, type DraftVerification } from './claimVerifierService.js';
-import { VERIFIER_VERSION } from './claimVerifier.js';
+import { summarizeChecks, VERIFIER_VERSION } from './claimVerifier.js';
+import { runClaimGate, type GateResult } from './claimGate.js';
+import { DoNotContactService } from './doNotContactService.js';
+import { isFreshSignal, MIN_DRAFT_FACTS } from '../leads/routing.js';
+import { ReviewService } from './reviewService.js';
+import { AppError } from '../../shared/errors.js';
 import { statusAfterPipelineStage } from '../leads/leadStatus.js';
 import logger from '../../shared/logger.js';
 import { SellerProfileService } from '../seller/sellerProfileService.js';
@@ -40,6 +44,19 @@ export interface GeneratedOutreach {
   citationCoverage: number | null;
   /** Verdict per claim sentence, from the claim verifier. */
   verification: DraftVerification;
+  /** Why it cannot be approved as it stands, or null. */
+  holdReason: string | null;
+  rewrites: number;
+  /** Statements taken out because they failed the fact check. */
+  removedClaims: string[];
+}
+
+/** Too few confirmed facts to write from. The lead waits for a person to add one, or to park it. */
+export class NotEnoughFactsError extends AppError {
+  constructor(readonly found: number) {
+    super(`There ${found === 1 ? 'is 1 confirmed fact' : `are ${found} confirmed facts`} about this company; a draft needs ${MIN_DRAFT_FACTS}. Add a fact with its source, or park the lead.`, 409);
+    this.name = 'NotEnoughFactsError';
+  }
 }
 
 export class PersonalizationService {
@@ -63,12 +80,11 @@ export class PersonalizationService {
       include: {
         company: {
           include: {
-            // Evidenced first (enum order), then newest.
-            signals: { orderBy: [{ verification: 'asc' }, { detectedAt: 'desc' }], take: 10 },
+            signals: { where: { verification: 'EVIDENCED' }, orderBy: { detectedAt: 'desc' }, take: 20 },
             researchDossiers: { orderBy: { generatedAt: 'desc' }, take: 1 },
           },
         },
-        memoryItems: { orderBy: { timestamp: 'desc' }, take: 5 },
+        facts: { orderBy: { createdAt: 'asc' } },
       },
     });
 
@@ -80,14 +96,11 @@ export class PersonalizationService {
     const seller = await SellerProfileService.get();
     const signals = company.signals;
     const dossier = company.researchDossiers[0];
-    const contactName = lead.firstName || lead.fullName?.split(' ')[0] || 'there';
-    const contactRole = lead.role || lead.contactRole || 'Finance Leader';
+    const contactName = lead.firstName || (lead.fullName?.includes(' @ ') ? null : lead.fullName?.split(' ')[0]) || 'there';
+    const contactRole = lead.role || lead.contactRole || 'role not known';
 
-    // When any signal is evidenced (quoted from a stored page), draft from
-    // evidenced signals only; unverified model-memory signals are used only
-    // when nothing better exists, and are labelled as such in the prompt.
-    const evidenced = signals.filter((s) => s.verification === 'EVIDENCED');
-    const topSignals = (evidenced.length > 0 ? evidenced : signals).slice(0, 3);
+    // Only signals quoted from a stored page, and only while they are recent.
+    const topSignals = signals.filter((sig) => isFreshSignal(sig)).slice(0, 3);
     const usedSignals = topSignals.map((s) => ({
       signalId: s.id,
       headline: s.headline,
@@ -102,7 +115,20 @@ export class PersonalizationService {
       contactRole: lead.role || lead.contactRole,
       signals: topSignals,
       dossier,
+      added: lead.facts,
     });
+
+    if (!options.dryRun) {
+      // Nobody writes to a listed address, so nothing is spent drafting to one.
+      if (lead.email) await DoNotContactService.assertAllowed(lead.email, lead.orgId);
+      const confirmed = confirmedFacts(facts).length;
+      if (confirmed < MIN_DRAFT_FACTS) {
+        await ReviewService.supersedeOpenDrafts(lead.id, 'There are no longer enough confirmed facts for this draft.');
+        await prisma.lead.update({ where: { id: lead.id }, data: { status: statusAfterPipelineStage(lead.status, 'NEEDS_FACTS') } });
+        throw new NotEnoughFactsError(confirmed);
+      }
+    }
+
     const writerArgs = {
       contactName, contactRole, companyName: company.name, facts,
       sellerName: seller?.companyName ?? null,
@@ -110,35 +136,51 @@ export class PersonalizationService {
       seller: seller ? { companyName: seller.companyName, offer: seller.offer } : null,
     };
 
-    let draft: AssembledDraft;
+    let gate: GateResult;
     let generatedBy: 'llm' | 'fallback' = 'llm';
     let fallbackReason: string | undefined;
 
-    try {
-      const callSpec: ModelCallSpec = {
-        purpose: 'draft',
-        promptVersion: OUTREACH_PROMPT_VERSION,
-        model: MODELS.fast,
-        generationConfig: { temperature: 0.3, responseMimeType: 'application/json' },
+    // Any change to this prompt must bump OUTREACH_PROMPT_VERSION (reviewMetrics.ts),
+    // so review results stay comparable per prompt version.
+    const callSpec: ModelCallSpec = {
+      purpose: 'draft',
+      promptVersion: OUTREACH_PROMPT_VERSION,
+      model: MODELS.fast,
+      generationConfig: { temperature: 0.3, responseMimeType: 'application/json' },
+    };
+    const write = async (rewrite?: { subject: string; body: string; problems: string[] }): Promise<AssembledDraft> => {
+      const ask = async () => {
+        const text = (await generate(callSpec, buildDraftPrompt({ ...writerArgs, rewrite }))).text().trim();
+        return assembleDraft(JSON.parse(text.match(/\{[\s\S]*\}/)?.[0] ?? text), facts);
       };
-      // Any change to this prompt must bump OUTREACH_PROMPT_VERSION (reviewMetrics.ts),
-      // so review results stay comparable per prompt version.
-      const response = await generate(callSpec, buildDraftPrompt(writerArgs));
-      const text = response.text().trim();
-      draft = assembleDraft(JSON.parse(text.match(/\{[\s\S]*\}/)?.[0] ?? text), facts);
-      if (draft.problems.length > 0) logger.warn(`Draft for ${company.name} repaired: ${draft.problems.join('; ')}`);
+      const written = await ask().catch((err) => {
+        throwIfDependencyDown(err, 'Outreach drafting model');
+        // An unusable answer is worth one more try; a missing key is not.
+        if (err?.name === 'MissingApiKeyError') throw err;
+        return ask();
+      });
+      if (written.problems.length > 0) logger.warn(`Draft for ${company.name} repaired: ${written.problems.join('; ')}`);
+      return written;
+    };
+
+    try {
+      gate = await runClaimGate({ facts, neutralSubject: `${company.name}: quick question`, write, verify: (d) => verifyDraft(d, facts) });
     } catch (err: any) {
       throwIfDependencyDown(err, 'Outreach drafting model');
       generatedBy = 'fallback';
       fallbackReason = err.message;
-      logger.warn(`AI personalization failed (${err.message}). Using the cited fallback template.`);
-      // Deterministic, and it cites the facts it uses, like the model's draft.
-      draft = fallbackDraft(writerArgs);
+      logger.warn(`AI personalization failed (${err.message}). Storing the template for a person to rewrite.`);
+      gate = {
+        draft: fallbackDraft(writerArgs),
+        verification: { checks: [], summary: summarizeChecks([]) },
+        rewrites: 0,
+        removed: [],
+        hold: 'This is a template, not a written draft: the model could not be used. Rewrite it before approving.',
+      };
     }
+    const { draft, verification } = gate;
     const { subject, body } = draft;
     const coverage = citationCoverage(draft.sentences);
-    // A second, separate model call judges each claim against its sources.
-    const verification = await verifyDraft(draft.sentences, facts);
     const explanation = usedSignals.length > 0
       ? `Outreach based on ${usedSignals.length} detected signals (check before sending): ${topSignals.map((s) => s.headline).join('; ')}`
       : `Outreach generated from company profile for ${company.name}`;
@@ -147,6 +189,7 @@ export class PersonalizationService {
       return {
         messageId: null, channel, subject, body, state: OutreachState.DRAFT, usedSignals, explanation,
         generatedBy, fallbackReason, claims: draft.sentences, citationCoverage: coverage, verification,
+        holdReason: gate.hold, rewrites: gate.rewrites, removedClaims: gate.removed,
       };
     }
 
@@ -182,6 +225,8 @@ export class PersonalizationService {
           unsupportedClaims: verification.summary.unsupported + verification.summary.contradicted,
           verifiedAt: verification.summary.claims > verification.summary.unchecked ? new Date() : null,
           verifierVersion: VERIFIER_VERSION,
+          holdReason: gate.hold,
+          rewrites: gate.rewrites,
           generatedBy,
           model: generatedBy === 'llm' ? MODELS.fast : null,
           promptVersion: generatedBy === 'llm' ? OUTREACH_PROMPT_VERSION : FALLBACK_TEMPLATE_VERSION,
@@ -210,6 +255,8 @@ export class PersonalizationService {
           supersededDrafts: superseded.count,
           usedSignals,
           generatedBy,
+          ...(gate.removed.length ? { removedClaims: gate.removed } : {}),
+          ...(gate.hold ? { holdReason: gate.hold } : {}),
           ...(fallbackReason ? { fallbackReason } : {}),
           model: MODELS.fast,
         },
@@ -231,6 +278,9 @@ export class PersonalizationService {
       claims: draft.sentences,
       citationCoverage: coverage,
       verification,
+      holdReason: gate.hold,
+      rewrites: gate.rewrites,
+      removedClaims: gate.removed,
     };
   }
 }

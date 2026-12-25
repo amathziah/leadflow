@@ -16,9 +16,9 @@
  *
  * Then a resume check (a retried job skips the stages an earlier attempt
  * completed), a budget check (a spent budget stops a run before any model
- * call, and the worker does not retry it), and a deferral check: a job that fails because a dependency is down is
- * put back later without using an attempt, and goes to the dead-letter
- * queue once it has been deferred MAX_DEFERRALS times.
+ * call, and the worker does not retry it), and a deferral check: a job that
+ * fails because a dependency is down is put back later without using an
+ * attempt. It keeps waiting, and people are told after a day.
  *
  * Every phase must end with every job COMPLETED, no job ever running in two
  * places at once, and no job run more than once unless the worker running it
@@ -31,7 +31,7 @@ import { JobStatus } from '@prisma/client';
 import { prisma } from '../../src/db/prisma.js';
 import logger from '../../src/shared/logger.js';
 import { STRESS_QUEUE } from './stressShared.js';
-import { deferralMs, MAX_DEFERRALS, QueueWorker, type JobOutcome } from '../../src/modules/jobs/queueWorker.js';
+import { deferralMs, OUTAGE_ALERT_MS, QueueWorker, type JobOutcome } from '../../src/modules/jobs/queueWorker.js';
 import { DependencyUnavailableError } from '../../src/shared/dependencyErrors.js';
 import { runJournaledStep } from '../../src/modules/runtime/stepJournal.js';
 import { BudgetExceededError, generate } from '../../src/modules/runtime/modelGateway.js';
@@ -328,12 +328,12 @@ const checkDeferrals = async (orgId: string): Promise<string[]> => {
   if (row.deferrals !== 1) failures.push(`deferrals ${row.deferrals}, expected 1`);
   if (Math.abs(row.waitMs - deferralMs(0)) > 5000) failures.push(`deferred ${row.waitMs} ms, expected about ${deferralMs(0)}`);
 
-  // 2. Out of deferrals: dead-letter, with the reason.
-  await prisma.jobQueueItem.update({ where: { id: job.id }, data: { deferrals: MAX_DEFERRALS, scheduledAt: new Date() } });
+  // 2. A day into the outage: still waiting, never dead-lettered, and flagged once.
+  await prisma.jobQueueItem.update({ where: { id: job.id }, data: { deferrals: 40, firstDeferredAt: new Date(Date.now() - OUTAGE_ALERT_MS - 60000), scheduledAt: new Date() } });
   const last = await runOnce((o) => o.job.id === job.id, outage);
   const final = await prisma.jobQueueItem.findUniqueOrThrow({ where: { id: job.id } });
-  if (last?.type !== 'dead-letter' || final.status !== JobStatus.DLQ) failures.push(`after ${MAX_DEFERRALS} deferrals: ${last?.type}/${final.status}, expected dead-letter`);
-  if (!final.lastError?.includes('stayed unavailable')) failures.push(`dead-letter reason missing: ${final.lastError}`);
+  if (last?.type !== 'deferred' || final.status !== JobStatus.WAITING) failures.push(`after a day of outage: ${last?.type}/${final.status}, expected deferred/WAITING`);
+  if (!final.outageAlertedAt) failures.push('nobody was told about a day-long outage');
 
   await prisma.jobQueueItem.delete({ where: { id: job.id } });
   return failures;
@@ -443,7 +443,7 @@ const main = async () => {
 
   console.log('\n▶ deferral: an outage puts a job back without using an attempt');
   const deferral = await checkDeferrals(org.id);
-  console.log(deferral.length ? deferral.map((f) => `  ✗ ${f}`).join('\n') : `  deferred, then dead-lettered after ${MAX_DEFERRALS} deferrals`);
+  console.log(deferral.length ? deferral.map((f) => `  ✗ ${f}`).join('\n') : '  deferred, still waiting after a day, and people told');
   if (deferral.length) results.push({ ...results[0], name: 'deferral', failures: deferral });
 
   const base = results[0];

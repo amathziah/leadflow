@@ -1,4 +1,6 @@
-export type TriageIntent = 'INTERESTED' | 'FOLLOW_UP' | 'NOT_INTERESTED' | 'UNSUBSCRIBE';
+import type { ReplyIntent } from '@/shared/api';
+
+export type TriageIntent = ReplyIntent;
 
 export type TriageResult = {
   classification: TriageIntent;
@@ -8,6 +10,10 @@ export type TriageResult = {
   newLeadStatus: string;
   reScoredTotal: number;
   previousScore: number | null;
+  decidedBy: 'rule' | 'model' | 'person';
+  /** Nobody is sure yet: a person must say what it means. */
+  needsReview: boolean;
+  responseId: string;
 };
 
 export type TimelineEvent = {

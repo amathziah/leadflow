@@ -96,7 +96,8 @@ export interface FitSubject {
 }
 
 export type FitOutcome = 'QUALIFIED' | 'FIT_REVIEW' | 'DISQUALIFIED';
-export type CriterionState = 'passed' | 'failed' | 'unknown' | 'excluded' | 'matched' | 'not_matched';
+/** `uncertain`: the rule failed, but on an estimated value, so a person looks. */
+export type CriterionState = 'passed' | 'failed' | 'unknown' | 'uncertain' | 'excluded' | 'matched' | 'not_matched';
 
 export interface CriterionResult {
   id: string;
@@ -109,6 +110,8 @@ export interface CriterionResult {
   value: string | null;
   reason: string;
   points?: number;
+  /** Where an estimated value came from; absent when it was imported or confirmed. */
+  estimatedBy?: string;
 }
 
 export interface FitEvaluation {
@@ -188,8 +191,15 @@ const meets = (c: Criterion, field: string, value: string | number | string[]): 
 
 const shown = (value: string | number | string[]) => (Array.isArray(value) ? value.join(', ') : String(value));
 
-/** Applies criteria to one lead. Pure and deterministic: no model, no database. */
-export const evaluateCriteria = (subject: FitSubject, criteria: Criterion[]): FitEvaluation => {
+/**
+ * Applies criteria to one lead. Pure and deterministic: no model, no database.
+ *
+ * `estimated` names the fields whose value was inferred (by the enrichment
+ * model or the classifier) and by what. A rule that fails on imported data
+ * stops the lead; one that fails on an estimate only asks a person to look,
+ * because the estimate may be what is wrong.
+ */
+export const evaluateCriteria = (subject: FitSubject, criteria: Criterion[], estimated: ReadonlyMap<string, string> = new Map()): FitEvaluation => {
   const results: CriterionResult[] = [];
   const reasons: string[] = [];
   const disqualificationReasons: string[] = [];
@@ -202,7 +212,8 @@ export const evaluateCriteria = (subject: FitSubject, criteria: Criterion[]): Fi
     const label = c.label?.trim() || describeCriterion(c);
     const name = fieldLabel(c.field);
     const value = rawValue(subject, c.field);
-    const base = { id: c.id, label, kind: c.kind, field: c.field, value: value === null ? null : shown(value) };
+    const estimatedBy = estimated.get(c.field);
+    const base = { id: c.id, label, kind: c.kind, field: c.field, value: value === null ? null : shown(value), ...(value !== null && estimatedBy ? { estimatedBy } : {}) };
 
     if (c.kind === 'nice') {
       const weight = c.weight ?? 10;
@@ -218,6 +229,12 @@ export const evaluateCriteria = (subject: FitSubject, criteria: Criterion[]): Fi
 
     if (c.kind === 'exclude') {
       const hit = value !== null && meets(c, c.field, value);
+      if (hit && estimatedBy) {
+        const doubt = `${name} '${shown(value!)}' would exclude this lead (${label}), but that value is unconfirmed (${estimatedBy})`;
+        results.push({ ...base, state: 'uncertain', passed: false, reason: doubt });
+        reviewReasons.push(doubt);
+        continue;
+      }
       const reason = hit ? `Excluded: ${name} '${shown(value!)}' (${label})` : value === null ? `${name} unknown; exclusion not triggered` : `${name} '${shown(value)}' is not excluded`;
       results.push({ ...base, state: hit ? 'excluded' : 'passed', passed: !hit, reason });
       (hit ? disqualificationReasons : reasons).push(reason);
@@ -241,6 +258,12 @@ export const evaluateCriteria = (subject: FitSubject, criteria: Criterion[]): Fi
       const v = roleVerdict(String(value), c.values ?? []);
       if (v.former) reason = `Role '${shown(value)}' describes a position the contact no longer holds`;
       else if (v.support) reason = `Role '${shown(value)}' appears to support a decision maker rather than be one`;
+    }
+    if (!ok && estimatedBy) {
+      const doubt = `${reason}, but that value is unconfirmed (${estimatedBy})`;
+      results.push({ ...base, state: 'uncertain', passed: false, reason: doubt });
+      reviewReasons.push(doubt);
+      continue;
     }
     results.push({ ...base, state: ok ? 'passed' : 'failed', passed: ok, reason });
     (ok ? reasons : disqualificationReasons).push(reason);

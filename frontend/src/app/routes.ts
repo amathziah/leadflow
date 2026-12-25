@@ -11,6 +11,9 @@ export const ROUTES = {
   repliesLead: (leadId: string) => `/replies/${encodeURIComponent(leadId)}`,
   icp: '/icp',
   analytics: '/analytics',
+  email: '/email',
+  doNotContact: '/do-not-contact',
+  quality: '/quality',
 } as const;
 
 /**

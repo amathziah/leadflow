@@ -73,6 +73,10 @@ const bootstrap = async () => {
     const { ModelHealthService } = await import('./modules/health/modelHealthService.js');
     ModelHealthService.start();
 
+    // Inboxes and parked leads, every few minutes.
+    const { startMaintenance } = await import('./modules/jobs/maintenance.js');
+    startMaintenance();
+
     const port = env.PORT;
     server = app.listen(port, () => {
       logger.info(`⚡ [Server] Running in ${env.NODE_ENV} mode on port ${port}`);
@@ -96,6 +100,8 @@ process.on('unhandledRejection', (reason) => {
 
 const gracefulShutdown = async (exitCode = 0) => {
   logger.info('🔌 Initiating graceful shutdown...');
+  const { stopMaintenance } = await import('./modules/jobs/maintenance.js');
+  stopMaintenance();
   const { QueueService } = await import('./modules/jobs/queueService.js');
   await QueueService.stopWorker();
   await shutdownTelemetry();

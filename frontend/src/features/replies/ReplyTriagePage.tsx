@@ -5,9 +5,10 @@ import type { LucideIcon } from 'lucide-react';
 import type { ReactNode } from 'react';
 import { ROUTES } from '@/app/routes';
 import { api } from '@/shared/api';
-import type { LeadItem } from '@/shared/api';
+import type { AwaitingReply, LeadItem, ReplyIntent } from '@/shared/api';
 import { CONTACTED, statusMeta } from '@/features/leads/leadStatus';
 import LeadListItem from '@/features/leads/components/LeadListItem';
+import AwaitingReplies from '@/features/replies/components/AwaitingReplies';
 import ReplyComposer from '@/features/replies/components/ReplyComposer';
 import TriageOutcome from '@/features/replies/components/TriageOutcome';
 import { Activity, Conversation } from '@/features/replies/components/ReplyHistory';
@@ -44,6 +45,45 @@ export default function ReplyTriagePage() {
   const [error, setError] = useState<string | null>(null);
   const [result, setResult] = useState<TriageResult | null>(null);
   const [timeline, setTimeline] = useState<TimelineData | null>(null);
+  const [awaiting, setAwaiting] = useState<AwaitingReply[]>([]);
+  const [checking, setChecking] = useState(false);
+  const [notice, setNotice] = useState<string | null>(null);
+
+  const loadAwaiting = () => api.fetchAwaitingReplies().then(setAwaiting).catch(() => setAwaiting([]));
+  useEffect(() => { void loadAwaiting(); }, []);
+
+  const handleDecide = async (reply: AwaitingReply, intent: ReplyIntent) => {
+    setError(null);
+    try {
+      await api.decideReply(reply.id, intent);
+      await loadAwaiting();
+      setResult(null);
+      setLeadLoadAttempt((n) => n + 1);
+      setTimelineLoadAttempt((n) => n + 1);
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'The answer could not be saved.');
+    }
+  };
+
+  /** Reads the connected inboxes now instead of waiting for the next check. */
+  const handleReadInboxes = async () => {
+    setChecking(true);
+    setError(null);
+    setNotice(null);
+    try {
+      const inboxes = (await api.readInboxes()).filter((a) => a.inbox.host);
+      const failed = inboxes.filter((a) => a.inbox.error);
+      if (failed.length) setError(failed.map((a) => `${a.email}: ${a.inbox.error}`).join(' '));
+      else setNotice(inboxes.length ? `Checked ${inboxes.map((a) => a.email).join(', ')}.` : 'No mailbox is set up for reading. Add its incoming mail server on the Email accounts page, or log replies by hand below.');
+      await loadAwaiting();
+      setLeadLoadAttempt((n) => n + 1);
+      setTimelineLoadAttempt((n) => n + 1);
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'The inboxes could not be read.');
+    } finally {
+      setChecking(false);
+    }
+  };
 
   const counts = useMemo(
     () => Object.fromEntries(FILTERS.map((f) => [f.value, leads.filter((lead) => inFilter(lead, f.value)).length])) as Record<Filter, number>,
@@ -132,6 +172,7 @@ export default function ReplyTriagePage() {
         setTimelineError('The reply was classified, but the history could not be refreshed.');
       }
       setTimelineLoadedFor(id);
+      void loadAwaiting();
     } catch (err) {
       setError(err instanceof Error ? err.message : 'The reply could not be classified.');
     } finally {
@@ -147,12 +188,15 @@ export default function ReplyTriagePage() {
       <header className="lf-toolbar">
         <div className="lf-title">
           <h1>Reply triage</h1>
-          <span>Log a lead's reply; the model labels the intent and updates the lead.</span>
+          <span>Read from your mailboxes every five minutes, or logged by hand.</span>
         </div>
         <div className="lf-search">
           <Search size={15} aria-hidden="true" />
           <input type="search" value={search} onChange={(event) => setSearch(event.target.value)} placeholder="Search name, company, email or role" aria-label="Search leads" />
           {search && <button type="button" className="lf-icon-btn" onClick={() => setSearch('')} aria-label="Clear search"><X size={14} /></button>}
+        </div>
+        <div className="lf-toolbar-actions">
+          <button type="button" className="btn btn-secondary" disabled={checking} onClick={handleReadInboxes}><RefreshCw size={15} className={checking ? 'animate-spin' : ''} /> Check now</button>
         </div>
       </header>
 
@@ -163,6 +207,15 @@ export default function ReplyTriagePage() {
           </button>
         ))}
       </nav>
+
+      {awaiting.length > 0 && <AwaitingReplies key={awaiting[0].id} replies={awaiting} onOpen={handleSelectLead} onDecide={handleDecide} />}
+
+      {notice && (
+        <div className="lf-callout tone-active" role="status">
+          <Inbox size={16} /><div><p>{notice}</p></div>
+          <button type="button" className="lf-icon-btn" onClick={() => setNotice(null)} aria-label="Dismiss"><X size={14} /></button>
+        </div>
+      )}
 
       {error && (
         <div className="lf-callout tone-stop" role="alert">

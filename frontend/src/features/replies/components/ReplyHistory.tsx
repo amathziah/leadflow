@@ -1,7 +1,7 @@
 import { useState } from 'react';
 import { ArrowDownLeft, ArrowUpRight, LineChart, Zap, Cog } from 'lucide-react';
 import type { TimelineData, TimelineEvent } from '@/features/replies/types';
-import { INTENTS } from '@/features/replies/intents';
+import { DECIDED_BY, INTENTS } from '@/features/replies/intents';
 
 const when = (value: string) => {
   const date = new Date(value);
@@ -42,7 +42,7 @@ export function Conversation({ timeline, contact }: { timeline: TimelineData; co
 }
 
 function Message({ event, contact }: { event: TimelineEvent; contact: string }) {
-  const meta = (event.metadata ?? {}) as { state?: string; intent?: string; reasoning?: string };
+  const meta = (event.metadata ?? {}) as { state?: string; intent?: string; reasoning?: string; decidedBy?: keyof typeof DECIDED_BY; needsReview?: boolean };
   if (event.type === 'RESPONSE_RECEIVED') {
     const intent = meta.intent ? INTENTS[meta.intent as keyof typeof INTENTS] : undefined;
     return (
@@ -50,7 +50,8 @@ function Message({ event, contact }: { event: TimelineEvent; contact: string }) 
         <header>
           <ArrowDownLeft size={13} aria-hidden="true" />
           <strong>{contact}</strong>
-          {intent && <span className={`lf-status tone-${intent.tone}`}><i aria-hidden="true" />{intent.title}</span>}
+          {intent && <span className={`lf-status tone-${intent.tone}`}><i aria-hidden="true" />{meta.needsReview ? `${intent.title}?` : intent.title}</span>}
+          {meta.decidedBy && <span className="lf-chip">{meta.needsReview ? 'needs a person' : DECIDED_BY[meta.decidedBy]}</span>}
           <time dateTime={event.timestamp}>{when(event.timestamp)}</time>
         </header>
         <p>{event.detail}</p>

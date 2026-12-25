@@ -11,6 +11,13 @@ export class AppError extends Error {
   }
 }
 
+/** An error whose details the UI shows as a list. */
+export class DetailedError extends AppError {
+  constructor(message: string, statusCode: number, readonly details: unknown) {
+    super(message, statusCode);
+  }
+}
+
 export class BadRequestError extends AppError {
   constructor(message = 'Bad Request') {
     super(message, 400);

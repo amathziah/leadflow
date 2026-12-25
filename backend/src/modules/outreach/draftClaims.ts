@@ -14,6 +14,8 @@ export type FactKind =
   | 'evidence'
   /** A signal from model memory; nothing stored to check it against. */
   | 'unverified_signal'
+  /** Added by a person, with where it came from. */
+  | 'person'
   /** Data from the lead's import or enrichment record. */
   | 'record'
   /** Written by the research model: a hypothesis, not a fact. */
@@ -67,6 +69,8 @@ interface FactInputs {
     evidenceDate: Date | null;
   }>;
   dossier?: { summary: string | null; painPoints: unknown; rawToolOutputs?: unknown } | null;
+  /** Facts a person added to the lead, each with its source. */
+  added?: Array<{ text: string; sourceUrl: string; createdAt: Date }>;
 }
 
 /** Facts the research worker confirmed, each with a quote verified on a stored page. */
@@ -86,7 +90,7 @@ const FIELD_LABELS: Record<string, string> = {
 };
 
 /** The numbered facts a draft may cite: signals first, then record data, then inferences. */
-export const buildFacts = ({ company, contactRole, signals, dossier }: FactInputs): DraftFact[] => {
+export const buildFacts = ({ company, contactRole, signals, dossier, added = [] }: FactInputs): DraftFact[] => {
   const facts: Omit<DraftFact, 'id'>[] = [];
   for (const s of signals) {
     const evidenced = s.verification === 'EVIDENCED';
@@ -109,6 +113,7 @@ export const buildFacts = ({ company, contactRole, signals, dossier }: FactInput
       sourceUrl: f.url, chunkId: f.chunkId, quote: f.quote, date: f.publishedAt,
     });
   }
+  for (const f of added) facts.push({ kind: 'person', text: f.text, sourceUrl: f.sourceUrl, date: f.createdAt.toISOString().slice(0, 10) });
   const profile = [
     company.industry && `${company.name} is in ${company.industry}`,
     company.employeeCount && `${company.name} has about ${company.employeeCount} employees`,
@@ -123,14 +128,22 @@ export const buildFacts = ({ company, contactRole, signals, dossier }: FactInput
   return facts.map((f, i) => ({ id: `F${i + 1}`, ...f }));
 };
 
+/** Facts a draft can stand on: quoted from a stored page, or added by a person with a source. */
+export const confirmedFacts = (facts: DraftFact[]) => facts.filter((f) => f.kind === 'evidence' || f.kind === 'person');
+
 const KIND_LABEL: Record<FactKind, string> = {
-  evidence: 'VERIFIED: quoted from the company website',
+  evidence: 'VERIFIED: quoted from a web page',
+  person: 'VERIFIED: added by our own team',
   unverified_signal: 'UNVERIFIED: model memory, phrase cautiously',
   record: 'RECORD: from the lead record',
   inference: 'HYPOTHESIS: from research, not a fact; never state as fact',
 };
 
-/** Prompt outreach-v4: the email as cited sentences, returned as JSON; our offer only from the seller profile. */
+/** The longest an email may be. */
+export const MAX_WORDS = 120;
+export const wordCount = (text: string) => (text.trim() ? text.trim().split(/\s+/).length : 0);
+
+/** Prompt outreach-v5: the email as cited sentences, returned as JSON; our offer only from the seller profile. */
 export const buildDraftPrompt = (args: {
   contactName: string;
   contactRole: string;
@@ -140,6 +153,8 @@ export const buildDraftPrompt = (args: {
   sellerName?: string | null;
   /** The OUR OFFER section (SellerProfileService.promptBlock): the only text the email may use about what we sell. */
   offerBlock?: string;
+  /** On the one rewrite: the first draft and what was wrong with it. */
+  rewrite?: { subject: string; body: string; problems: string[] };
 }) => `You are an enterprise B2B sales copywriter${args.sellerName ? ` writing on behalf of ${args.sellerName}` : ''}. Write a short, personalised outreach email to ${args.contactName} (${args.contactRole}) at ${args.companyName}.
 
 ${args.offerBlock ?? 'OUR OFFER: not configured.\nDo NOT name or describe any product, service, company capability, customer or result of ours.'}
@@ -151,9 +166,16 @@ RULES:
 1. Every sentence that states something about ${args.companyName} or ${args.contactName} is a "claim" and MUST cite the fact ids it relies on. Do not state anything about them that the cited facts do not say. No invented numbers, customers, peers or events.
 2. Prefer VERIFIED facts. Phrase UNVERIFIED facts cautiously ("I understand…"). Never present a HYPOTHESIS as fact.
 3. Sentences about what we offer are "offer" and may use ONLY the OUR OFFER section; if it is not configured, write no offer sentence. The request for a call is "cta"; "Hi …" is "greeting"; a sign-off is "closing". These cite nothing.
-4. No generic fluff ("I hope you are well", "your company is growing"). Under 120 words. One clear, low-friction call to action.
+4. No generic fluff ("I hope you are well", "your company is growing"). At most ${MAX_WORDS} words in all. One clear, low-friction call to action.
 5. No placeholders such as [Name] or {{company}}.
-
+${args.rewrite ? `
+This is a REWRITE. A checker refused parts of the previous draft. Fix every problem: say only what the cited facts say, or leave the statement out.
+PREVIOUS DRAFT
+Subject: ${args.rewrite.subject}
+${args.rewrite.body}
+PROBLEMS
+${args.rewrite.problems.map((p) => `- ${p}`).join('\n')}
+` : ''}
 Return ONLY JSON:
 {"subject": "subject line",
  "paragraphs": [
@@ -226,6 +248,21 @@ export const fallbackDraft = (args: {
   ];
   const subject = headline ? `${args.companyName}: ${headline.slice(0, 60)}` : `${args.companyName}: quick question`;
   return assembleDraft({ subject, paragraphs }, args.facts);
+};
+
+/**
+ * The draft without the sentences at these indexes: paragraphs, order and
+ * offsets are rebuilt from what is left.
+ */
+export const removeSentences = (draft: AssembledDraft, remove: ReadonlySet<number>, facts: DraftFact[]): AssembledDraft => {
+  const paragraphs: DraftSentence[][] = [];
+  draft.sentences.forEach((s, i) => {
+    const previous = draft.sentences[i - 1];
+    // A paragraph break is anything but a single space before the sentence.
+    if (!previous || draft.body.slice(previous.end, s.start) !== ' ') paragraphs.push([]);
+    if (!remove.has(i)) paragraphs[paragraphs.length - 1].push(s);
+  });
+  return assembleDraft({ subject: draft.subject, paragraphs: paragraphs.filter((p) => p.length > 0) }, facts);
 };
 
 /** Share of claim sentences that cite at least one fact; null when there are no claims. */

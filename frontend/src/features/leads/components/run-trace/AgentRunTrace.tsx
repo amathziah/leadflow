@@ -80,7 +80,10 @@ export function SignalCollection({ details }: { details?: StageDetails }) {
   if (details.evidenceMode === 'evidence') {
     rows.push(['Excerpts shown to the model', `${details.excerptsShown ?? 0}${from ? ` (${from.website} from the company's site, ${from.news} from news)` : ''}`]);
     rows.push(['Signals', `${details.evidencedSignals ?? 0} quoted word for word from a stored page${refused ? ` · ${refused} refused (quote not found)` : ''}`]);
+  } else if (details.evidenceMode === 'none') {
+    rows.push(['Signals', `None${details.noEvidenceReason ? `: ${details.noEvidenceReason}` : ': no stored page to quote from'}`]);
   } else if (details.evidenceMode) {
+    // Runs from before signals had to be quoted.
     rows.push(['Signals', `${details.signalCount ?? 0} from model memory, unverified${details.noEvidenceReason ? `: no stored evidence (${details.noEvidenceReason})` : ''}`]);
   }
   if (!rows.length) return null;
@@ -99,7 +102,8 @@ export function DraftFactCheck({ details }: { details?: StageDetails }) {
   if (!details) return null;
   const verdicts = details.claimVerdicts as { claims: number; supported: number; unsupported: number; contradicted: number; unchecked: number } | undefined;
   const flagged = Array.isArray(details.flaggedClaims) ? (details.flaggedClaims as Array<{ verdict: string; text: string; reason?: string }>) : [];
-  if (!verdicts && !details.verifierError && !flagged.length) return null;
+  const removed = Array.isArray(details.removedClaims) ? (details.removedClaims as string[]) : [];
+  if (!verdicts && !details.verifierError && !flagged.length && !removed.length) return null;
   return (
     <>
       {verdicts && (
@@ -109,6 +113,12 @@ export function DraftFactCheck({ details }: { details?: StageDetails }) {
           {verdicts.contradicted ? ` · ${verdicts.contradicted} contradicted` : ''}
           {verdicts.unchecked ? ` · ${verdicts.unchecked} not checked` : ''}
         </p>
+      )}
+      {details.rewrites === 1 && <p className="agent-trace-factcheck">Rewritten once after the first check found a problem.</p>}
+      {removed.length > 0 && (
+        <ul className="agent-trace-detail-list">
+          {removed.map((text) => <li key={text}><span><strong>Removed, not supported: {text}</strong></span></li>)}
+        </ul>
       )}
       {typeof details.verifierError === 'string' && <p className="agent-trace-fallback">Fact-check unavailable: {details.verifierError}</p>}
       {flagged.length > 0 && (

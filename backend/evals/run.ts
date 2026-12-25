@@ -5,6 +5,9 @@ import { runOutreachQualityEval } from './outreachQualityEval.js';
 import { QUALIFICATION_CASES, EVAL_ICP, type QualificationCase } from './datasets/qualification.js';
 import { EXTENDED_QUALIFICATION_CASES } from './datasets/qualificationExtended.js';
 import { num, pct } from './lib/metrics.js';
+import { submit } from './lib/baseline.js';
+import { OUTREACH_PROMPT_VERSION } from '../src/modules/outreach/reviewMetrics.js';
+import { MODELS } from '../src/modules/research/llmClient.js';
 
 /**
  * Evaluation entry point.
@@ -117,6 +120,21 @@ const main = async () => {
       );
     }
     process.exit(1);
+  }
+
+  // Tier 2 counts only when the model wrote every draft; a run on templates measures nothing.
+  if (!outreach.skipped && outreach.fallbackRate === 0 && outreach.llmSampleSize > 0) {
+    const worse = submit('outreach', {
+      version: OUTREACH_PROMPT_VERSION, model: MODELS.fast, measuredAt: new Date().toISOString(),
+      metrics: {
+        groundingRate: outreach.groundingRate ?? 0, citationCoverage: outreach.citationCoverage ?? 0,
+        fluffRate: outreach.fluffRate ?? 1, placeholderRate: outreach.placeholderRate ?? 1, generationFailureRate: outreach.generationFailureRate ?? 1,
+      },
+    });
+    if (worse.length) {
+      console.error(`\nFAIL: outreach is worse than the accepted version: ${worse.join('; ')}.`);
+      process.exit(1);
+    }
   }
   console.log('\nPASS');
 };

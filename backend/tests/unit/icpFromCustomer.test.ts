@@ -1,7 +1,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { QualificationService, NO_RULES_REASON } from '../../src/modules/leads/qualificationService.js';
-import { ScoringService, allocate, SCORE_BUDGET } from '../../src/modules/leads/scoringService.js';
+import { ScoringService, allocate, budgetFor } from '../../src/modules/leads/scoringService.js';
 import { legacyMigrationFor } from '../../src/modules/icp/icpService.js';
 import type { Criterion } from '../../src/modules/leads/icpCriteria.js';
 
@@ -48,19 +48,35 @@ test('score: fit is split across the customer\'s rules and every point names its
   });
   const max = explanation.reduce((n, e) => n + e.max, 0);
   assert.equal(max, 100, 'the parts add up to 100');
-  // Must-haves share 33 (17 + 16); nice-to-haves share 32 by weight 30:10 (24 + 8).
-  assert.deepEqual(explanation.slice(0, 4).map((e) => [e.factor, e.points, e.max]), [['Dental clinics', 17, 17], ['5+ staff', 16, 16], ['Chain', 24, 24], ['Digital X-ray', 0, 8]]);
-  assert.equal(breakdown.fit, 57);
-  assert.equal(breakdown.signals, 15, 'verified hiring 10 + unverified funding 5');
-  assert.equal(totalScore, 72);
+  // Not contacted yet, so 100 is shared by fit (72) and signals (28). Must-haves
+  // share 36 (18 + 18); nice-to-haves share 36 by weight 30:10 (27 + 9).
+  assert.deepEqual(explanation.slice(0, 4).map((e) => [e.factor, e.points, e.max]), [['Dental clinics', 18, 18], ['5+ staff', 18, 18], ['Chain', 27, 27], ['Digital X-ray', 0, 9]]);
+  assert.equal(breakdown.fit, 63);
+  assert.equal(breakdown.signals, 17, 'strength 15 of 25 (verified hiring 10 + unverified funding 5), scaled to 28');
+  assert.equal(totalScore, 80);
+});
+
+test('score: a new lead is not marked down for no engagement; after contact, engagement counts', () => {
+  const input = {
+    subject: { industry: 'Dental clinics', employeeCount: 12, custom: { Locations: '4' }, technologies: ['Digital X-ray'] },
+    criteria: rules,
+    signals: ['HIRING_GROWTH', 'FUNDING_ROUND', 'TECH_ADOPTION'].map((type) => ({ type, headline: type, verification: 'EVIDENCED' })),
+  };
+  assert.equal(ScoringService.computeScore({ ...input, lead: { conversationStage: 'NEW_LEAD' } }).totalScore, 100);
+  assert.equal(ScoringService.computeScore({ ...input, lead: { conversationStage: 'UNRESPONSIVE' } }).totalScore, 90);
+  assert.equal(ScoringService.computeScore({ ...input, lead: { conversationStage: 'MEETING_BOOKED' } }).totalScore, 100);
+  for (const stage of ['NEW_LEAD', 'ENGAGED']) {
+    const b = budgetFor(stage, { fit: 50, signals: 40 });
+    assert.equal(b.fit + b.signals + b.engagement, 100);
+  }
 });
 
 test('score: a must-have accepted without data earns nothing; no rules means no fit points', () => {
   const { explanation } = ScoringService.computeScore({ subject: { industry: 'Dental clinics' }, criteria: rules.slice(0, 2), signals: [], lead: { conversationStage: 'NEW_LEAD' } });
-  assert.deepEqual(explanation.slice(0, 2).map((e) => e.points), [33, 0]);
+  assert.deepEqual(explanation.slice(0, 2).map((e) => e.points), [36, 0]);
   const none = ScoringService.computeScore({ subject: {}, criteria: [], signals: [], lead: { conversationStage: 'NEW_LEAD' } });
   assert.equal(none.breakdown.fit, 0);
-  assert.equal(none.explanation[0].max, SCORE_BUDGET.fit);
+  assert.equal(none.explanation[0].max, 72);
 });
 
 test('migration: LeadFlow\'s old seeded targets are cleared; a person\'s own targets are kept as rules', () => {

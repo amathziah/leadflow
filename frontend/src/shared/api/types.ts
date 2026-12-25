@@ -120,9 +120,36 @@ export interface ConfigStatus {
   smtp: { configured: boolean; host: string | null; port: number; from: string | null };
 }
 
+/** A mailbox approved outreach can be sent from. The password is never returned. */
+export interface EmailAccount {
+  id: string;
+  /** Most emails it may send in 24 hours. */
+  dailyLimit: number;
+  /** Replies and bounces are read from here; `host` is null when it is send-only. */
+  inbox: { host: string | null; port: number | null; checkedAt: string | null; error: string | null };
+  email: string;
+  fromName: string | null;
+  host: string;
+  port: number;
+  isDefault: boolean;
+  /** False for the sender set in backend/.env. */
+  editable: boolean;
+}
+
+export interface EmailAccountInput {
+  email: string;
+  fromName?: string;
+  password: string;
+  host: string;
+  port: number;
+  username?: string;
+  imapHost?: string;
+  imapPort?: number;
+}
+
 export interface DraftFact {
   id: string;
-  kind: 'evidence' | 'unverified_signal' | 'record' | 'inference';
+  kind: 'evidence' | 'unverified_signal' | 'record' | 'inference' | 'person';
   text: string;
   sourceUrl?: string | null;
   quote?: string | null;
@@ -151,6 +178,90 @@ export interface ClaimCheck {
   basis: 'verified' | 'record' | 'unverified' | null;
 }
 
+/** A fact a person added to a lead, with where it can be checked. */
+export interface LeadFactItem {
+  id: string;
+  text: string;
+  sourceUrl: string;
+  createdAt: string;
+}
+
+/** A sentence of an edited draft that no source supports. */
+export interface RefusedSentence {
+  text: string;
+  verdict: ClaimVerdict;
+  reason: string;
+}
+
+export type DoNotContactReason = 'UNSUBSCRIBED' | 'HARD_BOUNCE' | 'CUSTOMER' | 'MANUAL';
+export interface DoNotContactEntry {
+  id: string;
+  /** An address, or a domain that blocks every address on it. */
+  value: string;
+  reason: DoNotContactReason;
+  note: string | null;
+  createdAt: string;
+}
+
+export type ReplyIntent = 'INTERESTED' | 'FOLLOW_UP' | 'NOT_INTERESTED' | 'UNSUBSCRIBE';
+/** A reply neither the rules nor the model could place. */
+export interface AwaitingReply {
+  id: string;
+  rawContent: string;
+  classification: ReplyIntent;
+  reasoning: string | null;
+  receivedAt: string;
+  lead: { id: string; fullName: string | null; companyName: string };
+}
+
+/** An email whose sending was cut off: it may or may not have arrived. */
+export interface UnclearSend {
+  id: string;
+  subject: string | null;
+  sentAt: string;
+  sentFrom: string | null;
+  sentTo: string | null;
+  sendUnclear: string;
+  lead: { id: string; fullName: string | null; companyName: string };
+}
+
+export interface StopCheckItem {
+  id: string;
+  reason: string;
+  rulesVersion: number;
+  createdAt: string;
+  lead: { id: string; companyName: string; fullName: string | null; role: string | null; website: string | null };
+}
+
+/** Counts of everything waiting for a person. */
+export interface AttentionCounts {
+  fitReview: number;
+  needsFacts: number;
+  drafts: number;
+  unclearSends: number;
+  repliesToRead: number;
+  stopChecks: number;
+}
+
+export interface QualityRate { part: number; whole: number; rate: number | null }
+export interface ScoreWeights { fit: number; signals: number }
+export interface TuningReport {
+  windowDays: number;
+  quality: Record<'falseClaims' | 'wrongStops' | 'edited' | 'rejected' | 'replied' | 'interested' | 'bounced' | 'classifierIndustry' | 'modelEstimates', QualityRate> & {
+    meetings: number;
+    costPerLeadUsd: number | null;
+    unpricedCalls: number;
+  };
+  current: { weights: ScoreWeights; cutoff: number };
+  suggestion: {
+    sent: number;
+    won: number;
+    waitingFor: string | null;
+    weights: { current: ScoreWeights; proposed: ScoreWeights; currentAuc: number; proposedAuc: number } | null;
+    cutoff: { current: number; proposed: number; wouldSkip: number } | null;
+  };
+}
+
 export interface OutreachMessageItem {
   id: string;
   channel: 'EMAIL' | 'LINKEDIN';
@@ -166,6 +277,8 @@ export interface OutreachMessageItem {
   /** Verifier verdicts for each claim of the generated draft. */
   claimChecks?: ClaimCheck[] | null;
   unsupportedClaims?: number | null;
+  /** Why the claim check could not pass this draft; null when it did. */
+  holdReason?: string | null;
   createdAt?: string;
   approvedAt?: string | null;
   sentAt?: string | null;
@@ -181,6 +294,8 @@ export interface OutreachMessageItem {
     email: string | null;
     role: string | null;
     companyName: string;
+    leadScore?: number | null;
+    facts?: LeadFactItem[];
     company?: {
       signals: CompanySignalItem[];
     };
@@ -247,7 +362,12 @@ export interface Lead360Data {
     fundingStage: string | null;
     status: string;
     conversationStage: string;
+    /** Why the lead stands where it does (stopped, waiting for facts). */
+    statusReason?: string | null;
+    /** When a parked lead is looked at again. */
+    recheckAt?: string | null;
   };
+  facts: LeadFactItem[];
   score: {
     totalScore: number | null;
     formulaVersion: string | null;
@@ -345,6 +465,10 @@ export interface IcpProfileData {
   isActive: boolean;
   /** Custom qualification criteria; empty or missing means the four built-in checks. */
   criteria?: IcpCriterion[] | null;
+  /** Goes up each time the rules change. */
+  rulesVersion?: number;
+  /** Leads scoring below this are set aside before research; 0 sets none aside. */
+  parkBelowScore?: number;
 }
 
 export type CriterionKind = 'must' | 'nice' | 'exclude';

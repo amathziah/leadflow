@@ -1,6 +1,6 @@
 import { prisma } from '../../db/prisma.js';
-import { env } from '../../config/env.js';
 import logger from '../../shared/logger.js';
+import { notifyTeam } from '../../shared/notify.js';
 import { createLlmClient, hasUsableGeminiKey, MODELS } from '../research/llmClient.js';
 import { generate } from '../runtime/modelGateway.js';
 
@@ -202,28 +202,13 @@ export class ModelHealthService {
       this.alertActive = true;
       const message = `🚨 LeadFlow model alert: ${health.alert.reasons.join(' | ')}`;
       logger.error(message);
-      await this.notify(message);
+      await notifyTeam(message);
     } else if (!health.alert.active && this.alertActive) {
       this.alertActive = false;
       const message = '✅ LeadFlow model alert cleared: AI stages are producing model output again.';
       logger.warn(message);
-      await this.notify(message);
+      await notifyTeam(message);
     }
     return health;
-  }
-
-  private static async notify(text: string) {
-    if (!env.ALERT_WEBHOOK_URL) return;
-    try {
-      const response = await fetch(env.ALERT_WEBHOOK_URL, {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ text }),
-        signal: AbortSignal.timeout(10000),
-      });
-      if (!response.ok) logger.warn(`Alert webhook answered HTTP ${response.status}`);
-    } catch (err: any) {
-      logger.warn(`Alert webhook could not be reached: ${err?.message || err}`);
-    }
   }
 }

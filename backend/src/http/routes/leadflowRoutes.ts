@@ -1,7 +1,11 @@
 import { Router, Request, Response } from 'express';
 import { DiscoveryService, RawCompanyInput } from '../../modules/companies/discoveryService.js';
 import { IcpNotConfiguredError, IcpService } from '../../modules/icp/icpService.js';
-import { BadRequestError } from '../../shared/errors.js';
+import { AppError, BadRequestError } from '../../shared/errors.js';
+import { LeadActionsService } from '../../modules/leads/leadActionsService.js';
+import { DoNotContactService, REASON_TEXT } from '../../modules/outreach/doNotContactService.js';
+import { InboxService } from '../../modules/inbox/inboxService.js';
+import { TuningService } from '../../modules/outcomes/tuningService.js';
 import { QualificationService } from '../../modules/leads/qualificationService.js';
 import { EnrichmentService } from '../../modules/companies/enrichmentService.js';
 import { SignalEngine } from '../../modules/companies/signalEngine.js';
@@ -12,9 +16,10 @@ import { ReviewService } from '../../modules/outreach/reviewService.js';
 import { ResponseAnalysisService } from '../../modules/replies/responseAnalysisService.js';
 import { LeadMemoryService } from '../../modules/leads/leadMemoryService.js';
 import { AnalyticsService } from '../../modules/analytics/analyticsService.js';
-import { QueueService } from '../../modules/jobs/queueService.js';
+import { QueueService, type PipelineOptions } from '../../modules/jobs/queueService.js';
 import { SellerProfileService } from '../../modules/seller/sellerProfileService.js';
 import { emailService } from '../../modules/outreach/emailService.js';
+import { EmailAccountService } from '../../modules/outreach/emailAccountService.js';
 import { hasUsableGeminiKey } from '../../modules/research/llmClient.js';
 import { prisma } from '../../db/prisma.js';
 import { resolveStatusFilter } from '../../modules/leads/leadStatus.js';
@@ -234,6 +239,89 @@ router.post('/leads/:id/qualify', async (req: Request, res: Response) => {
   }
 });
 
+/** Runs a handler and answers in the API's usual shape; errors carry their own status and details. */
+const handle = (work: (req: Request) => Promise<unknown>) => async (req: Request, res: Response) => {
+  try {
+    res.json({ success: true, data: (await work(req)) ?? null });
+  } catch (error: any) {
+    res.status(error?.statusCode || 500).json({ success: false, error: error.message, ...(error?.details ? { details: error.details } : {}) });
+  }
+};
+
+const queueRun = async (leadId: string, options: PipelineOptions) => {
+  const lead = await prisma.lead.findUnique({ where: { id: leadId }, select: { companyId: true } });
+  if (!lead?.companyId) throw new AppError('Lead not found.', 404);
+  const { job, reused, reason } = await QueueService.enqueueLeadPipeline(leadId, lead.companyId, { rerun: true, ...options });
+  return { jobId: job.id, status: job.status, reused, reason };
+};
+
+// Correct (or confirm) one field a rule depends on; the rules then decide
+// again, and a lead that now fits goes on.
+router.post('/leads/:id/fit-fix', handle(async (req) => {
+  const { qualification } = await QualificationService.fixField(req.params.id, req.body?.field, req.body?.value);
+  const run = qualification.outcome === 'QUALIFIED' ? await queueRun(req.params.id, {}) : null;
+  return { qualification, run };
+}));
+
+router.post('/leads/:id/park', handle((req) => LeadActionsService.park(req.params.id, 'parked by a person')));
+
+/** Goes on with a parked lead whatever its score. */
+router.post('/leads/:id/unpark', handle((req) => queueRun(req.params.id, { startAt: 'signals', ignoreCutoff: true })));
+
+router.get('/leads/:id/facts', handle((req) => prisma.leadFact.findMany({ where: { leadId: req.params.id }, orderBy: { createdAt: 'asc' } })));
+router.post('/leads/:id/facts', handle((req) => LeadActionsService.addFact(req.params.id, req.body)));
+router.delete('/leads/:id/facts/:factId', handle((req) => LeadActionsService.removeFact(req.params.id, req.params.factId)));
+
+/** Writes the draft from the facts already gathered: after a fact was added, or a budget ran out. */
+router.post('/leads/:id/draft', handle((req) => queueRun(req.params.id, { startAt: 'draft' })));
+
+router.post('/leads/:id/meeting', handle((req) => ResponseAnalysisService.recordMeeting(req.params.id)));
+
+router.get('/stop-checks', handle(() => QualificationService.openStopChecks()));
+router.post('/stop-checks/:id', handle(async (req) => {
+  if (typeof req.body?.right !== 'boolean') throw new BadRequestError('right must be true or false');
+  const lead = await QualificationService.answerStopCheck(req.params.id, req.body.right);
+  return req.body.right ? null : queueRun(lead.id, {});
+}));
+
+// Who must never be emailed.
+router.get('/do-not-contact', handle(() => DoNotContactService.list()));
+router.post('/do-not-contact', handle((req) => {
+  const reason = req.body?.reason ?? 'MANUAL';
+  if (!(reason in REASON_TEXT)) throw new BadRequestError(`reason must be one of: ${Object.keys(REASON_TEXT).join(', ')}`);
+  return DoNotContactService.addMany(req.body?.values, reason, typeof req.body?.note === 'string' ? req.body.note : undefined);
+}));
+router.delete('/do-not-contact/:id', handle((req) => DoNotContactService.remove(req.params.id)));
+
+// Replies only a person can place, and what they decided.
+router.get('/replies/awaiting', handle(() => ResponseAnalysisService.awaitingPerson()));
+router.post('/replies/:id/decide', handle((req) => ResponseAnalysisService.decide(req.params.id, req.body?.intent)));
+router.post('/inbox/read', handle(async () => { await InboxService.readAll(); return EmailAccountService.list(); }));
+
+// How well the system does, and what it suggests changing.
+router.get('/tuning', handle((req) => TuningService.report(Math.min(365, Math.max(1, Number(req.query.days) || 90)))));
+router.post('/tuning/apply', handle((req) => TuningService.apply(req.body)));
+
+/** Everything waiting for a person, for the dashboard. */
+router.get('/attention', handle(async () => {
+  const [fitReview, needsFacts, drafts, unclear, replies, stops] = await Promise.all([
+    prisma.lead.count({ where: { status: 'FIT_REVIEW' } }),
+    prisma.lead.count({ where: { status: 'NEEDS_FACTS' } }),
+    prisma.outreachMessage.count({ where: { state: { in: ['DRAFT', 'REVIEW'] }, lead: { status: { not: 'DISQUALIFIED' } } } }),
+    ReviewService.unclearSends(),
+    prisma.inboundResponse.count({ where: { needsReview: true } }),
+    QualificationService.openStopChecks(),
+  ]);
+  return { fitReview, needsFacts, drafts, unclearSends: unclear.length, repliesToRead: replies, stopChecks: stops.length };
+}));
+
+// Emails that may or may not have gone out.
+router.get('/outreach/unclear', handle(() => ReviewService.unclearSends()));
+router.post('/outreach/:id/resolve', handle((req) => {
+  if (typeof req.body?.wasSent !== 'boolean') throw new BadRequestError('wasSent must be true or false');
+  return ReviewService.resolveUnclear(req.params.id, req.body.wasSent);
+}));
+
 // A person decides a lead's fit (usually one waiting in FIT_REVIEW), or clears
 // that decision so the criteria decide again.
 router.post('/leads/:id/fit-decision', async (req: Request, res: Response) => {
@@ -289,7 +377,7 @@ router.post('/leads/:id/outreach', async (req: Request, res: Response) => {
     const draft = await PersonalizationService.generateOutreach(req.params.id);
     res.json({ success: true, data: draft });
   } catch (error: any) {
-    res.status(500).json({ success: false, error: error.message });
+    res.status(error?.statusCode || 500).json({ success: false, error: error.message });
   }
 });
 
@@ -322,18 +410,21 @@ router.post('/leads/:id/pipeline', async (req: Request, res: Response) => {
 router.get('/outreach/pending', async (_req: Request, res: Response) => {
   try {
     const pending = await prisma.outreachMessage.findMany({
-      // Open drafts only, and never for a lead that has since been disqualified.
-      where: { state: { in: ['DRAFT', 'REVIEW'] }, lead: { status: { not: 'DISQUALIFIED' } } },
+      // Drafts to decide on, and approved ones still to be sent; never for a
+      // lead that has since been disqualified.
+      where: { OR: [{ state: { in: ['DRAFT', 'REVIEW'] } }, { state: 'APPROVED', sentAt: null }], lead: { status: { not: 'DISQUALIFIED' } } },
       include: {
         lead: {
           include: {
             company: {
               include: { signals: { take: 3 } },
             },
+            facts: { orderBy: { createdAt: 'asc' } },
           },
         },
       },
-      orderBy: { createdAt: 'desc' },
+      // Best leads first; an unscored lead goes last.
+      orderBy: [{ lead: { leadScore: { sort: 'desc', nulls: 'last' } } }, { createdAt: 'desc' }],
     });
     res.json({ success: true, count: pending.length, data: pending });
   } catch (error: any) {
@@ -353,7 +444,7 @@ router.post('/outreach/:id/approve', async (req: Request, res: Response) => {
     );
     res.json({ success: true, message: 'Outreach approved by SDR', data: approved });
   } catch (error: any) {
-    res.status(400).json({ success: false, error: error.message });
+    res.status(error?.statusCode || 400).json({ success: false, error: error.message, ...(error?.details ? { details: error.details } : {}) });
   }
 });
 
@@ -386,10 +477,15 @@ router.post('/outreach/:id/reject', async (req: Request, res: Response) => {
 
 router.post('/outreach/:id/dispatch', async (req: Request, res: Response) => {
   try {
-    const sent = await ReviewService.dispatchMessage(req.params.id);
+    // Both optional: the default mailbox and the lead's address otherwise.
+    const { accountId, to } = req.body ?? {};
+    const sent = await ReviewService.dispatchMessage(req.params.id, {
+      accountId: typeof accountId === 'string' ? accountId : undefined,
+      to: typeof to === 'string' ? to : undefined,
+    });
     res.json({ success: true, message: 'Message successfully dispatched', data: sent });
   } catch (error: any) {
-    res.status(400).json({ success: false, error: error.message });
+    res.status(error?.statusCode || 400).json({ success: false, error: error.message });
   }
 });
 
@@ -568,15 +664,70 @@ router.get('/config/status', async (_req: Request, res: Response) => {
       // Research, enrichment, signal detection and copywriting need this.
       gemini: await geminiStatus(),
       // Without SMTP, approved drafts can still be copied or exported.
-      smtp: emailService.describe(),
+      smtp: await EmailAccountService.status(),
     },
   });
 });
 
-/** Round-trips the SMTP credentials against the server to surface setup errors. */
+/** Signs in to the default sender's mail server to surface setup errors. */
 router.post('/config/smtp/verify', async (_req: Request, res: Response) => {
-  const result = await emailService.verify();
-  res.status(result.ok ? 200 : 400).json({ success: result.ok, ...result });
+  try {
+    await emailService.verify(await EmailAccountService.resolveSender());
+    res.json({ success: true, ok: true });
+  } catch (error: any) {
+    res.status(400).json({ success: false, ok: false, error: error.message });
+  }
+});
+
+// ============================================================================
+// EMAIL ACCOUNTS: the mailboxes approved outreach can be sent from
+// ============================================================================
+
+router.get('/email-accounts', async (_req: Request, res: Response) => {
+  try {
+    res.json({ success: true, data: await EmailAccountService.list() });
+  } catch (error: any) {
+    res.status(error?.statusCode || 500).json({ success: false, error: error.message });
+  }
+});
+
+/** Connects a mailbox after signing in to it; the same address again replaces it. */
+router.post('/email-accounts', async (req: Request, res: Response) => {
+  try {
+    res.status(201).json({ success: true, data: await EmailAccountService.connect(req.body) });
+  } catch (error: any) {
+    res.status(error?.statusCode || 500).json({ success: false, error: error.message });
+  }
+});
+
+router.post('/email-accounts/:id/default', async (req: Request, res: Response) => {
+  try {
+    await EmailAccountService.setDefault(req.params.id);
+    res.json({ success: true });
+  } catch (error: any) {
+    res.status(error?.statusCode || 500).json({ success: false, error: error.message });
+  }
+});
+
+/** Sends a short fixed test message from this mailbox to any address. */
+router.post('/email-accounts/:id/test', async (req: Request, res: Response) => {
+  try {
+    await EmailAccountService.sendTest(req.params.id, req.body?.to);
+    res.json({ success: true });
+  } catch (error: any) {
+    res.status(error?.statusCode || 500).json({ success: false, error: error.message });
+  }
+});
+
+router.post('/email-accounts/:id/limit', handle((req) => EmailAccountService.setDailyLimit(req.params.id, req.body?.dailyLimit)));
+
+router.delete('/email-accounts/:id', async (req: Request, res: Response) => {
+  try {
+    await EmailAccountService.remove(req.params.id);
+    res.json({ success: true });
+  } catch (error: any) {
+    res.status(error?.statusCode || 500).json({ success: false, error: error.message });
+  }
 });
 
 export default router;

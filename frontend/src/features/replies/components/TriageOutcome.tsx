@@ -1,6 +1,6 @@
 import { ArrowDownRight, ArrowUpRight, Minus } from 'lucide-react';
 import type { TriageResult } from '@/features/replies/types';
-import { INTENTS } from '@/features/replies/intents';
+import { DECIDED_BY, INTENTS } from '@/features/replies/intents';
 import { statusMeta } from '@/features/leads/leadStatus';
 
 /** The classification of the reply just logged, and what it changed on the lead. */
@@ -12,7 +12,7 @@ export default function TriageOutcome({ result }: { result: TriageResult }) {
   return (
     <section className={`rp-outcome tone-${intent.tone}`} aria-labelledby="rp-outcome-title" role="status">
       <div className="rp-outcome-main">
-        <span className="rp-outcome-kicker">Classified as · {Math.round(result.confidence * 100)}% confidence</span>
+        <span className="rp-outcome-kicker">{result.needsReview ? 'Best guess, please check above' : `Read ${DECIDED_BY[result.decidedBy]}`} · {Math.round(result.confidence * 100)}% confidence</span>
         <h3 id="rp-outcome-title">{intent.title}</h3>
         <p>{result.reasoning || 'No reasoning was returned.'}</p>
       </div>

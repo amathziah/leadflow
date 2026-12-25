@@ -10,17 +10,21 @@ import type { LeadStatus } from '@prisma/client';
  * (enforced by `tests/unit/leadStatus.test.ts`), so a new status cannot
  * silently drop out of the dashboard counts.
  *
- * The frontend mirrors these lists in `frontend/src/lib/leadStatus.ts`.
+ * The frontend mirrors these lists in `frontend/src/features/leads/leadStatus.ts`.
  */
 export const LEAD_STATUS_GROUPS = {
   /** Imported, not yet qualified. */
   NOT_YET_QUALIFIED: ['NEW', 'CANDIDATE'],
   /** Failed deterministic qualification; the pipeline stopped. */
   DISQUALIFIED: ['DISQUALIFIED'],
-  /** A must-have criterion lacks data even after enrichment; a person decides. */
+  /** A rule lacks data after enrichment, or failed on an estimated value; a person decides. */
   NEEDS_FIT_REVIEW: ['FIT_REVIEW'],
   /** Passed qualification and has not been contacted yet. */
   QUALIFIED_IN_PROGRESS: ['QUALIFIED', 'RESEARCHING', 'OUTREACH_PENDING_APPROVAL', 'OUTREACH_READY'],
+  /** Passed qualification, but the score is below the cutoff; re-checked on a schedule. */
+  PARKED: ['PARKED'],
+  /** Passed qualification, but too few confirmed facts to write a draft from. */
+  NEEDS_FACTS: ['NEEDS_FACTS'],
   /** Passed qualification and was contacted. */
   CONTACTED: ['OUTREACH_SENT', 'RESPONDED', 'CONVERTED', 'LOST'],
   /** Statuses from the retired workflow engine; no current code sets them. */
@@ -32,7 +36,7 @@ export type LeadStatusGroup = keyof typeof LEAD_STATUS_GROUPS;
 /** Filters the API accepts that span several statuses. */
 export const LEAD_STATUS_FILTERS: Record<string, readonly LeadStatus[]> = {
   /** Every lead that passed qualification, contacted or not. */
-  PASSED_QUALIFICATION: [...LEAD_STATUS_GROUPS.QUALIFIED_IN_PROGRESS, ...LEAD_STATUS_GROUPS.CONTACTED],
+  PASSED_QUALIFICATION: [...LEAD_STATUS_GROUPS.QUALIFIED_IN_PROGRESS, ...LEAD_STATUS_GROUPS.PARKED, ...LEAD_STATUS_GROUPS.NEEDS_FACTS, ...LEAD_STATUS_GROUPS.CONTACTED],
   /** Drafted or approved, waiting to be sent. */
   AWAITING_SEND: ['OUTREACH_PENDING_APPROVAL', 'OUTREACH_READY'],
   CONTACTED: LEAD_STATUS_GROUPS.CONTACTED,

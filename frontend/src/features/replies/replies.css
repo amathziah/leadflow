@@ -79,3 +79,7 @@
   .rp-msg { max-width: 100%; }
 }
 .rp-thread-note { margin: 0; color: var(--text-secondary); font-size: 12px; }
+
+/* A reply waiting for a person */
+.rp-awaiting-text { max-height: 160px; margin: 8px 0; padding: 8px 12px; overflow-y: auto; border-left: 2px solid var(--border); color: var(--text-primary); font-size: 13px; white-space: pre-wrap; overflow-wrap: anywhere; }
+.rp-awaiting-actions { display: flex; flex-wrap: wrap; gap: 8px; margin-top: 10px; }

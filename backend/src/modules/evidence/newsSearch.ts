@@ -1,4 +1,7 @@
+import crypto from 'node:crypto';
 import { env } from '../../config/env.js';
+import { prisma } from '../../db/prisma.js';
+import { currentRun } from '../runtime/runContext.js';
 import { createLlmClient, hasUsableGeminiKey, MODELS } from '../research/llmClient.js';
 import { USER_AGENT } from './fetcher.js';
 import { assertPublicUrl } from './urlSafety.js';
@@ -116,9 +119,34 @@ export const gdeltProvider: NewsProvider = {
 };
 
 
-/** Grounded searches this process made today (UTC), against NEWS_SEARCH_DAILY_LIMIT. */
-let groundedDay = '';
-let groundedToday = 0;
+/** Below this share of the daily quota left, only the best-scoring leads may search. */
+const LOW_QUOTA_SHARE = 0.2;
+const PRIORITY_SCORE = 60;
+/** The same question about the same company is not asked again within this time. */
+const CACHE_DAYS = 7;
+
+/** Whether a search may use the quota. Pure. */
+export const quotaVerdict = (used: number, limit: number, leadScore: number | null): 'ok' | 'spent' | 'kept-for-best' =>
+  used >= limit ? 'spent' : limit - used <= limit * LOW_QUOTA_SHARE && (leadScore ?? 0) < PRIORITY_SCORE ? 'kept-for-best' : 'ok';
+
+/** Takes one search from today's quota, which every process and both search stages share. */
+const takeFromQuota = async () => {
+  const limit = env.NEWS_SEARCH_DAILY_LIMIT;
+  const day = new Date().toISOString().slice(0, 10);
+  const used = (await prisma.searchUsage.findUnique({ where: { day } }))?.count ?? 0;
+  const { leadId } = currentRun();
+  const score = leadId ? (await prisma.lead.findUnique({ where: { id: leadId }, select: { leadScore: true } }))?.leadScore ?? null : null;
+  const verdict = quotaVerdict(used, limit, score);
+  if (verdict === 'kept-for-best') {
+    throw new NewsSearchUnavailableError(`only ${limit - used} of ${limit} searches are left today; they are kept for leads scoring ${PRIORITY_SCORE} or more`);
+  }
+  // Conditional, so concurrent searches cannot pass the limit together.
+  const taken = verdict === 'spent' ? [] : await prisma.$queryRaw<Array<{ count: number }>>`
+    INSERT INTO search_usage (day, count) VALUES (${day}, 1)
+    ON CONFLICT (day) DO UPDATE SET count = search_usage.count + 1 WHERE search_usage.count < ${limit}
+    RETURNING count`;
+  if (taken.length === 0) throw new NewsSearchUnavailableError(`daily limit of ${limit} grounded searches reached (NEWS_SEARCH_DAILY_LIMIT)`);
+};
 
 const GROUNDING_REDIRECT_HOST = 'vertexaisearch.cloud.google.com';
 
@@ -159,21 +187,29 @@ export const buildNewsPrompt = (companyName: string, domain: string | null, days
   `Make sure each article is about this company, not another organisation with a similar name. List each article's title and publisher.`;
 
 /**
- * One Google-grounded search (shared daily cap): ask with `prompt`, keep only
- * the source links Google returns, resolved and address-checked. Used by news
- * collection and by the research worker's web search.
+ * One Google-grounded search: ask with `prompt`, keep only the source links
+ * Google returns, resolved and address-checked. Used by news collection and by
+ * the research worker's web search, which share one daily quota. Results are
+ * kept per company, so a re-run does not search for the same thing again.
  */
 export const groundedSearch = async (purpose: string, promptVersion: string, prompt: string, limit: number): Promise<NewsHit[]> => {
+  const { companyId } = currentRun();
+  if (!companyId) return searchNow(purpose, promptVersion, prompt, limit);
+  const key = crypto.createHash('sha256').update(`${purpose}\n${promptVersion}\n${limit}\n${prompt}`).digest('hex');
+  const where = { companyId_key: { companyId, key } };
+  const cached = await prisma.searchCache.findUnique({ where });
+  if (cached && Date.now() - cached.createdAt.getTime() < CACHE_DAYS * 86400000) {
+    return (cached.hits as unknown as NewsHit[]).map((h) => ({ ...h, seenAt: h.seenAt ? new Date(h.seenAt) : null }));
+  }
+  const hits = await searchNow(purpose, promptVersion, prompt, limit);
+  const stored = JSON.parse(JSON.stringify(hits));
+  await prisma.searchCache.upsert({ where, create: { companyId, key, hits: stored }, update: { hits: stored, createdAt: new Date() } });
+  return hits;
+};
+
+const searchNow = async (purpose: string, promptVersion: string, prompt: string, limit: number): Promise<NewsHit[]> => {
   if (!hasUsableGeminiKey()) throw new NewsSearchUnavailableError('no Gemini key configured');
-    const today = new Date().toISOString().slice(0, 10);
-    if (groundedDay !== today) {
-      groundedDay = today;
-      groundedToday = 0;
-    }
-    if (groundedToday >= env.NEWS_SEARCH_DAILY_LIMIT) {
-      throw new NewsSearchUnavailableError(`daily limit of ${env.NEWS_SEARCH_DAILY_LIMIT} grounded searches reached (NEWS_SEARCH_DAILY_LIMIT)`);
-    }
-    groundedToday++;
+    await takeFromQuota();
     let response: any;
     try {
       const callSpec: ModelCallSpec = {

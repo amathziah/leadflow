@@ -5,6 +5,7 @@ import logger from '../../shared/logger.js';
 import { throwIfDependencyDown } from '../../shared/dependencyErrors.js';
 import { generate, type ModelCallSpec } from '../runtime/modelGateway.js';
 import { industryFromWebsite } from './industryFromWebsite.js';
+import { IMPORTED_SOURCE } from '../leads/qualificationService.js';
 
 /** Bump when the enrichment prompt changes. */
 export const ENRICHMENT_PROMPT_VERSION = 'enrichment-v1';
@@ -67,6 +68,13 @@ export class EnrichmentService {
     }
 
     const records: EnrichedAttribute[] = [];
+    // Every value has a source: what was there before enrichment came with the
+    // import. Recorded once, so a later estimate is never mistaken for it.
+    const recorded = new Set((await prisma.enrichmentRecord.findMany({ where: { companyId }, select: { field: true }, distinct: ['field'] })).map((r) => r.field));
+    for (const field of ['industry', 'employeeCount', 'country', 'city', 'fundingStage', 'technologies'] as const) {
+      const value = company[field];
+      if (value && !(Array.isArray(value) && value.length === 0) && !recorded.has(field)) records.push({ field, value, source: IMPORTED_SOURCE, confidence: 0.99 });
+    }
     let generatedBy: EnrichmentPayload['generatedBy'] = 'not_needed';
     let fallbackReason: string | undefined;
     let { employeeCount, industry, country, technologies, fundingStage, totalRaisedUSD } = company;
@@ -92,13 +100,6 @@ export class EnrichmentService {
           value: employeeCount,
           source: MODEL_SOURCE,
           confidence: aiResult.confidence,
-        });
-      } else if (employeeCount) {
-        records.push({
-          field: 'employeeCount',
-          value: employeeCount,
-          source: 'Imported data',
-          confidence: 0.99,
         });
       }
 

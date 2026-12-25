@@ -7,14 +7,30 @@ import { SignalEngine } from '../companies/signalEngine.js';
 import { QualificationService } from '../leads/qualificationService.js';
 import { ScoringService } from '../leads/scoringService.js';
 import { ResearchAgentService } from '../research/researchAgentService.js';
-import { PersonalizationService } from '../outreach/personalizationService.js';
+import { NotEnoughFactsError, PersonalizationService } from '../outreach/personalizationService.js';
 import { env } from '../../config/env.js';
+import { IcpService } from '../icp/icpService.js';
+import { statusAfterPipelineStage } from '../leads/leadStatus.js';
+import { LeadActionsService } from '../leads/leadActionsService.js';
+import { routeForScore } from '../leads/routing.js';
+import { DoNotContactError, DoNotContactService, REASON_TEXT } from '../outreach/doNotContactService.js';
+import { ReviewService } from '../outreach/reviewService.js';
 import logger from '../../shared/logger.js';
 import { QueueWorker, type ClaimedJob } from './queueWorker.js';
 import { whileDependenciesRequired } from '../../shared/dependencyErrors.js';
 import { withSpan } from '../../shared/telemetry.js';
 import { withRunContext } from '../runtime/runContext.js';
 import { runJournaledStep } from '../runtime/stepJournal.js';
+
+/** The stage a run begins at. */
+export type PipelineStart = 'enrichment' | 'signals' | 'draft';
+
+export interface PipelineOptions {
+  rerun?: boolean;
+  startAt?: PipelineStart;
+  /** A person chose to go on with a lead below the cutoff. */
+  ignoreCutoff?: boolean;
+}
 
 export interface EnqueueJobOptions {
   queueName?: string;
@@ -200,7 +216,7 @@ export class QueueService {
   static async enqueueLeadPipeline(
     leadId: string,
     companyId: string,
-    options: { rerun?: boolean } = {}
+    options: PipelineOptions = {}
   ): Promise<{ job: { id: string; status: JobStatus }; reused: boolean; reason?: string }> {
     const latest = await prisma.jobQueueItem.findFirst({
       where: { jobType: 'PROCESS_LEAD_PIPELINE', payload: { path: ['leadId'], equals: leadId } },
@@ -217,7 +233,11 @@ export class QueueService {
 
     const job = await this.enqueueJob({
       jobType: 'PROCESS_LEAD_PIPELINE',
-      payload: { leadId, companyId },
+      payload: {
+        leadId, companyId,
+        ...(options.startAt ? { startAt: options.startAt } : {}),
+        ...(options.ignoreCutoff ? { ignoreCutoff: true } : {}),
+      },
       idempotencyKey,
     });
 
@@ -259,6 +279,36 @@ export class QueueService {
     else this.startWorker();
   }
 
+  /** Closes a lead whose address or company is on the do-not-contact list. */
+  private static async blockedByDoNotContact(leadId: string): Promise<boolean> {
+    const lead = await prisma.lead.findUnique({ where: { id: leadId }, include: { company: { select: { domain: true } } } });
+    const entry = lead && ((lead.email && (await DoNotContactService.find(lead.email, lead.orgId))) || (lead.company && (await DoNotContactService.find(lead.company.domain, lead.orgId))));
+    if (!lead || !entry) return false;
+    const reason = `On the do-not-contact list: ${REASON_TEXT[entry.reason]}`;
+    await ReviewService.supersedeOpenDrafts(leadId, reason);
+    await prisma.lead.update({ where: { id: leadId }, data: { status: statusAfterPipelineStage(lead.status, 'DISQUALIFIED'), disqualificationReason: reason } });
+    logger.info(`Lead ${leadId} is on the do-not-contact list. Pipeline stopped.`);
+    return true;
+  }
+
+  /** Sends parked leads whose re-check is due back to stage 3. Safe to run in several instances. */
+  static async recheckParked(limit = 50): Promise<number> {
+    const due = await prisma.lead.findMany({
+      where: { status: 'PARKED', recheckAt: { lte: new Date() }, companyId: { not: null } },
+      select: { id: true, companyId: true }, orderBy: { recheckAt: 'asc' }, take: limit,
+    });
+    let queued = 0;
+    for (const lead of due) {
+      // Two instances asking at once share one job (see enqueueLeadPipeline).
+      await this.enqueueLeadPipeline(lead.id, lead.companyId!, { rerun: true, startAt: 'signals' });
+      // Tried again tomorrow if that job never gets to decide; parking sets the real date.
+      await prisma.lead.updateMany({ where: { id: lead.id, status: 'PARKED' }, data: { recheckAt: new Date(Date.now() + 86400000) } });
+      queued++;
+    }
+    if (queued) logger.info(`🅿️ ${queued} parked lead(s) sent back to be re-checked.`);
+    return queued;
+  }
+
   /**
    * Dispatches job execution to corresponding domain services
    */
@@ -276,19 +326,43 @@ export class QueueService {
         await withRunContext({ jobId: job.id, runId, leadId, companyId }, () =>
           withSpan('invoke_workflow', 'lead_pipeline', { 'leadflow.job_id': job.id, 'leadflow.attempt': job.attempts, 'leadflow.lead_id': leadId }, async () => {
 
-          // Stage 1: Deterministic Qualification Check
-          const qual = await this.runTracedStage(job, leadId, companyId, runId, 'ICP qualification',
-            () => QualificationService.evaluateLead(leadId),
-            (result) => {
-              const q = result.qualification;
-              // Missing data that enrichment can fill: enrich, then decide.
-              const enrichFirst = q.outcome === 'FIT_REVIEW' && q.canEnrich;
-              return {
-                // null: undecided until enrichment fills the gaps.
-                qualified: q.outcome === 'QUALIFIED' ? true : enrichFirst ? null : false,
+          // Nothing is spent on someone who must not be contacted. No override.
+          const blocked = await this.blockedByDoNotContact(leadId);
+          if (blocked) return;
+
+          // Where to begin. A draft asked for by a person (after adding a fact,
+          // or with a new budget) uses the facts already gathered. A parked
+          // lead comes back at stage 3: its data has not changed, its news may have.
+          const startAt: PipelineStart = payload.startAt ?? 'enrichment';
+
+          if (startAt === 'enrichment') {
+            // Stage 1: Enrichment, unless what was imported already rules the lead out.
+            const enriched = await this.runTracedStage(job, leadId, companyId, runId, 'Company enrichment',
+              async () => {
+                if (await QualificationService.excludedByImport(leadId)) return null;
+                return EnrichmentService.enrichCompany(companyId);
+              },
+              (result) => result === null
+                ? { generatedBy: 'not_needed', excludedByImport: true }
+                : {
+                    generatedBy: result.generatedBy,
+                    fallbackReason: result.fallbackReason,
+                    fieldsUpdated: result.records.map((record) => ({ field: record.field, source: record.source, confidence: record.confidence })),
+                    recordsCreated: result.records.length,
+                  }
+            );
+            if (enriched.excludedByImport === true) logger.info(`Lead ${leadId} is ruled out by its imported data; not enriched.`);
+          }
+
+          if (startAt !== 'draft') {
+            // Stage 2: Qualification, once, by code, on everything now known.
+            const qual = await this.runTracedStage(job, leadId, companyId, runId, 'ICP qualification',
+              () => QualificationService.evaluateLead(leadId),
+              ({ qualification: q }) => ({
+                qualified: q.outcome === 'QUALIFIED',
                 outcome: q.outcome,
                 mode: q.mode,
-                enrichFirst,
+                rulesVersion: q.rulesVersion,
                 checks: q.checks,
                 reasons: q.reasons,
                 disqualificationReasons: q.disqualificationReasons,
@@ -296,89 +370,94 @@ export class QueueService {
                 missingFields: q.missingFields,
                 fitPoints: q.fitPoints,
                 fitMax: q.fitMax,
-              };
+              })
+            );
+            if (qual.qualified !== true) {
+              logger.info(`Lead ${leadId} ${qual.outcome === 'FIT_REVIEW' ? 'needs a fit review' : 'disqualified deterministically'}. Pipeline stopped.`);
+              return;
             }
-          );
-          if (qual.qualified !== true && qual.enrichFirst !== true) {
-            logger.info(`Lead ${leadId} ${qual.outcome === 'FIT_REVIEW' ? 'needs a fit review' : 'disqualified deterministically'}. Pipeline stopped.`);
-            return;
-          }
 
-          // Stage 2: Data Enrichment (then a re-check if qualification was waiting on it)
-          const enriched = await this.runTracedStage(job, leadId, companyId, runId, 'Company enrichment',
-            async () => {
-              const enrichment = await EnrichmentService.enrichCompany(companyId);
-              const recheck = qual.enrichFirst === true ? (await QualificationService.evaluateLead(leadId)).qualification : null;
-              return { ...enrichment, recheck };
-            },
-            (result) => ({
-              generatedBy: result.generatedBy,
-              fallbackReason: result.fallbackReason,
-              fieldsUpdated: result.records.map((record) => ({ field: record.field, source: record.source, confidence: record.confidence })),
-              recordsCreated: result.records.length,
-              ...(result.recheck ? {
-                recheck: {
-                  outcome: result.recheck.outcome,
-                  reasons: result.recheck.reasons,
-                  disqualificationReasons: result.recheck.disqualificationReasons,
-                  reviewReasons: result.recheck.reviewReasons,
-                  missingFields: result.recheck.missingFields,
-                },
-              } : {}),
-            })
-          );
-          const recheck = enriched.recheck as { outcome?: string } | undefined;
-          if (recheck && recheck.outcome !== 'QUALIFIED') {
-            logger.info(`Lead ${leadId} re-checked after enrichment: ${recheck.outcome}. Pipeline stopped.`);
-            return;
-          }
+            // Stage 3: Signal Detection
+            await this.runTracedStage(job, leadId, companyId, runId, 'Market signal detection',
+              () => SignalEngine.detectSignalsWithProvenance(companyId),
+              (result) => ({
+                generatedBy: result.generatedBy,
+                fallbackReason: result.fallbackReason,
+                signalCount: result.signals.length,
+                // How the signals were grounded: stored page excerpts, or none to quote.
+                evidenceMode: result.evidence.mode,
+                excerptsShown: result.evidence.excerptsShown,
+                evidencedSignals: result.signals.filter((s) => s.verification === 'EVIDENCED').length,
+                refusedSignals: result.evidence.rejected,
+                noEvidenceReason: result.evidence.noEvidenceReason,
+                excerptsFrom: result.evidence.excerptsFrom,
+                collection: result.evidence.collection,
+                retrieval: result.evidence.retrieval,
+              })
+            );
 
-          // Stage 3: Signal Detection
-          await this.runTracedStage(job, leadId, companyId, runId, 'Market signal detection',
-            () => SignalEngine.detectSignalsWithProvenance(companyId),
-            (result) => ({
-              generatedBy: result.generatedBy,
-              fallbackReason: result.fallbackReason,
-              signalCount: result.signals.length,
-              // How the signals were grounded: stored page excerpts, or model memory.
-              evidenceMode: result.evidence.mode,
-              excerptsShown: result.evidence.excerptsShown,
-              evidencedSignals: result.signals.filter((s) => s.verification === 'EVIDENCED').length,
-              refusedSignals: result.evidence.rejected,
-              noEvidenceReason: result.evidence.noEvidenceReason,
-              excerptsFrom: result.evidence.excerptsFrom,
-              collection: result.evidence.collection,
-              retrieval: result.evidence.retrieval,
-            })
-          );
-
-          // Stage 4: Multi-Factor Lead Scoring
-          await this.runTracedStage(job, leadId, companyId, runId, 'Lead scoring',
-            () => ScoringService.scoreLead(leadId),
-            (result) => ({ totalScore: result.totalScore, formulaVersion: result.formulaVersion, explanation: result.explanation })
-          );
-
-          // Stage 5: AI Research Agent Dossier Synthesis
-          await this.runTracedStage(job, leadId, companyId, runId, 'Research synthesis',
-            () => ResearchAgentService.runResearch(companyId, leadId),
-            (result) => ({
-              generatedBy: result.generatedBy, fallbackReason: result.fallbackReason, model: result.model, tools: result.tools,
-              research: {
-                status: result.research.status,
-                facts: result.research.facts.map((f) => ({ field: f.field, value: f.value, source: f.publisher ?? f.url, published: f.publishedAt })),
-                gaps: result.research.gaps,
-                steps: result.research.steps,
-                stepBudget: result.research.stepBudget,
-                retrieval: result.research.retrieval,
-                webSearch: result.research.webSearch,
+            // Stage 4: Score, then route: research, or park until there is a better reason.
+            const scored = await this.runTracedStage(job, leadId, companyId, runId, 'Lead scoring',
+              async () => {
+                const score = await ScoringService.scoreLead(leadId);
+                const lead = await prisma.lead.findUniqueOrThrow({ where: { id: leadId }, select: { orgId: true, status: true } });
+                const cutoff = (await IcpService.getActiveIcp(lead.orgId || undefined))?.parkBelowScore ?? 0;
+                const contacted = statusAfterPipelineStage(lead.status, 'PARKED') !== 'PARKED';
+                const route = payload.ignoreCutoff === true || contacted ? 'research' as const : routeForScore(score.totalScore, cutoff);
+                const parked = route === 'park' ? await LeadActionsService.park(leadId, `score ${score.totalScore} is below the cutoff of ${cutoff}`) : null;
+                return { score, cutoff, route, recheckAt: parked?.recheckAt };
               },
-            })
-          );
+              ({ score, cutoff, route, recheckAt }) => ({
+                totalScore: score.totalScore, formulaVersion: score.formulaVersion, explanation: score.explanation,
+                cutoff, route, ...(recheckAt ? { recheckAt } : {}),
+              })
+            );
+            if (scored.route === 'park') {
+              logger.info(`Lead ${leadId} parked: scored ${scored.totalScore}, cutoff ${scored.cutoff}.`);
+              return;
+            }
 
-          // Stage 6: Evidence-Grounded Outreach Personalization
+            // Stage 5: AI Research Agent Dossier Synthesis
+            const researched = await this.runTracedStage(job, leadId, companyId, runId, 'Research synthesis',
+              () => ResearchAgentService.runResearch(companyId, leadId),
+              (result) => ({
+                generatedBy: result.generatedBy, fallbackReason: result.fallbackReason, model: result.model, tools: result.tools,
+                budgetSpent: result.research.budgetSpent === true,
+                research: {
+                  status: result.research.status,
+                  facts: result.research.facts.map((f) => ({ field: f.field, value: f.value, source: f.publisher ?? f.url, published: f.publishedAt })),
+                  gaps: result.research.gaps,
+                  steps: result.research.steps,
+                  stepBudget: result.research.stepBudget,
+                  retrieval: result.research.retrieval,
+                  webSearch: result.research.webSearch,
+                },
+              })
+            );
+
+            if (researched.budgetSpent === true) {
+              logger.warn(`Lead ${leadId}: the run's model budget is spent. Facts kept, draft skipped.`);
+              return;
+            }
+          }
+
+          // Stage 6: Draft and claim gate. Too few facts, a spent budget or a
+          // new opt-out end here as recorded outcomes, not failures.
           await this.runTracedStage(job, leadId, companyId, runId, 'Outreach drafting',
-            () => PersonalizationService.generateOutreach(leadId),
-            (result) => ({
+            async () => {
+              try {
+                return await PersonalizationService.generateOutreach(leadId);
+              } catch (err: any) {
+                if (err instanceof NotEnoughFactsError) return { exit: 'NOT_ENOUGH_FACTS' as const, reason: err.message };
+                if (err instanceof DoNotContactError) return { exit: 'DO_NOT_CONTACT' as const, reason: err.message };
+                if (err?.name === 'BudgetExceededError') return { exit: 'BUDGET_SPENT' as const, reason: err.message };
+                throw err;
+              }
+            },
+            (result) => 'exit' in result ? { generatedBy: 'not_needed', exit: result.exit, exitReason: result.reason } : ({
+              rewrites: result.rewrites,
+              removedClaims: result.removedClaims,
+              ...(result.holdReason ? { holdReason: result.holdReason } : {}),
               messageId: result.messageId,
               generatedBy: result.generatedBy,
               fallbackReason: result.fallbackReason,

@@ -4,6 +4,7 @@ import { verifyClaims } from '../src/modules/outreach/claimVerifierService.js';
 import { VERIFIER_VERSION, type ClaimCheck, type ClaimToCheck, type VerifierFact } from '../src/modules/outreach/claimVerifier.js';
 import { hasUsableGeminiKey, MODELS } from '../src/modules/research/llmClient.js';
 import { VERIFIER_CASES, VERIFIER_EVAL_TODAY, type Label, type VerifierCase } from './datasets/claimVerification.js';
+import { submit } from './lib/baseline.js';
 import { pct } from './lib/metrics.js';
 
 /**
@@ -57,7 +58,12 @@ const runBatch = async (batch: VerifierCase[]) => {
   for (const c of batch) for (const f of c.facts) facts.set(prefix(c, f.id), { id: prefix(c, f.id), kind: f.kind, text: f.text });
   const claims: ClaimToCheck[] = batch.map((c, index) => ({ index, text: c.claim, factIds: c.factIds.map((id) => prefix(c, id)) }));
   let result = await verifyClaims(claims, [...facts.values()], VERIFIER_EVAL_TODAY);
-  if (result.error) result = await verifyClaims(claims, [...facts.values()], VERIFIER_EVAL_TODAY); // one retry
+  // The model is rate limited per minute: wait it out rather than score a claim nobody checked.
+  for (const seconds of [15, 30, 60]) {
+    if (!result.error) break;
+    await new Promise((resolve) => setTimeout(resolve, seconds * 1000));
+    result = await verifyClaims(claims, [...facts.values()], VERIFIER_EVAL_TODAY);
+  }
   return batch.map((c, i) => ({ case: c, check: result.checks[i], error: result.error }));
 };
 
@@ -90,21 +96,29 @@ const main = async () => {
     return;
   }
   const batches = makeBatches(VERIFIER_CASES);
-  console.log(`Claim verifier eval: ${VERIFIER_CASES.length} pairs in ${batches.length} calls (${MODELS.fast}, ${VERIFIER_VERSION})`);
+  console.log(`Claim verifier eval: ${VERIFIER_CASES.length} pairs in ${batches.length} calls (${MODELS.deep}, ${VERIFIER_VERSION})`);
 
   const started = Date.now();
+  let gaveUp: string | undefined;
   const outcomes: Outcome[] = [];
   let next = 0;
   await Promise.all(
     Array.from({ length: CONCURRENCY }, async () => {
-      while (next < batches.length) {
+      while (next < batches.length && !gaveUp) {
         const batch = batches[next++];
-        outcomes.push(...(await runBatch(batch)));
+        const answered = await runBatch(batch);
+        gaveUp ??= answered.find((o) => o.error)?.error;
+        outcomes.push(...answered);
         process.stdout.write('.');
       }
     })
   );
   const seconds = (Date.now() - started) / 1000;
+  // Claims nobody judged are not a result: report nothing, and keep the last real one.
+  if (gaveUp) {
+    console.error(`\n\nINCOMPLETE: the model stopped answering (${gaveUp}). No report was written.`);
+    process.exit(1);
+  }
   outcomes.sort((a, b) => a.case.id.localeCompare(b.case.id, undefined, { numeric: true }));
 
   const full = score(outcomes, (o) => o.check.verdict);
@@ -130,7 +144,7 @@ const main = async () => {
   const lines = [
     '# LeadFlow — Claim Verifier Evaluation',
     '',
-    `Generated: ${now} · \`npm run evals:verifier\` · model \`${MODELS.fast}\` · \`${VERIFIER_VERSION}\``,
+    `Generated: ${now} · \`npm run evals:verifier\` · model \`${MODELS.deep}\` · \`${VERIFIER_VERSION}\``,
     '',
     `${VERIFIER_CASES.length} claim–source pairs (\`evals/datasets/claimVerification.ts\`): 40 fictional companies,`,
     '5 claims each, labelled SUPPORTED / UNSUPPORTED / CONTRADICTED against the cited',
@@ -182,6 +196,16 @@ const main = async () => {
   ];
   fs.writeFileSync(REPORT_PATH, lines.join('\n'), 'utf8');
   console.log(`\nReport written to ${path.relative(process.cwd(), REPORT_PATH)}`);
+
+  const worse = submit('verifier', {
+    version: VERIFIER_VERSION, model: MODELS.deep, measuredAt: now,
+    metrics: { agreement: full.agreement ?? 0, falseSupported: full.falseSupported ?? 1 },
+  });
+  if (!meets || worse.length) {
+    console.error(`\nFAIL: ${worse.length ? `worse than the accepted version: ${worse.join('; ')}` : 'misses the targets'}.`);
+    process.exit(1);
+  }
+  console.log('PASS: recorded in evals/baseline.json');
 };
 
 main().catch((err) => {

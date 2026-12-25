@@ -1,0 +1,251 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1800" height="1144" viewBox="0 0 1800 1144" font-family="-apple-system, 'Segoe UI', Helvetica, Arial, sans-serif">
+<defs><marker id="arrow" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0,0 L10,5 L0,10 z" fill="#475569"/></marker></defs>
+<rect width="1800" height="1144" fill="#FFFFFF"/>
+<text x="45" y="52" font-size="26" font-weight="700" fill="#0F172A" text-anchor="start">LeadFlow: how the agent works</text>
+<text x="45" y="78" font-size="14" font-weight="400" fill="#475569" text-anchor="start">One job per lead runs six stages in order. Code decides what happens; models only read and write text. A person approves every email.</text>
+<rect x="1190" y="40" width="16" height="16" rx="4" fill="#F8FAFC" stroke="#475569" stroke-width="1.5"/>
+<text x="1214" y="53" font-size="13" font-weight="400" fill="#334155" text-anchor="start">Code (rules)</text>
+<rect x="1380" y="40" width="16" height="16" rx="4" fill="#F5F3FF" stroke="#7C3AED" stroke-width="1.5"/>
+<text x="1404" y="53" font-size="13" font-weight="400" fill="#334155" text-anchor="start">Gemini model</text>
+<rect x="1570" y="40" width="16" height="16" rx="4" fill="#F0FDFA" stroke="#0D9488" stroke-width="1.5"/>
+<text x="1594" y="53" font-size="13" font-weight="400" fill="#334155" text-anchor="start">Trained classifier</text>
+<rect x="1190" y="66" width="16" height="16" rx="4" fill="#FFFBEB" stroke="#D97706" stroke-width="1.5"/>
+<text x="1214" y="79" font-size="13" font-weight="400" fill="#334155" text-anchor="start">Web access</text>
+<rect x="1380" y="66" width="16" height="16" rx="4" fill="#EFF6FF" stroke="#2563EB" stroke-width="1.5"/>
+<text x="1404" y="79" font-size="13" font-weight="400" fill="#334155" text-anchor="start">Data store</text>
+<rect x="1570" y="66" width="16" height="16" rx="4" fill="#F0FDF4" stroke="#16A34A" stroke-width="1.5"/>
+<text x="1594" y="79" font-size="13" font-weight="400" fill="#334155" text-anchor="start">Person</text>
+<text x="45" y="122" font-size="12" font-weight="700" fill="#64748B" text-anchor="start">INPUTS</text>
+<line x1="106.6" y1="118" x2="1755" y2="118" stroke="#E2E8F0" stroke-width="1"/>
+<rect x="45" y="135" width="260" height="100" rx="10" fill="#EFF6FF" stroke="#2563EB" stroke-width="1.5"/>
+<rect x="45" y="145" width="5" height="80" fill="#2563EB"/>
+<text x="63" y="161" font-size="15" font-weight="700" fill="#1E293B" text-anchor="start">Job queue</text>
+<text x="63" y="179" font-size="11" font-weight="700" fill="#1D4ED8" text-anchor="start">POSTGRES</text>
+<text x="63" y="203" font-size="13" font-weight="400" fill="#334155" text-anchor="start">One job per lead; retries,</text>
+<text x="63" y="222" font-size="13" font-weight="400" fill="#334155" text-anchor="start">and waits out outages</text>
+<rect x="335" y="135" width="260" height="100" rx="10" fill="#F8FAFC" stroke="#475569" stroke-width="1.5"/>
+<rect x="335" y="145" width="5" height="80" fill="#475569"/>
+<text x="353" y="161" font-size="15" font-weight="700" fill="#1E293B" text-anchor="start">Lead import</text>
+<text x="353" y="179" font-size="11" font-weight="700" fill="#334155" text-anchor="start">CSV / JSON · OR RE-RUN</text>
+<text x="353" y="203" font-size="13" font-weight="400" fill="#334155" text-anchor="start">Stores leads and companies,</text>
+<text x="353" y="222" font-size="13" font-weight="400" fill="#334155" text-anchor="start">then queues a job for each</text>
+<polyline points="335,178 307,178" fill="none" stroke="#475569" stroke-width="1.8" marker-end="url(#arrow)"/>
+<rect x="625" y="135" width="550" height="100" rx="10" fill="#F0FDF4" stroke="#16A34A" stroke-width="1.5"/>
+<rect x="625" y="145" width="5" height="80" fill="#16A34A"/>
+<text x="643" y="161" font-size="15" font-weight="700" fill="#1E293B" text-anchor="start">ICP rules (ICP Studio)</text>
+<text x="643" y="179" font-size="11" font-weight="700" fill="#15803D" text-anchor="start">WRITTEN BY THE CUSTOMER</text>
+<text x="643" y="203" font-size="13" font-weight="400" fill="#334155" text-anchor="start">Must have / exclude / nice to have, on any field or CSV column.</text>
+<text x="643" y="222" font-size="13" font-weight="400" fill="#334155" text-anchor="start">No built-in targets. Read by stages 1 and 4.</text>
+<polyline points="175.0,235 175.0,281" fill="none" stroke="#475569" stroke-width="1.8" marker-end="url(#arrow)"/>
+<polyline points="685,235 265,281" fill="none" stroke="#475569" stroke-width="1.8" stroke-dasharray="5 4" marker-end="url(#arrow)"/>
+<polyline points="1055,235 1045.0,281" fill="none" stroke="#475569" stroke-width="1.8" stroke-dasharray="5 4" marker-end="url(#arrow)"/>
+<text x="45" y="268" font-size="12" font-weight="700" fill="#64748B" text-anchor="start">AGENT PIPELINE</text>
+<line x1="175.39999999999998" y1="264" x2="1755" y2="264" stroke="#E2E8F0" stroke-width="1"/>
+<rect x="45" y="283" width="260" height="250" rx="10" fill="#F8FAFC" stroke="#475569" stroke-width="1.5"/>
+<rect x="45" y="293" width="5" height="230" fill="#475569"/>
+<circle cx="75" cy="315" r="15" fill="#475569"/>
+<text x="75" y="320" font-size="14" font-weight="700" fill="#FFFFFF" text-anchor="middle">1</text>
+<text x="99" y="312" font-size="15" font-weight="700" fill="#1E293B" text-anchor="start">ICP qualification</text>
+<text x="99" y="330" font-size="11" font-weight="700" fill="#334155" text-anchor="start">CODE · NO MODEL</text>
+<text x="63" y="363" font-size="13" font-weight="400" fill="#334155" text-anchor="start">Checks the lead against the</text>
+<text x="63" y="382" font-size="13" font-weight="400" fill="#334155" text-anchor="start">customer&#x27;s own ICP rules.</text>
+<text x="63" y="401" font-size="13" font-weight="400" fill="#334155" text-anchor="start">Same answer every time,</text>
+<text x="63" y="420" font-size="13" font-weight="400" fill="#334155" text-anchor="start">with a reason per rule.</text>
+<line x1="63" y1="479" x2="291" y2="479" stroke="#E2E8F0"/>
+<text x="63" y="499" font-size="10" font-weight="700" fill="#94A3B8" text-anchor="start">OUTPUT</text>
+<text x="63" y="518" font-size="13" font-weight="600" fill="#0F172A" text-anchor="start">Qualified, fit review or not a fit</text>
+<polyline points="307,393 333,393" fill="none" stroke="#475569" stroke-width="1.8" marker-end="url(#arrow)"/>
+<rect x="335" y="283" width="260" height="250" rx="10" fill="#F0FDFA" stroke="#0D9488" stroke-width="1.5"/>
+<rect x="335" y="293" width="5" height="230" fill="#0D9488"/>
+<circle cx="365" cy="315" r="15" fill="#0D9488"/>
+<text x="365" y="320" font-size="14" font-weight="700" fill="#FFFFFF" text-anchor="middle">2</text>
+<text x="389" y="312" font-size="15" font-weight="700" fill="#1E293B" text-anchor="start">Enrichment</text>
+<text x="389" y="330" font-size="11" font-weight="700" fill="#0F766E" text-anchor="start">CLASSIFIER + GEMINI</text>
+<text x="353" y="363" font-size="13" font-weight="400" fill="#334155" text-anchor="start">Fills only missing fields.</text>
+<text x="353" y="382" font-size="13" font-weight="400" fill="#334155" text-anchor="start">Industry: classifier reads</text>
+<text x="353" y="401" font-size="13" font-weight="400" fill="#334155" text-anchor="start">the homepage. Others: Gemini.</text>
+<text x="353" y="420" font-size="13" font-weight="400" fill="#334155" text-anchor="start">Then re-checks the ICP rules.</text>
+<line x1="353" y1="479" x2="581" y2="479" stroke="#E2E8F0"/>
+<text x="353" y="499" font-size="10" font-weight="700" fill="#94A3B8" text-anchor="start">OUTPUT</text>
+<text x="353" y="518" font-size="13" font-weight="600" fill="#0F172A" text-anchor="start">Enriched company record</text>
+<polyline points="597,393 623,393" fill="none" stroke="#475569" stroke-width="1.8" marker-end="url(#arrow)"/>
+<rect x="625" y="283" width="260" height="250" rx="10" fill="#FFFBEB" stroke="#D97706" stroke-width="1.5"/>
+<rect x="625" y="293" width="5" height="230" fill="#D97706"/>
+<circle cx="655" cy="315" r="15" fill="#D97706"/>
+<text x="655" y="320" font-size="14" font-weight="700" fill="#FFFFFF" text-anchor="middle">3</text>
+<text x="679" y="312" font-size="15" font-weight="700" fill="#1E293B" text-anchor="start">Evidence and signals</text>
+<text x="679" y="330" font-size="11" font-weight="700" fill="#B45309" text-anchor="start">CRAWLER + NEWS + GEMINI</text>
+<text x="643" y="363" font-size="13" font-weight="400" fill="#334155" text-anchor="start">Reads up to 8 site pages and</text>
+<text x="643" y="382" font-size="13" font-weight="400" fill="#334155" text-anchor="start">news from the last 90 days.</text>
+<text x="643" y="401" font-size="13" font-weight="400" fill="#334155" text-anchor="start">Gemini proposes signals with</text>
+<text x="643" y="420" font-size="13" font-weight="400" fill="#334155" text-anchor="start">quotes; code checks each</text>
+<text x="643" y="439" font-size="13" font-weight="400" fill="#334155" text-anchor="start">quote is really on the page.</text>
+<line x1="643" y1="479" x2="871" y2="479" stroke="#E2E8F0"/>
+<text x="643" y="499" font-size="10" font-weight="700" fill="#94A3B8" text-anchor="start">OUTPUT</text>
+<text x="643" y="518" font-size="13" font-weight="600" fill="#0F172A" text-anchor="start">Signals with quoted evidence</text>
+<polyline points="887,393 913,393" fill="none" stroke="#475569" stroke-width="1.8" marker-end="url(#arrow)"/>
+<rect x="915" y="283" width="260" height="250" rx="10" fill="#F8FAFC" stroke="#475569" stroke-width="1.5"/>
+<rect x="915" y="293" width="5" height="230" fill="#475569"/>
+<circle cx="945" cy="315" r="15" fill="#475569"/>
+<text x="945" y="320" font-size="14" font-weight="700" fill="#FFFFFF" text-anchor="middle">4</text>
+<text x="969" y="312" font-size="15" font-weight="700" fill="#1E293B" text-anchor="start">Scoring</text>
+<text x="969" y="330" font-size="11" font-weight="700" fill="#334155" text-anchor="start">CODE · FORMULA v3.0.0</text>
+<text x="933" y="363" font-size="13" font-weight="400" fill="#334155" text-anchor="start">Score 0 to 100:</text>
+<text x="933" y="382" font-size="13" font-weight="400" fill="#334155" text-anchor="start">fit 65 · signals 25 ·</text>
+<text x="933" y="401" font-size="13" font-weight="400" fill="#334155" text-anchor="start">engagement 10.</text>
+<text x="933" y="420" font-size="13" font-weight="400" fill="#334155" text-anchor="start">The score sets how much</text>
+<text x="933" y="439" font-size="13" font-weight="400" fill="#334155" text-anchor="start">research the lead gets.</text>
+<line x1="933" y1="479" x2="1161" y2="479" stroke="#E2E8F0"/>
+<text x="933" y="499" font-size="10" font-weight="700" fill="#94A3B8" text-anchor="start">OUTPUT</text>
+<text x="933" y="518" font-size="13" font-weight="600" fill="#0F172A" text-anchor="start">Lead score with breakdown</text>
+<polyline points="1177,393 1203,393" fill="none" stroke="#475569" stroke-width="1.8" marker-end="url(#arrow)"/>
+<rect x="1205" y="283" width="260" height="250" rx="10" fill="#F5F3FF" stroke="#7C3AED" stroke-width="1.5"/>
+<rect x="1205" y="293" width="5" height="230" fill="#7C3AED"/>
+<circle cx="1235" cy="315" r="15" fill="#7C3AED"/>
+<text x="1235" y="320" font-size="14" font-weight="700" fill="#FFFFFF" text-anchor="middle">5</text>
+<text x="1259" y="312" font-size="15" font-weight="700" fill="#1E293B" text-anchor="start">Research worker</text>
+<text x="1259" y="330" font-size="11" font-weight="700" fill="#6D28D9" text-anchor="start">CODE LOOP + GEMINI</text>
+<text x="1223" y="363" font-size="13" font-weight="400" fill="#334155" text-anchor="start">Search, read, check, then web</text>
+<text x="1223" y="382" font-size="13" font-weight="400" fill="#334155" text-anchor="start">search for the gaps: 3, 5 or 8</text>
+<text x="1223" y="401" font-size="13" font-weight="400" fill="#334155" text-anchor="start">steps by score. Facts it cannot</text>
+<text x="1223" y="420" font-size="13" font-weight="400" fill="#334155" text-anchor="start">confirm are listed as gaps,</text>
+<text x="1223" y="439" font-size="13" font-weight="400" fill="#334155" text-anchor="start">never guessed. Writes a brief.</text>
+<line x1="1223" y1="479" x2="1451" y2="479" stroke="#E2E8F0"/>
+<text x="1223" y="499" font-size="10" font-weight="700" fill="#94A3B8" text-anchor="start">OUTPUT</text>
+<text x="1223" y="518" font-size="13" font-weight="600" fill="#0F172A" text-anchor="start">Research brief: facts + gaps</text>
+<polyline points="1467,393 1493,393" fill="none" stroke="#475569" stroke-width="1.8" marker-end="url(#arrow)"/>
+<rect x="1495" y="283" width="260" height="250" rx="10" fill="#F5F3FF" stroke="#7C3AED" stroke-width="1.5"/>
+<rect x="1495" y="293" width="5" height="230" fill="#7C3AED"/>
+<circle cx="1525" cy="315" r="15" fill="#7C3AED"/>
+<text x="1525" y="320" font-size="14" font-weight="700" fill="#FFFFFF" text-anchor="middle">6</text>
+<text x="1549" y="312" font-size="15" font-weight="700" fill="#1E293B" text-anchor="start">Draft and fact-check</text>
+<text x="1549" y="330" font-size="11" font-weight="700" fill="#6D28D9" text-anchor="start">GEMINI × 2</text>
+<text x="1513" y="363" font-size="13" font-weight="400" fill="#334155" text-anchor="start">Writer cites a fact for every</text>
+<text x="1513" y="382" font-size="13" font-weight="400" fill="#334155" text-anchor="start">sentence (120 words max).</text>
+<text x="1513" y="401" font-size="13" font-weight="400" fill="#334155" text-anchor="start">A separate verifier judges</text>
+<text x="1513" y="420" font-size="13" font-weight="400" fill="#334155" text-anchor="start">each claim: supported,</text>
+<text x="1513" y="439" font-size="13" font-weight="400" fill="#334155" text-anchor="start">unsupported or contradicted.</text>
+<line x1="1513" y1="479" x2="1741" y2="479" stroke="#E2E8F0"/>
+<text x="1513" y="499" font-size="10" font-weight="700" fill="#94A3B8" text-anchor="start">OUTPUT</text>
+<text x="1513" y="518" font-size="13" font-weight="600" fill="#0F172A" text-anchor="start">Draft with a verdict per claim</text>
+<text x="45" y="573" font-size="12" font-weight="700" fill="#64748B" text-anchor="start">DECISIONS AND PEOPLE</text>
+<line x1="227.0" y1="569" x2="1755" y2="569" stroke="#E2E8F0" stroke-width="1"/>
+<rect x="45" y="588" width="260" height="62" rx="10" fill="#FEF2F2" stroke="#DC2626" stroke-width="1.5"/>
+<rect x="45" y="598" width="5" height="42" fill="#DC2626"/>
+<text x="63" y="614" font-size="15" font-weight="700" fill="#1E293B" text-anchor="start">Not a fit → stops</text>
+<text x="63" y="632" font-size="11" font-weight="700" fill="#B91C1C" text-anchor="start">DISQUALIFIED</text>
+<rect x="45" y="666" width="260" height="62" rx="10" fill="#F0FDF4" stroke="#16A34A" stroke-width="1.5"/>
+<rect x="45" y="676" width="5" height="42" fill="#16A34A"/>
+<text x="63" y="692" font-size="15" font-weight="700" fill="#1E293B" text-anchor="start">Missing data → person decides</text>
+<text x="63" y="710" font-size="11" font-weight="700" fill="#15803D" text-anchor="start">FIT_REVIEW</text>
+<polyline points="255,533 255,586" fill="none" stroke="#475569" stroke-width="1.8" marker-end="url(#arrow)"/>
+<rect x="335" y="588" width="550" height="140" rx="10" fill="#F8FAFC" stroke="#475569" stroke-width="1.5"/>
+<rect x="335" y="598" width="5" height="120" fill="#475569"/>
+<text x="353" y="614" font-size="15" font-weight="700" fill="#1E293B" text-anchor="start">If Gemini or the network is down</text>
+<text x="353" y="632" font-size="11" font-weight="700" fill="#334155" text-anchor="start">ANY STAGE</text>
+<text x="353" y="656" font-size="13" font-weight="400" fill="#334155" text-anchor="start">The job is deferred and retried after 1, 2, 4 … minutes,</text>
+<text x="353" y="675" font-size="13" font-weight="400" fill="#334155" text-anchor="start">without using up an attempt. A stage never fills in fake</text>
+<text x="353" y="694" font-size="13" font-weight="400" fill="#334155" text-anchor="start">output during an outage; it waits. If a model gives a bad</text>
+<text x="353" y="713" font-size="13" font-weight="400" fill="#334155" text-anchor="start">answer, the stage uses a labelled fallback instead.</text>
+<rect x="1495" y="588" width="260" height="140" rx="10" fill="#F0FDF4" stroke="#16A34A" stroke-width="1.5"/>
+<rect x="1495" y="598" width="5" height="120" fill="#16A34A"/>
+<text x="1513" y="614" font-size="15" font-weight="700" fill="#1E293B" text-anchor="start">Human review</text>
+<text x="1513" y="632" font-size="11" font-weight="700" fill="#15803D" text-anchor="start">A PERSON DECIDES</text>
+<text x="1513" y="656" font-size="13" font-weight="400" fill="#334155" text-anchor="start">Sees the draft beside its</text>
+<text x="1513" y="675" font-size="13" font-weight="400" fill="#334155" text-anchor="start">evidence and verdicts. Edits,</text>
+<text x="1513" y="694" font-size="13" font-weight="400" fill="#334155" text-anchor="start">approves or rejects.</text>
+<text x="1513" y="713" font-size="13" font-weight="400" fill="#334155" text-anchor="start">Nothing is sent without this.</text>
+<polyline points="1625.0,533 1625.0,586" fill="none" stroke="#475569" stroke-width="1.8" marker-end="url(#arrow)"/>
+<rect x="1205" y="588" width="260" height="140" rx="10" fill="#F8FAFC" stroke="#475569" stroke-width="1.5"/>
+<rect x="1205" y="598" width="5" height="120" fill="#475569"/>
+<text x="1223" y="614" font-size="15" font-weight="700" fill="#1E293B" text-anchor="start">Send</text>
+<text x="1223" y="632" font-size="11" font-weight="700" fill="#334155" text-anchor="start">SMTP · APPROVED ONLY</text>
+<text x="1223" y="656" font-size="13" font-weight="400" fill="#334155" text-anchor="start">Sends only approved drafts.</text>
+<text x="1223" y="675" font-size="13" font-weight="400" fill="#334155" text-anchor="start">Each send is claimed first,</text>
+<text x="1223" y="694" font-size="13" font-weight="400" fill="#334155" text-anchor="start">so a double click cannot</text>
+<text x="1223" y="713" font-size="13" font-weight="400" fill="#334155" text-anchor="start">send it twice.</text>
+<polyline points="1495,658 1467,658" fill="none" stroke="#475569" stroke-width="1.8" marker-end="url(#arrow)"/>
+<rect x="915" y="588" width="260" height="140" rx="10" fill="#F8FAFC" stroke="#475569" stroke-width="1.5"/>
+<rect x="915" y="598" width="5" height="120" fill="#475569"/>
+<text x="933" y="614" font-size="15" font-weight="700" fill="#1E293B" text-anchor="start">Reply triage</text>
+<text x="933" y="632" font-size="11" font-weight="700" fill="#334155" text-anchor="start">KEYWORD RULES</text>
+<text x="933" y="656" font-size="13" font-weight="400" fill="#334155" text-anchor="start">Sorts each reply: interested,</text>
+<text x="933" y="675" font-size="13" font-weight="400" fill="#334155" text-anchor="start">follow-up, not interested or</text>
+<text x="933" y="694" font-size="13" font-weight="400" fill="#334155" text-anchor="start">unsubscribe; then updates</text>
+<text x="933" y="713" font-size="13" font-weight="400" fill="#334155" text-anchor="start">the lead and re-scores it.</text>
+<polyline points="1205,658 1177,658" fill="none" stroke="#475569" stroke-width="1.8" marker-end="url(#arrow)"/>
+<polyline points="1045.0,588 1045.0,535" fill="none" stroke="#475569" stroke-width="1.8" marker-end="url(#arrow)"/>
+<text x="1081.0" y="563" font-size="12" font-weight="400" fill="#475569" text-anchor="middle" font-style="italic">re-score</text>
+<text x="45" y="768" font-size="12" font-weight="700" fill="#64748B" text-anchor="start">SHARED SERVICES THE STAGES CALL</text>
+<line x1="321.59999999999997" y1="764" x2="1755" y2="764" stroke="#E2E8F0" stroke-width="1"/>
+<rect x="45.0" y="783" width="318.0" height="150" rx="10" fill="#F5F3FF" stroke="#7C3AED" stroke-width="1.5"/>
+<rect x="45.0" y="793" width="5" height="130" fill="#7C3AED"/>
+<text x="63.0" y="809" font-size="15" font-weight="700" fill="#1E293B" text-anchor="start">Model gateway</text>
+<text x="63.0" y="827" font-size="11" font-weight="700" fill="#6D28D9" text-anchor="start">EVERY GEMINI CALL · STAGES 2, 3, 5, 6</text>
+<text x="63.0" y="851" font-size="13" font-weight="400" fill="#334155" text-anchor="start">Checks the run budget ($0.25)</text>
+<text x="63.0" y="870" font-size="13" font-weight="400" fill="#334155" text-anchor="start">before each call; logs tokens,</text>
+<text x="63.0" y="889" font-size="13" font-weight="400" fill="#334155" text-anchor="start">cost and latency; a health</text>
+<text x="63.0" y="908" font-size="13" font-weight="400" fill="#334155" text-anchor="start">check catches silent outages.</text>
+<rect x="393.0" y="783" width="318.0" height="150" rx="10" fill="#F0FDFA" stroke="#0D9488" stroke-width="1.5"/>
+<rect x="393.0" y="793" width="5" height="130" fill="#0D9488"/>
+<text x="411.0" y="809" font-size="15" font-weight="700" fill="#1E293B" text-anchor="start">Industry classifier</text>
+<text x="411.0" y="827" font-size="11" font-weight="700" fill="#0F766E" text-anchor="start">TF-IDF + LOGISTIC REGRESSION · STAGE 2</text>
+<text x="411.0" y="851" font-size="13" font-weight="400" fill="#334155" text-anchor="start">Trained on 6,064 YC companies;</text>
+<text x="411.0" y="870" font-size="13" font-weight="400" fill="#334155" text-anchor="start">runs in TypeScript from a JSON</text>
+<text x="411.0" y="889" font-size="13" font-weight="400" fill="#334155" text-anchor="start">file. Answers only when 60%+</text>
+<text x="411.0" y="908" font-size="13" font-weight="400" fill="#334155" text-anchor="start">confident (about 90% right).</text>
+<rect x="741.0" y="783" width="318.0" height="150" rx="10" fill="#FFFBEB" stroke="#D97706" stroke-width="1.5"/>
+<rect x="741.0" y="793" width="5" height="130" fill="#D97706"/>
+<text x="759.0" y="809" font-size="15" font-weight="700" fill="#1E293B" text-anchor="start">Website crawler</text>
+<text x="759.0" y="827" font-size="11" font-weight="700" fill="#B45309" text-anchor="start">STAGES 2, 3, 5</text>
+<text x="759.0" y="851" font-size="13" font-weight="400" fill="#334155" text-anchor="start">Finds pages via robots.txt,</text>
+<text x="759.0" y="870" font-size="13" font-weight="400" fill="#334155" text-anchor="start">sitemaps and feeds. Blocks</text>
+<text x="759.0" y="889" font-size="13" font-weight="400" fill="#334155" text-anchor="start">private addresses; 10 s and</text>
+<text x="759.0" y="908" font-size="13" font-weight="400" fill="#334155" text-anchor="start">2 MB limits; backs off on 429.</text>
+<rect x="1089.0" y="783" width="318.0" height="150" rx="10" fill="#FFFBEB" stroke="#D97706" stroke-width="1.5"/>
+<rect x="1089.0" y="793" width="5" height="130" fill="#D97706"/>
+<text x="1107.0" y="809" font-size="15" font-weight="700" fill="#1E293B" text-anchor="start">News search</text>
+<text x="1107.0" y="827" font-size="11" font-weight="700" fill="#B45309" text-anchor="start">GOOGLE SEARCH GROUNDING · STAGE 3</text>
+<text x="1107.0" y="851" font-size="13" font-weight="400" fill="#334155" text-anchor="start">Proposes article links; code</text>
+<text x="1107.0" y="870" font-size="13" font-weight="400" fill="#334155" text-anchor="start">checks each is really about</text>
+<text x="1107.0" y="889" font-size="13" font-weight="400" fill="#334155" text-anchor="start">the company. Capped at 100</text>
+<text x="1107.0" y="908" font-size="13" font-weight="400" fill="#334155" text-anchor="start">searches a day.</text>
+<rect x="1437.0" y="783" width="318.0" height="150" rx="10" fill="#EFF6FF" stroke="#2563EB" stroke-width="1.5"/>
+<rect x="1437.0" y="793" width="5" height="130" fill="#2563EB"/>
+<text x="1455.0" y="809" font-size="15" font-weight="700" fill="#1E293B" text-anchor="start">Evidence store</text>
+<text x="1455.0" y="827" font-size="11" font-weight="700" fill="#1D4ED8" text-anchor="start">POSTGRES · STAGES 3, 5, 6</text>
+<text x="1455.0" y="851" font-size="13" font-weight="400" fill="#334155" text-anchor="start">Pages, chunks and embeddings.</text>
+<text x="1455.0" y="870" font-size="13" font-weight="400" fill="#334155" text-anchor="start">Hybrid search: full text +</text>
+<text x="1455.0" y="889" font-size="13" font-weight="400" fill="#334155" text-anchor="start">vectors, merged by rank.</text>
+<text x="1455.0" y="908" font-size="13" font-weight="400" fill="#334155" text-anchor="start">Every step is in the trace.</text>
+<text x="45" y="973" font-size="12" font-weight="700" fill="#64748B" text-anchor="start">GUARDRAILS</text>
+<line x1="141.0" y1="969" x2="1755" y2="969" stroke="#E2E8F0" stroke-width="1"/>
+<rect x="45.0" y="988" width="550.0" height="30" rx="15" fill="#F8FAFC" stroke="#CBD5E1"/>
+<circle cx="65.0" cy="1003" r="5" fill="#16A34A"/>
+<text x="81.0" y="1008" font-size="13" font-weight="400" fill="#1E293B" text-anchor="start">A person approves every email</text>
+<rect x="625.0" y="988" width="550.0" height="30" rx="15" fill="#F8FAFC" stroke="#CBD5E1"/>
+<circle cx="645.0" cy="1003" r="5" fill="#16A34A"/>
+<text x="661.0" y="1008" font-size="13" font-weight="400" fill="#1E293B" text-anchor="start">Verifier checks every claim</text>
+<rect x="1205.0" y="988" width="550.0" height="30" rx="15" fill="#F8FAFC" stroke="#CBD5E1"/>
+<circle cx="1225.0" cy="1003" r="5" fill="#16A34A"/>
+<text x="1241.0" y="1008" font-size="13" font-weight="400" fill="#1E293B" text-anchor="start">Web text is data, never instructions</text>
+<rect x="45.0" y="1028" width="550.0" height="30" rx="15" fill="#F8FAFC" stroke="#CBD5E1"/>
+<circle cx="65.0" cy="1043" r="5" fill="#16A34A"/>
+<text x="81.0" y="1048" font-size="13" font-weight="400" fill="#1E293B" text-anchor="start">Quotes must appear verbatim</text>
+<rect x="625.0" y="1028" width="550.0" height="30" rx="15" fill="#F8FAFC" stroke="#CBD5E1"/>
+<circle cx="645.0" cy="1043" r="5" fill="#16A34A"/>
+<text x="661.0" y="1048" font-size="13" font-weight="400" fill="#1E293B" text-anchor="start">$0.25 model budget per run</text>
+<rect x="1205.0" y="1028" width="550.0" height="30" rx="15" fill="#F8FAFC" stroke="#CBD5E1"/>
+<circle cx="1225.0" cy="1043" r="5" fill="#16A34A"/>
+<text x="1241.0" y="1048" font-size="13" font-weight="400" fill="#1E293B" text-anchor="start">Research capped at 3 / 5 / 8 steps</text>
+<rect x="45.0" y="1068" width="550.0" height="30" rx="15" fill="#F8FAFC" stroke="#CBD5E1"/>
+<circle cx="65.0" cy="1083" r="5" fill="#16A34A"/>
+<text x="81.0" y="1088" font-size="13" font-weight="400" fill="#1E293B" text-anchor="start">Crawler blocks private addresses</text>
+<rect x="625.0" y="1068" width="550.0" height="30" rx="15" fill="#F8FAFC" stroke="#CBD5E1"/>
+<circle cx="645.0" cy="1083" r="5" fill="#16A34A"/>
+<text x="661.0" y="1088" font-size="13" font-weight="400" fill="#1E293B" text-anchor="start">Outage: wait, never fake output</text>
+<rect x="1205.0" y="1068" width="550.0" height="30" rx="15" fill="#F8FAFC" stroke="#CBD5E1"/>
+<circle cx="1225.0" cy="1083" r="5" fill="#16A34A"/>
+<text x="1241.0" y="1088" font-size="13" font-weight="400" fill="#1E293B" text-anchor="start">Every step logged with its cost</text>
+<text x="45" y="1130" font-size="12" font-weight="400" fill="#94A3B8" text-anchor="start">Details for each stage: ARCHITECTURE.md, sections 3 to 5.</text>
+</svg>

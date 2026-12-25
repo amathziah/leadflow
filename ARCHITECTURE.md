@@ -144,6 +144,8 @@ The typed client in `src/shared/api` uses `VITE_API_BASE_URL` (default `http://l
 
 ## 3. The lead pipeline
 
+The whole system on one page, with what each part does: [docs/agentic-architecture.svg](docs/agentic-architecture.svg).
+
 A lead enters through import (`POST /import/csv` or `/import/json`) or is re-run from the UI (`POST /leads/:id/pipeline`). Either way the API enqueues one `PROCESS_LEAD_PIPELINE` job and returns immediately. If the ICP has no rules yet, the API does not enqueue: a re-run answers `409 ICP_NOT_CONFIGURED`, and an import stores the leads and returns a notice saying they will be processed once rules are saved. The worker runs the stages in order (`QueueService.executeJobLogic`), with dependencies required: an outage stops the run for a later retry instead of letting a stage fall back.
 
 ```mermaid

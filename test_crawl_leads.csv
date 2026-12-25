@@ -1,0 +1,10 @@
+Company Name,Domain,Industry,Employees,Country,City,Role,Contact Name,Email,LinkedIn
+Mercury,mercury.com,FinTech,800,United States,San Francisco,VP Finance,Test Contact One,test1@example.com,
+PostHog,posthog.com,B2B SaaS,100,United States,San Francisco,Head of Growth,Test Contact Two,test2@example.com,
+Plaid,plaid.com,FinTech,1000,United States,San Francisco,CFO,Test Contact Three,test3@example.com,
+Ramp,ramp.com,FinTech,900,United States,New York,VP Finance,Test Contact Four,test4@example.com,
+Retool,retool.com,B2B SaaS,400,United States,San Francisco,Head of Growth,Test Contact Five,test5@example.com,
+Brex,brex.com,FinTech,1000,United States,San Francisco,CFO,Test Contact Six,test6@example.com,
+Excalidraw,excalidraw.com,B2B SaaS,20,Czech Republic,Brno,Founder & CEO,Test Contact Seven,test7@example.com,
+Gusto,gusto.com,B2B SaaS,2500,United States,San Francisco,VP Finance,Test Contact Eight,test8@example.com,
+Crawl Fail Test,crawl-test-does-not-exist.invalid,B2B SaaS,50,United States,Austin,CFO,Test Contact Nine,test9@example.com,

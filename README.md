@@ -6,6 +6,8 @@ LeadFlow turns a list of companies into qualified, researched prospects and fact
 - **Agents do the text work, code makes the decisions.** A fixed six-stage pipeline enriches each company, crawls its website and the news into an evidence store, finds buying signals, researches it with a bounded worker, and writes a draft whose every claim cites a stored source and is judged by a separate verifier.
 - **It cannot quietly pretend to work.** Every model output records whether the model or a fallback produced it; an outage defers the run instead of finishing on templates; quotes are checked word for word; every model call is costed and traced.
 
+![How the agent works: six stages, the people in the loop, shared services and guardrails](docs/agentic-architecture.svg)
+
 **The full design is in [ARCHITECTURE.md](ARCHITECTURE.md)**: the agentic architecture, each stage's contract, the crawler and evidence chain, the queue, evaluation, known limits, lessons from past failures, the roadmap to an autonomous agent, and reference material (API, configuration, setup, test data).
 
 ## Screenshots

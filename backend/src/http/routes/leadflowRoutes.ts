@@ -43,6 +43,9 @@ router.post('/import/csv', async (req: Request, res: Response) => {
     }
 
     const items = DiscoveryService.parseCsv(csvContent);
+    if (items.length === 0) {
+      return res.status(400).json({ success: false, error: 'No companies were found. The first row must hold the column names, with at least a "Company Name" or "Domain" column.' });
+    }
     const result = await DiscoveryService.ingestCompanies(items, 'CSV_UPLOAD');
 
     // Optionally enqueue pipeline for each newly created lead, only once the

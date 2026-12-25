@@ -217,22 +217,15 @@ export class DiscoveryService {
    * Parse CSV content string into structured RawCompanyInput records
    */
   static parseCsv(csvContent: string): RawCompanyInput[] {
-    const lines = csvContent
-      .split(/\r?\n/)
-      .map((l) => l.trim())
-      .filter((l) => l.length > 0);
-
-    if (lines.length < 2) return [];
+    const [first, ...body] = this.splitCsv(csvContent);
+    if (!first || body.length === 0) return [];
 
     // Parse header
-    const rawHeaders = this.parseCsvLine(lines[0]).map((h) => h.trim());
+    const rawHeaders = first.map((h) => h.trim());
     const headers = rawHeaders.map((h) => h.toLowerCase().replace(/[\s_-]+/g, ''));
     const rows: RawCompanyInput[] = [];
 
-    for (let i = 1; i < lines.length; i++) {
-      const values = this.parseCsvLine(lines[i]);
-      if (values.length === 0) continue;
-
+    for (const values of body) {
       const record: any = {};
       headers.forEach((header, index) => {
         const val = values[index]?.trim() || '';
@@ -242,8 +235,12 @@ export class DiscoveryService {
           record.fundingStage = val;
         } else if (header.includes('technolog') || header.includes('techstack') || header === 'tech' || header === 'stack') {
           record.technologies = val.split(/[;,|]/).map((t: string) => t.trim()).filter(Boolean);
-        } else if (header.includes('company') || header === 'name' || header === 'organization') {
-          record.name = val;
+        // Specific columns first: "Contact Email" is an address, not a name,
+        // and "Company Size" is not the company.
+        } else if (header.includes('email')) {
+          record.email = val;
+        } else if (header.includes('linkedin')) {
+          if (!record.linkedinUrl || !header.includes('company')) record.linkedinUrl = val;
         } else if (header.includes('domain') || header.includes('website') || header === 'url') {
           record.domain = val;
           record.website = val.startsWith('http') ? val : `https://${val}`;
@@ -258,12 +255,10 @@ export class DiscoveryService {
           record.city = val;
         } else if (header.includes('role') || header.includes('title') || header.includes('position')) {
           record.role = val;
-        } else if (header.includes('contact') || header.includes('person') || header.includes('name')) {
+        } else if (/^(company|companyname|name|organi[sz]ation|organi[sz]ationname|account|accountname)$/.test(header) || header.endsWith('company')) {
+          record.name = val;
+        } else if (header.includes('contact') || header.includes('person') || (header.includes('name') && !header.includes('company'))) {
           if (!record.contactName) record.contactName = val;
-        } else if (header.includes('email')) {
-          record.email = val;
-        } else if (header.includes('linkedin')) {
-          record.linkedinUrl = val;
         } else if (rawHeaders[index]) {
           (record.custom ??= {})[rawHeaders[index].slice(0, 60)] = val.slice(0, 500);
         }
@@ -292,28 +287,38 @@ export class DiscoveryService {
     return rows;
   }
 
-  private static parseCsvLine(line: string): string[] {
-    const result: string[] = [];
-    let cur = '';
-    let inQuotes = false;
+  /**
+   * Splits a CSV file into rows of cells. A quoted cell may hold commas and
+   * line breaks. Spreadsheets in some countries save with semicolons or tabs,
+   * so the separator is whichever the header row uses most.
+   */
+  private static splitCsv(content: string): string[][] {
+    const text = content.replace(/^\uFEFF/, '').trimStart();
+    const header = text.split(/\r?\n/, 1)[0].replace(/"[^"]*"/g, '');
+    const separator = [',', ';', '\t'].reduce((best, c) => (header.split(c).length > header.split(best).length ? c : best));
 
-    for (let i = 0; i < line.length; i++) {
-      const c = line[i];
-      if (c === '"') {
-        if (inQuotes && line[i + 1] === '"') {
-          cur += '"';
-          i++;
-        } else {
-          inQuotes = !inQuotes;
-        }
-      } else if (c === ',' && !inQuotes) {
-        result.push(cur);
-        cur = '';
-      } else {
-        cur += c;
-      }
+    const rows: string[][] = [];
+    let row: string[] = [];
+    let cell = '';
+    let quoted = false;
+    const endRow = () => {
+      row.push(cell);
+      if (row.some((c) => c.trim())) rows.push(row);
+      row = [];
+      cell = '';
+    };
+    for (let i = 0; i < text.length; i++) {
+      const c = text[i];
+      if (quoted) {
+        if (c !== '"') cell += c;
+        else if (text[i + 1] === '"') { cell += '"'; i++; }
+        else quoted = false;
+      } else if (c === '"' && !cell.trim()) { cell = ''; quoted = true; }
+      else if (c === separator) { row.push(cell); cell = ''; }
+      else if (c === '\n' || c === '\r') endRow();
+      else cell += c;
     }
-    result.push(cur);
-    return result;
+    endRow();
+    return rows;
   }
 }

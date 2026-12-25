@@ -159,6 +159,8 @@ export default function LeadPipelinePage() {
     setAppliedSearch(searchQuery.trim());
   };
 
+  const openImport = () => { setError(null); setIsCsvModalOpen(true); };
+
   const handleImportCsv = async () => {
     if (!csvText.trim() || importing) return;
     setImporting(true);
@@ -300,7 +302,7 @@ export default function LeadPipelinePage() {
           <button type="button" onClick={refreshLeads} disabled={loading} className="btn btn-secondary lf-square" aria-label="Refresh leads" title="Refresh">
             <RefreshCw size={15} className={loading ? 'animate-spin' : ''} />
           </button>
-          <button type="button" onClick={() => setIsCsvModalOpen(true)} className="btn btn-primary">
+          <button type="button" onClick={openImport} className="btn btn-primary">
             <FileSpreadsheet size={15} /> Import CSV
           </button>
         </div>
@@ -348,7 +350,7 @@ export default function LeadPipelinePage() {
               icon={Building2}
               title={filtered ? 'No matching leads' : 'No leads yet'}
               detail={filtered ? 'Try another search or status.' : 'Import a CSV of companies and contacts to start.'}
-              action={!filtered ? <button type="button" className="btn btn-primary" onClick={() => setIsCsvModalOpen(true)}><FileSpreadsheet size={15} /> Import CSV</button> : undefined}
+              action={!filtered ? <button type="button" className="btn btn-primary" onClick={openImport}><FileSpreadsheet size={15} /> Import CSV</button> : undefined}
             />
           ) : (
             <ul>
@@ -390,6 +392,7 @@ export default function LeadPipelinePage() {
         <CsvImportDialog
           value={csvText}
           busy={importing}
+          error={error}
           onChange={setCsvText}
           onClose={() => !importing && setIsCsvModalOpen(false)}
           onImport={handleImportCsv}

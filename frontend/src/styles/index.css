@@ -1185,3 +1185,11 @@ input, textarea, select, .form-input, .form-textarea { font-size: 14px; font-wei
 .route-state { max-width: 520px; margin: 12vh auto 0; text-align: center; }
 .route-state code { font-family: var(--font-mono); }
 .route-state .btn { margin-top: 14px; }
+
+.li-file-drop { display: grid; justify-items: center; gap: 6px; padding: 30px 20px; border: 1.5px dashed var(--border); border-radius: var(--radius-sm); background: var(--bg-base); color: var(--text-muted); text-align: center; font-size: 12px; }
+.li-file-drop.is-over { border-color: var(--border-focus); background: var(--bg-elevated); }
+.li-file-drop strong { max-width: 100%; color: var(--text-primary); font-size: 13.5px; font-weight: 600; overflow-wrap: anywhere; }
+.li-file-drop .btn { margin-top: 6px; }
+.li-file-error { margin: 0; color: var(--danger); font-size: 12px; line-height: 1.5; }
+.li-paste > summary { color: var(--text-secondary); font-size: 12px; cursor: pointer; }
+.li-paste textarea { margin-top: 8px; }
